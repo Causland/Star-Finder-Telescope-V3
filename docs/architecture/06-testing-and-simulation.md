@@ -1,0 +1,76 @@
+# 06 — Testing and Simulation
+
+Goal: exercise the whole system — ground station logic, wire protocol, firmware
+logic — end to end on a Linux machine with no hardware, including in CI.
+
+![Simulation and test setup](diagrams/simulation.svg)
+
+## Test levels
+
+| Level | What | Runs on |
+| --- | --- | --- |
+| Firmware unit tests | `telescope/core` modules against fake hardware interfaces (PID, unwrap, interpolation, safety rules, command validation) | Host (CMake + a C++ test framework) |
+| Ground unit tests | `cargo test` per crate (time sync math, planner, mount model, protocol encode/decode) | Host |
+| Ephemeris tests | Skyfield boundary against known positions | Host (needs bundled Python) |
+| Protocol contract tests | Same `.proto` encoded on one side decodes on the other; golden byte fixtures | Host |
+| **End-to-end (SIL)** | `ground-core` drives `telescope-sim` over real sockets | Host / CI |
+| Hardware smoke tests | Ground station against the real telescope on the bench | Manual, later |
+
+## Host simulator: `telescope-sim`
+
+The firmware's application core is built for Linux with `platform/sim` providing
+every hardware interface. Same core code, same command server, same telemetry
+publisher, real sockets on `localhost`.
+
+Simulated hardware:
+
+- **Mount physics**: servo speed as a function of PWM (deadband, max speed, noise),
+  gear ratios, axis inertia/lag; produces the Feedback 360 duty-cycle signal for the
+  `PulseCapture` interface.
+- **Focus**: travel with limit switches at configured ends.
+- **Settings store**: a host file standing in for NVS, so config persistence across
+  simulated reboots is testable.
+- **GPS**: scripted NMEA stream (location, fix acquisition delay, no-fix case).
+- **IMU**: readings derived from the simulated true mount orientation, plus bias and
+  noise.
+- **Camera**: generated JPEG frames (test pattern first; a rendered star field from
+  the true pointing direction is a later option).
+- **Clock**: real time. The `Clock` interface leaves room for faster-than-real-time
+  later if tests need it; not built now.
+
+**Scenario file**: true location, true mount heading/tilt, servo characteristics,
+sensor noise, injected faults (feedback loss, limit switch stuck, link drop).
+
+**Truth output**: the simulator publishes ground-truth state (true axis angles, true
+sky pointing) on a sim-only channel, so tests can assert real pointing error, not
+just what the telescope believes.
+
+## End-to-end tests
+
+Written in Rust against `ground-core` (no UI). Each test starts `telescope-sim` with
+a scenario, connects a `Session`, issues high-level commands, and asserts on
+telemetry and truth. Example scenarios:
+
+- Track the Moon for N minutes → true pointing error stays within the mount model's
+  expected bound.
+- Upload, then drop the link → telescope finishes the buffer, enters Hold.
+- Telescope reboot mid-session → ground station detects clock reset, re-syncs, resumes.
+- Focus jog into a limit switch → motion stops at the switch.
+- No GPS fix → ground station refuses to plan, reports why.
+- Trajectory point beyond elevation limit → rejected with error.
+- Capture during live view → full image arrives intact.
+- Config round trip: `ConfigSet` partial change → `ConfigGet` reflects it → survives
+  a simulated reboot.
+- Corrupt or missing stored config → telescope boots on defaults and reports it.
+- `ConfigSet` outside hard safety bounds → rejected, nothing changes.
+
+## What this requires from the architecture
+
+These constraints are why the other documents look the way they do:
+
+- Firmware logic touches hardware only through interfaces (02).
+- Networking uses BSD sockets on both targets (02, 04).
+- The ground station's logic lives in a headless crate (03).
+- The ephemeris is behind a boundary (03), so tests can also use a fixed fake.
+- Time is explicit: the telescope clock is an interface, and the ground station's
+  time mapping is a module (05).

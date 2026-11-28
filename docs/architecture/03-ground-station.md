@@ -1,0 +1,97 @@
+# 03 — Ground Station
+
+A native desktop application for the laptop at the telescope. Rust, with an
+[egui](https://github.com/emilk/egui) (eframe) UI. Sky positions come from
+[Skyfield](https://rhodesmill.org/skyfield/) embedded through
+[PyO3](https://pyo3.rs). Runs fully offline.
+
+![Ground station structure](diagrams/ground-station.svg)
+
+## Why this shape
+
+- **One native binary, one primary language.** Replaces V2's Dash + Quart + websocket
+  bridge. egui redraws every frame, which suits live telemetry plots and camera frames.
+- **Skyfield for astronomy.** Mature, accurate, offline once its data files are
+  bundled. Embedded in-process, not a sidecar. Only the `ephemeris` crate knows Python
+  exists, so a pure-Rust replacement remains possible.
+- **Headless core.** All logic lives in `ground-core`; the UI is a thin shell. This is
+  what makes end-to-end testing against the simulator possible.
+
+## Crates (Cargo workspace `ground/`)
+
+| Crate | Contents |
+| --- | --- |
+| `proto` (generated) | Rust types generated from `proto/*.proto` with `prost` |
+| `ephemeris` | The `Ephemeris` boundary and its Skyfield/PyO3 implementation |
+| `ground-core` | Session, link, time sync, mount model, planner, telemetry store, camera, focus, config, OTA server, logs. No UI dependencies. |
+| `ground-ui` | egui application: panels, plots, camera view, controls. Depends on `ground-core`. Produces the executable. |
+
+## Modules in `ground-core`
+
+| Module | Responsibility |
+| --- | --- |
+| **Link** | TCP command client (request/response, protobuf, length-prefixed); UDP receivers for telemetry, logs, live view; reconnect handling. |
+| **Time sync** | Maintains the `telescope_clock ↔ UTC` mapping from command round trips; detects telescope reboots (clock jumps back) and re-syncs. See [05](05-pointing-and-time.md). |
+| **Telemetry store** | Latest values plus bounded history for plots. |
+| **Mount model** | Maps axis angles ↔ sky az/el. V3: rough orientation from IMU heading and tilt plus encoder angles. Replaceable boundary. |
+| **Planner** | Target → trajectory of axis-angle points in telescope clock. Samples ephemeris at a coarse step, converts through mount model and time sync, keeps the telescope's buffer topped up while tracking (rolling trajectory). Also simple go-to (slew-and-hold). |
+| **Camera** | Assembles live-view frames for display; runs still captures and saves them to disk with metadata (time, pointing, focus position). Future home of autofocus (sharpness metric → focus commands). |
+| **Focus** | Manual jog / go-to; reports position and limit state. |
+| **Config** | Download the telescope's config (`ConfigGet`), edit, push changes (`ConfigSet`), save/load config files on the laptop, show differences between them. |
+| **OTA server** | Serves a firmware image to the telescope on request. |
+| **Logs** | Receives and stores telescope log lines. |
+| **Session** | Owns the above, exposes a command API (track target, manual move, capture, …) and an observable state for the UI and for tests. |
+
+Concurrency: a `tokio` runtime inside `ground-core` handles networking and
+background work; the UI thread reads state snapshots and sends commands over
+channels. (Builder's call on exact mechanism.)
+
+## Ephemeris boundary
+
+```text
+trait Ephemeris {
+    fn targets(&self) -> ...;                              // what can be tracked
+    fn track(&self, target, observer: Location,
+             utc_start, utc_end, step) -> Vec<(Utc, Az, El)>;
+}
+```
+
+Shape only; exact signatures are an implementation decision. Inputs are a target, an
+observer location (from GPS), and a UTC time range; output is topocentric az/el
+samples. Nothing about the telescope or mount crosses this boundary.
+
+Skyfield implementation:
+
+- Embeds a Python interpreter via PyO3; calls a small bundled Python module.
+- Returns samples as NumPy arrays read zero-copy through the `numpy` crate.
+- Covers Sun, Moon, planets (JPL `de421.bsp`), catalog stars (Hipparcos), and
+  optionally satellites (TLE files, if loaded while online).
+
+## Packaging (offline)
+
+The installed app ships:
+
+- The Rust executable.
+- A self-contained Python runtime (e.g. `python-build-standalone`) with pinned
+  `skyfield` + `numpy`.
+- Skyfield data: `de421.bsp` (~17 MB), Hipparcos catalog, leap-second/Earth
+  orientation files.
+
+No network access is needed at runtime beyond the telescope's access point.
+
+## UI (outline)
+
+Panels, not final layout:
+
+- **Connection / status**: link state, mode, faults, firmware version, clock sync
+  quality.
+- **Target**: pick object, go-to / track / stop, current target az/el vs. actual.
+- **Manual**: az/el jog and go-to.
+- **Focus**: jog, go-to position, limit indicators.
+- **Camera**: live view, capture, sensor settings, saved captures.
+- **Telemetry**: plots (axis angles, setpoints, errors), GPS fix, IMU.
+- **Config**: view and edit telescope parameters (e.g. PID gains while watching the
+  telemetry plots), push, save/load to file.
+- **Logs**, **Firmware update**.
+
+Detailed UI design happens when the ground station is built.
