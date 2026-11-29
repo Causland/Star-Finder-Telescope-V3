@@ -13,7 +13,10 @@ add_executable(core_tests
   fake_digital_input_test.cpp
   fake_pulse_capture_test.cpp
   fake_pwm_output_test.cpp
-  proto_test.cpp)
+  output_map_test.cpp
+  pid_controller_test.cpp
+  proto_test.cpp
+  shaft_unwrapper_test.cpp)
 target_include_directories(core_tests PRIVATE .)
 target_link_libraries(core_tests PRIVATE core GTest::gmock_main)
 target_compile_options(core_tests PRIVATE -Wall -Wextra -Werror)

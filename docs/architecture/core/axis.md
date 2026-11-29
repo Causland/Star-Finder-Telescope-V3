@@ -28,9 +28,10 @@ Built from three pure parts and a thin shell:
 - Unwrapper: last shaft angle, turn count, last sample time, and `epoch` (how many
   times the turn count was lost since boot).
 - Controller: integrator and previous error.
-- `ConfigSection`: PID gains, gear ratio, direction sign, feedback duty range
-  (calibration), PWM center, deadband, and max pulse offset, feedback stale timeout,
-  max shaft speed (servo datasheet, with margin).
+- `ConfigSection`: PID gains, integral limit, and derivative filter time constant,
+  gear ratio, direction sign, feedback duty range (calibration) and valid period
+  range, PWM center, deadband, and max pulse offset, feedback stale timeout, max
+  shaft speed (servo datasheet, with margin).
   The direction sign makes positive axis angle mean up for elevation (the
   supervisor's horizon rule relies on it) and outward for focus.
 
@@ -68,7 +69,9 @@ loop, so telemetry reads one per-axis record.
   the axis angle stays correct while the outputs are off.
 - `feedbackOk == false` when:
   - no sample, or the newest sample is older than the stale timeout;
-  - the duty cycle or period is outside the calibrated range;
+  - the period is outside its valid range, or the duty cycle is 0 or 1 (no
+    signal). A duty cycle slightly outside the calibrated range is normal near the
+    0°/360° wrap and clamps to the end of the turn;
   - the turn count is **ambiguous**: the time between the newest sample and the last
     unwrapped one × max shaft speed is 180° or more. Two readings within one turn
     cannot show a whole turn in between, so the time gap decides, not the angle
@@ -99,7 +102,9 @@ loop, so telemetry reads one per-axis record.
 ## Methodology
 
 - Unwrapper: shaft angle from the duty cycle using the calibrated range (Feedback 360
-  datasheet: about 2.9 % to 97.1 %). A change bigger than 180° between samples is a
+  datasheet: about 2.9 % to 97.1 %). The duty cycle falls as a pulse above center
+  turns the shaft, so the map is inverted to keep "pulse above center" and "angle
+  rises" the same direction. A change bigger than 180° between samples is a
   wrap; it moves the turn count by one. Axis angle = (turns × 360° + shaft angle) /
   gear ratio, relative to power-on.
 - Controller: proposed PID on angle error with integrator clamping (anti-windup) and

@@ -6,12 +6,17 @@
 #   - by ESP-IDF (idf.py) as a regular component;
 #   - by the host project (host/CMakeLists.txt) as a plain static library.
 set(core_include_dirs include)
+set(core_srcs
+  src/axis/output_map.cpp
+  src/axis/pid_controller.cpp
+  src/axis/shaft_unwrapper.cpp)
 
 if(ESP_PLATFORM)
-  idf_component_register(INCLUDE_DIRS ${core_include_dirs} REQUIRES proto)
+  idf_component_register(SRCS ${core_srcs} INCLUDE_DIRS ${core_include_dirs} REQUIRES proto)
 else()
-  add_library(core INTERFACE)
-  target_include_directories(core INTERFACE ${core_include_dirs})
-  target_compile_features(core INTERFACE cxx_std_26)
-  target_link_libraries(core INTERFACE proto)
+  add_library(core STATIC ${core_srcs})
+  target_include_directories(core PUBLIC ${core_include_dirs})
+  target_compile_features(core PUBLIC cxx_std_26)
+  target_compile_options(core PRIVATE -Wall -Wextra -Werror)
+  target_link_libraries(core PUBLIC proto)
 endif()
