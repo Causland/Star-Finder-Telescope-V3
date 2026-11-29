@@ -4,7 +4,9 @@
 #   ESP-IDF build (build/esp32/clangd): main/, components/platform_esp32/
 #     (clang-compatible copy of the ESP-IDF database, written by `idf.py build`)
 # Build first (see README.md); a missing build is skipped with a message.
-# Exits non-zero if clang-tidy reports errors.
+# Exits non-zero if clang-tidy reports any warning or error (CI gate).
+# Run outside an ESP-IDF-activated shell: activation puts Espressif's clang-tidy first on
+# PATH, and it cannot find the host C++ standard library headers.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -23,7 +25,7 @@ tidy() {
   fi
   mapfile -t files < <(sources "$@")
   if [[ ${#files[@]} -gt 0 ]]; then
-    clang-tidy -p "${db}" --quiet "${files[@]}" || status=1
+    clang-tidy -p "${db}" --quiet --warnings-as-errors='*' "${files[@]}" || status=1
   fi
 }
 

@@ -141,7 +141,13 @@ ESP-IDF headers out of reach there too.
 clang-tidy and cppcheck read the compile database of each build that exists: the host
 build (`build/host`) covers `core` and `host/`; the ESP-IDF build (`build/esp32`) covers
 `main/` and `platform_esp32/`. Build first. clang-tidy uses the converted ESP-IDF
-database in `build/esp32/clangd/`.
+database in `build/esp32/clangd/`. Run `tools/clang-tidy.sh` in a shell without ESP-IDF
+activated: activation puts Espressif's `clang-tidy` and `clang-format` first on `PATH`.
+
+CI ([`../.github/workflows/telescope.yml`](../.github/workflows/telescope.yml)) runs the
+format check, unit tests, firmware build, clang-tidy, and cppcheck on every push to `main`
+and every pull request. The format check, clang-tidy, and cppcheck fail on any finding.
+CI only reports unformatted code; run `tools/format.sh` before committing.
 
 ## Conventions
 
