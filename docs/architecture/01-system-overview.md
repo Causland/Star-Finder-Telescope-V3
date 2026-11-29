@@ -21,7 +21,7 @@ A telescope on a custom alt-azimuth mount:
 
 See [07-hardware.md](07-hardware.md).
 
-### Telescope firmware (ESP32, C++23)
+### Telescope firmware (ESP32, C++26)
 
 Owns hardware. Reads sensors, drives servos, runs a closed-loop controller per axis,
 interpolates the uploaded trajectory, enforces safety, streams telemetry and camera
@@ -54,7 +54,7 @@ See [03-ground-station.md](03-ground-station.md).
 | Safety (limits, link loss) | Owns, unconditionally | Respects, displays |
 | Camera sensor control and transfer | Owns | Displays, saves, (later) autofocus |
 | Focus position | Executes positional/jog commands | Decides target (manual now, auto later) |
-| Firmware updates | Pulls image, verifies, swaps | Serves image |
+| Firmware updates | Receives image, verifies, swaps, rolls back if unhealthy | Streams image |
 
 ## End-to-end flow: "track the Moon"
 

@@ -70,7 +70,7 @@ drawio -x -f svg -o docs/architecture/diagrams/<name>.svg docs/architecture/diag
 ## Repository layout
 
 ```
-telescope/        ESP-IDF project (C++23) + host simulator build
+telescope/        ESP-IDF project (C++26) + host simulator build
 ground/           Rust workspace (ground-core, ground-ui, ephemeris)
 proto/            Shared protobuf message definitions
 hardware/         Mount CAD, wiring, BOM (later)

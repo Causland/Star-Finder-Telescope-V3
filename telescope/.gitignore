@@ -1,0 +1,15 @@
+# Telescope firmware: ignore rules local to this directory.
+
+# All build output: build/esp32 (idf.py, incl. generated sdkconfig), build/host,
+# build/analysis (cppcheck), build/docs (Doxygen)
+build/
+
+# Components downloaded by the ESP-IDF component manager
+managed_components/
+
+# Credentials never belong in the repository
+**/*secrets.h
+
+# Editor and language-server state
+.vscode/
+.cache/

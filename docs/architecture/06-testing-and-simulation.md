@@ -9,7 +9,7 @@ logic — end to end on a Linux machine with no hardware, including in CI.
 
 | Level | What | Runs on |
 | --- | --- | --- |
-| Firmware unit tests | `telescope/core` modules against fake hardware interfaces (PID, unwrap, interpolation, safety rules, command validation) | Host (CMake + a C++ test framework) |
+| Firmware unit tests | `components/core` modules against fake hardware interfaces (PID, unwrap, interpolation, safety rules, command validation) | Host (CMake + GoogleTest, `telescope/host/test`) |
 | Ground unit tests | `cargo test` per crate (time sync math, planner, mount model, protocol encode/decode) | Host |
 | Ephemeris tests | Skyfield boundary against known positions | Host (needs bundled Python) |
 | Protocol contract tests | Same `.proto` encoded on one side decodes on the other; golden byte fixtures | Host |
@@ -18,7 +18,7 @@ logic — end to end on a Linux machine with no hardware, including in CI.
 
 ## Host simulator: `telescope-sim`
 
-The firmware's application core is built for Linux with `platform/sim` providing
+The firmware's application core is built for Linux with `host/sim` providing
 every hardware interface. Same core code, same command server, same telemetry
 publisher, real sockets on `localhost`.
 
@@ -27,7 +27,8 @@ Simulated hardware:
 - **Mount physics**: servo speed as a function of PWM (deadband, max speed, noise),
   gear ratios, axis inertia/lag; produces the Feedback 360 duty-cycle signal for the
   `PulseCapture` interface.
-- **Focus**: travel with limit switches at configured ends.
+- **Limit switches**: focus travel and elevation mechanical ends at configured
+  positions.
 - **Settings store**: a host file standing in for NVS, so config persistence across
   simulated reboots is testable.
 - **GPS**: scripted NMEA stream (location, fix acquisition delay, no-fix case).

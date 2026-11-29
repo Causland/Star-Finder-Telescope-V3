@@ -5,8 +5,12 @@
 ## Network
 
 The ESP32 runs its own Wi-Fi **access point**; the laptop joins it. No router or
-internet needed in the field. Fixed addressing as in V2 (telescope `192.168.4.1`,
-laptop `192.168.4.2`). Station mode (joining a home network) is not planned.
+internet needed in the field. The telescope is at `192.168.4.1` and hands the laptop
+an address by DHCP. The ground station connects to the telescope's command port; the
+telescope learns the ground station's address from that connection and sends its UDP
+streams there. Nothing is hard-coded to one laptop address, and the same code works
+against `telescope-sim` on `localhost`. Station mode (joining a home network) is not
+planned.
 
 ## Message definitions
 
@@ -28,7 +32,7 @@ backward-compatible; each side reports its protocol version at connect.
 | Logs | UDP | telescope → ground | Best effort | Log lines |
 | Live view | UDP | telescope → ground | Best effort, frames may drop | Small JPEG frames, chunked |
 | Capture | TCP | telescope → ground | Reliable | Full-resolution still, one transfer per capture |
-| OTA | HTTPS (telescope pulls) | ground → telescope | Reliable | Firmware image |
+| OTA | TCP (ground station streams) | ground → telescope | Reliable | Firmware image, written with `esp_ota_ops` |
 
 Framing on TCP channels: length-prefixed protobuf messages. Port numbers are an
 implementation detail (V2 used 8000–8004).
@@ -54,10 +58,12 @@ Names indicative only.
 - `Focus` — jog or go-to axis angle.
 - `CameraConfig`, `LiveView` (on/off/rate), `Capture`
 - `ConfigGet` — returns the full effective configuration (JSON).
-- `ConfigSet` — full or partial JSON; validated, applied, saved to NVS on the telescope.
-- `ConfigReset` — restore compiled-in defaults.
+- `ConfigSet` — full or partial JSON; validated and applied live (RAM only).
+- `ConfigSave` — write the current config to NVS; refused while an axis is moving.
+- `ConfigReset` — restore compiled-in defaults (RAM; `ConfigSave` to persist).
 - `ClearFault`
-- `OtaBegin` — URL/size/hash of the image to pull.
+- `OtaBegin` — size and SHA-256 of the image about to be streamed on the OTA channel;
+  the telescope enters Updating.
 
 **Response**: status (ok / rejected + reason), telescope clock at handling time,
 command-specific payload.
@@ -69,7 +75,7 @@ command-specific payload.
 - Trajectory: ID, points buffered, current index, time to buffer end.
 - GPS: fix quality, lat/lon/alt, UTC (if fixed).
 - IMU: raw magnetometer and accelerometer vectors.
-- System: firmware version, uptime, free heap, link stats, config source (stored or defaults).
+- System: firmware version, uptime, free heap, link stats, config source (stored or defaults), unsaved config changes.
 
 The configuration itself is a JSON document carried as a string field inside the
 protobuf `ConfigGet`/`ConfigSet` messages. It is the same text the telescope stores;

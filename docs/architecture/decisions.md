@@ -83,7 +83,7 @@ review; change freely.
 
 - **Why:** works in a field with no infrastructure.
 
-### D10. Commands over TCP; telemetry, logs, live view over UDP; captures over TCP — Proposed
+### D10. Commands over TCP; telemetry, logs, live view over UDP; captures and OTA over TCP — Proposed
 
 - **Why:** reliable, ordered commands with explicit responses (V2's UDP commands
   dropped silently); best-effort for streams where stale data is worthless; separate
@@ -99,10 +99,8 @@ review; change freely.
 
 - Modes Hold / Manual / Trajectory / Fault / Updating owned by a safety supervisor;
   limit switches, soft limits, slew caps, and link-loss policy enforced on board.
-- Elevation limits need true tube elevation, which axis angles (relative to power-on)
-  don't give. The firmware computes tube elevation from the accelerometer at boot —
-  the only orientation math on the telescope — so safety never depends on the ground
-  station's mount model.
+- Elevation limits cannot come from axis angles (relative to power-on). See D21 for
+  how they are enforced; safety never depends on the ground station's mount model.
 
 ### D13. Focus commands are positional — Decided (intent), Proposed (shape)
 
@@ -117,6 +115,9 @@ review; change freely.
   open as future architecture work. Constraints are recorded in 02.
 - Use both ESP32 cores: networking (and possibly camera transfer) on one, control
   loop and the rest on the other. Exact split is open.
+- Constraint recorded after design review: two cores means at least one FreeRTOS
+  task per core, so any candidate needs a defined cross-core handoff of setpoints and
+  state; "single thread" means one loop per core.
 
 ### D15. Persistent JSON config on the telescope — Decided
 
@@ -124,7 +125,8 @@ review; change freely.
   defined once in a firmware parameter table (type, default, hard bounds,
   live/reboot); stored as a single JSON blob in ESP-IDF NVS behind a
   `SettingsStore` interface; `ConfigGet` returns JSON, `ConfigSet` merges, validates,
-  applies live where possible, and saves; `ConfigReset` restores defaults.
+  and applies live where possible (saving is separate, see D20); `ConfigReset`
+  restores defaults.
   Compiled-in defaults if nothing valid is stored. Hard safety bounds stay compiled
   in; config can only tighten them.
 - **Considered:**
@@ -143,3 +145,95 @@ review; change freely.
 
 - Electronics ride on the rotating assembly and the azimuth gear drives against the
   base, so no cable-wrap limit is needed.
+
+### D17. Firmware project layout — Decided
+
+- **Chosen:** `telescope/` is an ESP-IDF project (`main/`, `components/core`,
+  `components/platform_esp32`) plus a separate plain-CMake host project in
+  `telescope/host/` (`test/`, later `sim/`). `core` has one dual-mode `CMakeLists.txt`
+  (ESP-IDF component under `idf.py`, plain library under the host build).
+- **Considered:** top-level `sim/` and `test/` beside `main/` (V2-like, but mixes two
+  build systems at one level); ESP-IDF's `linux` target for host builds (one build
+  system, but preview status and slower).
+- **Why:** each build system only sees its own directories; the host build has no
+  ESP-IDF headers, so it enforces core portability. ESP-IDF needs `main/` and scans
+  `components/`, but does not require `test/`.
+- **Build output:** everything generated goes under one ignored `telescope/build/`:
+  `esp32/` (idf.py, via the `default` preset in `CMakePresets.json`, including the
+  generated `sdkconfig` and a clang-compatible compile database for clangd), `host/`,
+  `analysis/`, `docs/`. `idf.py fullclean` empties only `build/esp32`.
+
+### D18. ESP-IDF v6.1.1, C++26, settings in `sdkconfig.defaults` — Decided
+
+- **Chosen:** pin ESP-IDF v6.1.1 (installed with EIM). C++26 (`-std=gnu++26`) on both
+  builds: ESP-IDF v6.1's default, matched by the host build. Commit
+  `sdkconfig.defaults` with only non-default values; the generated `sdkconfig` is not
+  committed.
+- **Considered:** v6.0.x or v5.5.x (shorter support); C++23 as first planned (needs a
+  per-component override of ESP-IDF's default, for no gain); committing the full
+  `sdkconfig` as in V2 (thousands of lines, noisy diffs on ESP-IDF upgrades).
+- **Why:** newest stable line has the longest support window; C++26 is the toolchain
+  default (no override) and opens newer language features; one language standard
+  means code that builds on the host builds on the ESP32; the defaults file shows
+  intent.
+- **Carried from V2's sdkconfig:** 4 MB flash at 80 MHz, two large OTA slots, 1 kHz
+  FreeRTOS tick, stack smashing protection.
+
+### D19. Firmware tooling — Decided
+
+- **Chosen:** clang-format (repository-root `.clang-format`, V2 style: 2-space indent,
+  Allman braces, 100 columns), clang-tidy and cppcheck (both run against the host
+  and ESP-IDF compile databases), Doxygen (`///` comments as in V2), GoogleTest for
+  host unit tests (fetched by CMake).
+- **Considered:** Catch2 v3, doctest (no built-in mocking).
+- **Why:** carries V2's analysis tooling forward, adds one enforced format; gMock
+  suits fakes of the hardware interfaces.
+
+### D20. Apply config live, save explicitly — Decided
+
+- **Chosen:** `ConfigSet` applies changes in RAM only; `ConfigSave` writes the blob to
+  NVS and is refused while an axis is moving. Telemetry reports unsaved changes.
+- **Considered:** save on every `ConfigSet` (the original D15 shape); a `persist`
+  flag on `ConfigSet`; debounced auto-save.
+- **Why:** an NVS write pauses flash-resident code on both cores, for up to tens of
+  milliseconds. Live PID tuning sends many small changes; saving each one would
+  disturb the control loop being tuned. An explicit save happens at a known, safe
+  time.
+
+### D21. Elevation limits: limit switches plus accelerometer — Decided
+
+- **Chosen:** two elevation limit switches at the mechanical ends of travel (gated
+  like focus); a horizon limit checked continuously against tube elevation from the
+  accelerometer, filtered, with implausible samples (magnitude far from 1 g) ignored
+  and a Fault if they persist.
+- **Considered:** accelerometer only, anchored once at boot (the earlier D12 shape);
+  accelerometer only with a tilt margin on the mechanical limits; deferring to
+  hardware design.
+- **Why:** with a tilted base, elevation relative to the horizon and elevation
+  relative to the mount differ by up to the tilt, and the difference changes with
+  azimuth. A boot-time anchor cannot protect both. Switches measure the mechanism;
+  the accelerometer measures the horizon.
+
+### D22. OTA: `esp_ota_ops` over a TCP stream, with app rollback — Decided
+
+- **Chosen:** after `OtaBegin` (size + SHA-256), the ground station streams the image
+  over a dedicated TCP connection; the telescope writes it with ESP-IDF's
+  `esp_ota_ops`, which validates the image and its built-in SHA-256, then checks the
+  announced hash and switches partitions. App rollback
+  (`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`) is on: a new image must confirm itself
+  healthy or the bootloader reverts to the previous one.
+- **Considered:** `esp_https_ota` with HTTPS and a pinned self-signed certificate
+  (V2; certificate management, ~40 KB heap for TLS); `esp_https_ota` over plain HTTP
+  (an Espressif "testing only" option); signed app images
+  (`CONFIG_SECURE_SIGNED_APPS_NO_SECURE_BOOT`; needs a signing key in every release).
+- **Why:** no HTTP client, server, or TLS on either side, and the same socket code runs
+  in the simulator. The trust boundary is the Wi-Fi password: anyone on the access
+  point can already send motion commands, so TLS on OTA alone would not change that.
+  Rollback guards against a bad update stranding the telescope in the field. Signing
+  can be added later without changing the transport.
+
+### D23. Telescope learns the ground station's address — Decided
+
+- **Chosen:** the telescope sends its UDP streams to the address of the connected
+  command client instead of a fixed `192.168.4.2`.
+- **Why:** works with any DHCP lease and with `telescope-sim` on `localhost`.

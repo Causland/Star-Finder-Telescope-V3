@@ -1,0 +1,15 @@
+{
+  "version": 3,
+  "configurePresets": [
+    {
+      "name": "default",
+      "displayName": "ESP32 firmware",
+      "description": "ESP-IDF build used by idf.py; the generated sdkconfig lives in the build directory.",
+      "generator": "Ninja",
+      "binaryDir": "build/esp32",
+      "cacheVariables": {
+        "SDKCONFIG": "${sourceDir}/build/esp32/sdkconfig"
+      }
+    }
+  ]
+}

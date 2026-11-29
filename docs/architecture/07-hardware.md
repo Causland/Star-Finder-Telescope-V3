@@ -9,6 +9,7 @@ software architecture assumes.
 | Elevation servo | Parallax Feedback 360 | PWM out, feedback in | Elevation axis via gear train |
 | Focus servo | Parallax Feedback 360 | PWM out, feedback in | Focus knob, direct drive |
 | Focus limit switches (×2) | TBD | GPIO in | Bound focus travel |
+| Elevation limit switches (×2) | TBD | GPIO in | Mechanical ends of elevation travel |
 | GPS | BN-180 | UART | Location, UTC |
 | IMU | TBD (magnetometer + accelerometer) | I2C | Rough mount orientation (new in V3) |
 | Camera | ArduCAM (OV2640) | SPI (data/FIFO) + I2C (sensor regs) | Live view, stills |
@@ -23,7 +24,13 @@ Assumptions the software relies on:
 - All electronics are on the upper (rotating) assembly and move with the telescope.
   The azimuth gear drives against the base, so azimuth rotation is unlimited (no
   cable wrap).
-- Elevation soft limits are known per build.
+- Elevation limit switches sit at the mechanical ends of travel; the horizon limit
+  is a configured angle checked against the accelerometer.
+- The Feedback 360 measures the servo shaft, not the axis, so gear backlash is
+  invisible to the axis controller. Acceptable for degree-level pointing. If PID
+  hunting or settling error shows up, options are a configured backlash offset or
+  always finishing a move from the same direction (planner side).
 
-Open hardware questions (later): IMU part selection and placement, power budget,
-connector/wiring layout, enclosure.
+Open hardware questions (later): IMU part selection and placement (including distance
+from the elevation servo, which moves relative to the tube), elevation limit switch
+mounting, power budget, connector/wiring layout, enclosure.

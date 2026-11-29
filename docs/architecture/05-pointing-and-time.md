@@ -35,9 +35,9 @@ train, one axis revolution is many servo turns, so the firmware counts turns and
 reports a continuous **axis angle** (degrees, relative to power-on position).
 
 The turn count at power-on is unknown, so axis angle alone does not say where the
-axis points. Resolving that for pointing is the mount model's job. The one exception
-is safety: the firmware anchors elevation from its accelerometer at boot so it can
-enforce elevation limits on its own (see 02).
+axis points. Resolving that for pointing is the mount model's job. Safety does not
+rely on it: the firmware enforces elevation with limit switches (mechanical ends) and
+the accelerometer (horizon), see 02.
 
 ## Mount model
 
@@ -55,6 +55,17 @@ boundary, and is expected to change.
 
 Expected accuracy is degrees, dominated by magnetometer error near motors and metal.
 Good enough to put the Moon or a bright planet in or near the camera frame.
+
+Practices that keep the magnetometer usable:
+
+- **Read while stopped.** Take orientation readings in Hold, with no servo current
+  flowing.
+- **Heading from the elevation axle.** Derive azimuth heading from the direction of
+  the elevation axle (fixed in the IMU frame, horizontal on a level mount at any tube
+  angle), not from where the tube points, which degenerates near the zenith.
+- **Hard-iron calibration by spinning.** The servo magnets ride on the rotating
+  assembly with the IMU, so a slow 360° azimuth spin lets the ground station fit and
+  remove their constant offset. Unlimited azimuth (D16) makes this a routine step.
 
 **Future replacements (not in V3):** one- or two-star manual alignment; plate solving
 camera frames against a star catalog for automatic alignment and drift correction.
@@ -99,5 +110,10 @@ a cross-check.
   ESP32 and allows indefinite tracking.
 - **Go-to** is a trajectory with a single target point; the telescope's slew-rate
   limits shape the motion.
+- **Azimuth wrap.** Axis angles are continuous and multi-turn, so one sky azimuth
+  matches many axis angles (360° of axis apart). The planner chooses: for go-to, the
+  axis angle nearest the current position (shortest path); while tracking, each point
+  continuous with the previous one, so a target crossing north never commands a
+  near-full reverse turn.
 - On link loss the telescope runs out its buffer and holds. The buffer horizon is
   therefore also the "keep tracking without the laptop" duration.

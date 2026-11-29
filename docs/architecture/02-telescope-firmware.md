@@ -1,6 +1,6 @@
 # 02 — Telescope Firmware
 
-ESP32, ESP-IDF, FreeRTOS. C++23 with the STL (ESP-IDF supports the STL, including
+ESP32, ESP-IDF v6.1, FreeRTOS. C++26 with the STL (ESP-IDF supports the STL, including
 its threading primitives, on top of FreeRTOS). Follows the
 project's C++ coding standard (C++ Core Guidelines; see the `cpp-coding-standards`
 skill).
@@ -11,7 +11,8 @@ skill).
 
 The firmware does only what needs to be close to the hardware:
 
-- Read sensors: servo feedback (encoders), limit switches, GPS, IMU, camera.
+- Read sensors: servo feedback (encoders), limit switches (focus and elevation), GPS,
+  IMU, camera.
 - Drive actuators: three servo PWM outputs.
 - Close the loop per axis and interpolate the uploaded trajectory.
 - Enforce safety.
@@ -26,23 +27,23 @@ and its **own monotonic clock** (microseconds since boot).
 
 Three layers, with dependencies pointing down only:
 
-1. **Application core** (`telescope/core`, portable C++23, no ESP-IDF headers).
+1. **Application core** (`components/core`, portable C++26, no ESP-IDF headers).
    All logic: trajectory executor, axis controllers, safety supervisor, command
    dispatch, telemetry assembly, camera service, GPS parsing, IMU sampling.
 2. **Hardware interfaces** (part of `core`). Small abstract interfaces the core
    depends on, e.g.:
    - `PwmOutput` — set pulse width
    - `PulseCapture` — duty-cycle measurement (servo feedback)
-   - `DigitalInput` — limit switch
+   - `DigitalInput` — limit switch (focus and elevation)
    - `ByteStream` — GPS UART
    - `ImuSensor` — magnetometer + accelerometer sample
    - `CameraSensor` — configure, capture, read frame
    - `Clock` — monotonic now, sleep-until
    - `SettingsStore` — load/save one opaque blob (the config)
 3. **Platforms** — one implementation of every interface per target:
-   - `platform/esp32`: ESP-IDF drivers (LEDC, MCPWM capture, GPIO, UART, I2C, SPI,
+   - `components/platform_esp32`: ESP-IDF drivers (LEDC, MCPWM capture, GPIO, UART, I2C, SPI,
      `esp_timer`).
-   - `platform/sim`: Linux host simulation (see
+   - `host/sim`: Linux host simulation (see
      [06-testing-and-simulation.md](06-testing-and-simulation.md)).
 
 Networking is not abstracted: ESP-IDF's lwIP exposes BSD sockets, so the link code is
@@ -72,17 +73,17 @@ an interface the simulator can replace.
 
 | Module | Responsibility |
 | --- | --- |
-| **Axis** (×3: az, el, focus) | Unwrap servo feedback into a multi-turn axis angle; PID on angle; output PWM. Focus axis adds limit-switch gating. |
+| **Axis** (×3: az, el, focus) | Unwrap servo feedback into a multi-turn axis angle; PID on angle; output PWM. Focus and elevation axes add limit-switch gating. |
 | **Trajectory executor** | Holds a buffer of `{t, az_axis, el_axis}` points in telescope clock; interpolates the setpoint for az/el axes each control tick; accepts appends while running (rolling trajectory). |
-| **Safety supervisor** | Owns the operating mode; enforces focus limit switches, elevation soft limits, max slew rate, link-loss policy; can force any axis to stop. |
+| **Safety supervisor** | Owns the operating mode; enforces focus and elevation limit switches, the elevation horizon limit, max slew rate, link-loss policy; can force any axis to stop. |
 | **Command dispatcher** | Decodes protobuf commands from the link, validates them, routes them to modules, returns a response stamped with telescope clock. |
 | **Telemetry publisher** | Samples module state at a configurable rate and publishes one protobuf telemetry message. |
 | **GPS** | Parses NMEA from the UART stream; exposes fix, position, UTC. |
-| **IMU** | Samples magnetometer + accelerometer; exposes raw (calibrated-units) readings. One piece of orientation math on board: tube elevation from the gravity vector, used only by the safety supervisor (see Safety rules). Everything else is done on the ground. |
+| **IMU** | Samples magnetometer + accelerometer; exposes raw (calibrated-units) readings. One piece of orientation math on board: tube elevation from the gravity vector, used only by the safety supervisor for the horizon limit (see Safety rules). Everything else is done on the ground. |
 | **Camera service** | Live-view mode (small JPEG frames, best effort) and capture mode (full-resolution still, reliable transfer); sensor settings. |
 | **Log forwarder** | Forwards ESP-IDF log output over the link (V2 feature). |
 | **Config store** | Loads, validates, persists, and serves the JSON configuration (see Configuration below). |
-| **OTA** | Pulls a signed image from the ground station, verifies, swaps partitions, reboots (V2 feature). |
+| **OTA** | Receives a firmware image streamed by the ground station over TCP, writes it with ESP-IDF's `esp_ota_ops` (which validates the image and its built-in SHA-256), checks it against the size and hash announced in `OtaBegin`, switches partitions, reboots. With app rollback enabled, the new image must confirm itself healthy (e.g. once the ground station connects) or the bootloader reverts to the previous one (V2 feature, reworked). |
 
 ## Operating modes
 
@@ -102,11 +103,18 @@ are always gated by the limit switches.
 ## Safety rules (always on board, never delegated)
 
 - Focus servo cannot drive past an active limit switch.
-- Elevation axis stays within configured soft limits (no driving the tube into the
-  mount or below horizon). Axis angles are relative to power-on, so the firmware
-  anchors the elevation axis at boot from the accelerometer's gravity vector (tube
-  elevation = simple `atan2`) and checks limits against that. This keeps the safety
-  rule independent of the ground station's mount model.
+- Elevation is bounded by two separate rules, because a tilted tripod makes "angle
+  to the horizon" and "angle relative to the mount" differ by up to the tilt, varying
+  with azimuth:
+  - **Mechanical ends:** two elevation limit switches stop the tube before it hits
+    the mount, gated like the focus switches. They measure the mechanism directly,
+    so base tilt does not matter.
+  - **Horizon limit:** the accelerometer on the tube gives tube elevation relative to
+    the horizon directly (gravity vector, simple `atan2`). The firmware reads it
+    continuously, not just at boot, filters it, and ignores samples whose magnitude
+    is far from 1 g (handling, vibration). Implausible readings for too long →
+    Fault.
+  Neither rule depends on the ground station's mount model.
 - Azimuth has no travel limit: all electronics ride on the rotating upper assembly
   and the azimuth gear drives against the base, so there is no cable wrap.
 - Slew rate and acceleration are capped regardless of trajectory content.
@@ -123,7 +131,7 @@ firmware image. Tuning therefore never needs an OTA update; OTA is only for soft
 changes.
 
 **What's in it:** PID gains per axis, servo calibration (PWM center/deadband,
-feedback duty-cycle range), gear ratios, elevation soft limits, slew-rate and
+feedback duty-cycle range), gear ratios, elevation horizon limit, slew-rate and
 acceleration caps, focus speeds, telemetry rate, camera defaults. Anything a
 module would otherwise hard-code as a tunable belongs here.
 
@@ -149,21 +157,27 @@ frame buffer to the ground station, and OTA uses its own partitions.
 - **Query:** `ConfigGet` returns the full effective config as JSON, so the ground
   station can download, display, diff, and save it.
 - **Change:** `ConfigSet` takes a JSON document (full or partial; partial is merged
-  into the current config). The telescope validates the merged result, applies it,
-  and saves the blob. Invalid input is rejected as a whole with a reason, and nothing
-  changes.
+  into the current config). The telescope validates the merged result and applies it
+  in RAM only. Invalid input is rejected as a whole with a reason, and nothing
+  changes. Telemetry reports whether there are unsaved changes.
+- **Save:** `ConfigSave` writes the current config to NVS. Saving is separate because
+  an NVS write pauses code running from flash on both cores (for up to tens of
+  milliseconds), which would disturb the control loop if it happened on every tweak
+  during live tuning. `ConfigSave` is refused while an axis is moving (Manual or
+  Trajectory mode).
 - **Apply:** values apply live (e.g. new PID gains take effect on the next control
   tick). A key that cannot change at runtime is marked as "applies after reboot",
   and the response says so.
-- **Reset:** `ConfigReset` restores compiled-in defaults.
+- **Reset:** `ConfigReset` restores compiled-in defaults (in RAM; `ConfigSave` to
+  persist them).
 
 **Safety bounds stay in firmware.** Each safety-relevant value (elevation limits,
 slew caps, …) has hard bounds compiled into the firmware. Config can tighten within
 those bounds but never loosen past them, so a bad config cannot make the telescope
 unsafe.
 
-**Same code in simulation:** `platform/esp32` implements `SettingsStore` with NVS;
-`platform/sim` implements it with a plain file, which a scenario can pre-populate.
+**Same code in simulation:** `platform_esp32` implements `SettingsStore` with NVS;
+`host/sim` implements it with a plain file, which a scenario can pre-populate.
 
 ## Execution model (open)
 
@@ -179,7 +193,9 @@ Whatever is chosen must satisfy:
 - the control loop (axes + trajectory executor + safety) runs at a fixed rate with
   bounded jitter;
 - slow work (camera transfer, OTA, network I/O) never stalls the control loop;
-- the same scheduling code runs on ESP32 and in `telescope-sim`.
+- the same scheduling code runs on ESP32 and in `telescope-sim`;
+- flash writes (`ConfigSave`, OTA) stall flash-resident code on both cores, so they
+  only happen when the axes are stopped (enforced by the modes above).
 
 **Dual core.** The ESP32 has two cores, and the design should use them. Candidate
 splits:
@@ -189,14 +205,43 @@ splits:
 - core 0: networking only; core 1: everything else, camera included.
 
 The aim is the same either way: keep network and bulk transfer work away from the
-control loop's core. Core pinning is a platform concern (`platform/esp32`); on Linux
+control loop's core. Using both cores means at least one FreeRTOS task per core, so
+whichever candidate is chosen, "single thread" really means one loop per core, and
+setpoints and state cross between cores through a defined handoff (e.g. a queue or a
+double-buffered snapshot). Core pinning is a platform concern (`platform_esp32`); on Linux
 the simulator ignores it.
+
+## Project layout
+
+`telescope/` is an ESP-IDF project with a separate plain-CMake host project beside it:
+
+```
+telescope/
+  main/                 ESP32 composition root (app_main)
+  components/
+    core/               application core + hardware interfaces (builds under both)
+    platform_esp32/     ESP-IDF drivers
+  host/                 host-only build: test/ (unit tests), sim/ (telescope-sim)
+  tools/                format, clang-tidy, cppcheck scripts
+```
+
+- `main/` and `components/` follow ESP-IDF conventions (entry component, scanned
+  component directory).
+- `core` has one `CMakeLists.txt` that registers an ESP-IDF component under `idf.py`
+  and a plain CMake library under the host build. The host build has no ESP-IDF on
+  its include path, so it enforces "no ESP-IDF headers in core".
+- Unit tests and the simulator are host-only, so they live under `host/`, not in a
+  top-level `test/` (ESP-IDF's `test/` conventions are for on-device tests).
 
 ## Build targets
 
-- **ESP-IDF build** (`idf.py build`): `core` + `platform/esp32` → firmware image.
-- **Host build** (plain CMake, Linux): `core` + `platform/sim` → `telescope-sim`
-  executable, plus unit test binaries for `core`.
+- **ESP-IDF build** (`idf.py build`): `core` + `platform_esp32` + `main` → firmware image.
+- **Host build** (plain CMake, Linux): `core` + `host/sim` → `telescope-sim`
+  executable, plus GoogleTest unit test binaries for `core`.
+
+Project settings live in `sdkconfig.defaults` (only non-default values); the full
+`sdkconfig` is generated and not committed. Tooling (clang-format, clang-tidy,
+cppcheck, Doxygen) and setup commands are in `telescope/README.md`.
 
 Implementation specifics (exact class shapes, PID tuning, buffer sizes, rates) are
 decided when the firmware is built.

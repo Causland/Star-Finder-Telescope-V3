@@ -23,7 +23,7 @@ A native desktop application for the laptop at the telescope. Rust, with an
 | --- | --- |
 | `proto` (generated) | Rust types generated from `proto/*.proto` with `prost` |
 | `ephemeris` | The `Ephemeris` boundary and its Skyfield/PyO3 implementation |
-| `ground-core` | Session, link, time sync, mount model, planner, telemetry store, camera, focus, config, OTA server, logs. No UI dependencies. |
+| `ground-core` | Session, link, time sync, mount model, planner, telemetry store, camera, focus, config, OTA, logs. No UI dependencies. |
 | `ground-ui` | egui application: panels, plots, camera view, controls. Depends on `ground-core`. Produces the executable. |
 
 ## Modules in `ground-core`
@@ -37,8 +37,8 @@ A native desktop application for the laptop at the telescope. Rust, with an
 | **Planner** | Target → trajectory of axis-angle points in telescope clock. Samples ephemeris at a coarse step, converts through mount model and time sync, keeps the telescope's buffer topped up while tracking (rolling trajectory). Also simple go-to (slew-and-hold). |
 | **Camera** | Assembles live-view frames for display; runs still captures and saves them to disk with metadata (time, pointing, focus position). Future home of autofocus (sharpness metric → focus commands). |
 | **Focus** | Manual jog / go-to; reports position and limit state. |
-| **Config** | Download the telescope's config (`ConfigGet`), edit, push changes (`ConfigSet`), save/load config files on the laptop, show differences between them. |
-| **OTA server** | Serves a firmware image to the telescope on request. |
+| **Config** | Download the telescope's config (`ConfigGet`), edit, push changes live (`ConfigSet`), save them on the telescope (`ConfigSave`), save/load config files on the laptop, show differences between them. |
+| **OTA** | Streams a firmware image to the telescope over TCP after `OtaBegin`. |
 | **Logs** | Receives and stores telescope log lines. |
 | **Session** | Owns the above, exposes a command API (track target, manual move, capture, …) and an observable state for the UI and for tests. |
 
@@ -77,7 +77,13 @@ The installed app ships:
 - Skyfield data: `de421.bsp` (~17 MB), Hipparcos catalog, leap-second/Earth
   orientation files.
 
-No network access is needed at runtime beyond the telescope's access point.
+No network access is needed at runtime beyond the telescope's access point. Skyfield
+must be set up so it never tries to download (e.g. its built-in timescale data rather
+than fetching leap-second or Earth-orientation files).
+
+**Risk:** embedding Python (linking `libpython`, `PYTHONHOME`, relocatable paths) is
+the fiddliest part of packaging. Prototype the packaged binary running Skyfield
+offline early, not at the end.
 
 ## UI (outline)
 
@@ -91,7 +97,8 @@ Panels, not final layout:
 - **Camera**: live view, capture, sensor settings, saved captures.
 - **Telemetry**: plots (axis angles, setpoints, errors), GPS fix, IMU.
 - **Config**: view and edit telescope parameters (e.g. PID gains while watching the
-  telemetry plots), push, save/load to file.
+  telemetry plots), push live, save on the telescope (unsaved changes shown),
+  save/load to file.
 - **Logs**, **Firmware update**.
 
 Detailed UI design happens when the ground station is built.

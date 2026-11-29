@@ -1,0 +1,33 @@
+# Static analysis for telescope C++ sources. Run with tools/clang-tidy.sh.
+# Disabled beyond V2's set: pragma-once (supported by GCC and clang, used by ESP-IDF);
+# union access and array-to-pointer decay (fired by ESP-IDF's ESP_LOG macros and C APIs).
+Checks: >
+  clang-analyzer-*,
+  cppcoreguidelines-*,
+  modernize-*,
+  performance-*,
+  readability-*,
+  bugprone-*,
+  portability-*,
+  misc-*,
+  -modernize-use-trailing-return-type,
+  -readability-magic-numbers,
+  -cppcoreguidelines-avoid-magic-numbers,
+  -readability-identifier-length,
+  -bugprone-reserved-identifier,
+  -cppcoreguidelines-avoid-do-while,
+  -cppcoreguidelines-pro-type-vararg,
+  -readability-function-cognitive-complexity,
+  -misc-include-cleaner,
+  -misc-header-include-cycle,
+  -cppcoreguidelines-non-private-member-variables-in-classes,
+  -portability-avoid-pragma-once,
+  -cppcoreguidelines-pro-type-union-access,
+  -cppcoreguidelines-pro-bounds-array-to-pointer-decay
+WarningsAsErrors: ''
+HeaderFileExtensions: ['h']
+ImplementationFileExtensions: ['cpp']
+# Report on project headers only, not ESP-IDF or fetched dependencies.
+HeaderFilterRegex: '.*/telescope/(main|components|host)/.*'
+FormatStyle: file
+SystemHeaders: false

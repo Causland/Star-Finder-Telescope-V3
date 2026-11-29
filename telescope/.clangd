@@ -1,0 +1,11 @@
+# clangd (editor) configuration. Paths are relative to this directory.
+# ESP32 sources use the clang-compatible copy of the ESP-IDF database (made by `idf.py build`).
+CompileFlags:
+  CompilationDatabase: build/esp32/clangd
+---
+# The portable core and host-only code use the host build (`cmake -S host -B build/host`),
+# so ESP-IDF headers are not visible there.
+If:
+  PathMatch: [components/core/.*, host/.*]
+CompileFlags:
+  CompilationDatabase: build/host

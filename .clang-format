@@ -1,0 +1,30 @@
+# Repository-wide C++ formatting. clang-format finds this file from any subdirectory.
+# Style follows V2: 2-space indent, braces on their own line, 100 columns.
+# Run telescope/tools/format.sh to apply, or with --check to verify.
+---
+Language: Cpp
+BasedOnStyle: LLVM
+Standard: Latest
+ColumnLimit: 100
+IndentWidth: 2
+AccessModifierOffset: -2
+BreakBeforeBraces: Allman
+PointerAlignment: Left
+AllowShortFunctionsOnASingleLine: Inline
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AllowShortLambdasOnASingleLine: Inline
+BreakTemplateDeclarations: Yes
+FixNamespaceComments: true
+InsertBraces: true
+InsertNewlineAtEOF: true
+# Own headers first, then project headers, then third-party/ESP-IDF, then the standard library.
+IncludeBlocks: Regroup
+IncludeCategories:
+  - Regex: '^"'
+    Priority: 1
+  - Regex: '^<[a-z_]+>$'
+    Priority: 4
+  - Regex: '^<'
+    Priority: 3
+SortIncludes: CaseSensitive

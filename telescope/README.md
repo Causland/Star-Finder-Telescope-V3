@@ -1,0 +1,153 @@
+# Telescope Firmware
+
+ESP32 firmware for the Star Finder Telescope: hardware I/O, closed-loop axis control,
+trajectory interpolation, safety, and the link to the ground station. Built with
+ESP-IDF v6.1.1 in C++26.
+
+Architecture: [docs/architecture/02-telescope-firmware.md](../docs/architecture/02-telescope-firmware.md).
+
+## Layout
+
+```
+telescope/
+  CMakeLists.txt        ESP-IDF project (idf.py)
+  CMakePresets.json     Puts idf.py output in build/esp32
+  sdkconfig.defaults    Project ESP-IDF settings (sdkconfig is generated, not committed)
+  .clangd               Editor (clangd) compile databases per directory
+  main/                 ESP32 composition root (app_main)
+  components/
+    core/               Portable application core + hardware interfaces. No ESP-IDF headers.
+    platform_esp32/     ESP-IDF implementations of the hardware interfaces
+  host/                 Plain-CMake host build (Linux), never seen by idf.py
+    test/               Unit tests for core (GoogleTest)
+    sim/                Simulated platform + telescope-sim (added with the simulator)
+  tools/                format.sh, clang-tidy.sh, cppcheck.sh, clang_compile_db.py
+  Doxyfile              API docs
+  build/                All generated output (ignored by git)
+    esp32/              idf.py build, generated sdkconfig, clangd/compile_commands.json
+    host/               host build (cmake -S host -B build/host)
+    analysis/           cppcheck reports
+    docs/               Doxygen HTML
+```
+
+Two builds share `components/core`:
+
+| Build | Command | Contents |
+| --- | --- | --- |
+| ESP-IDF | `idf.py build` | `main` + `core` + `platform_esp32` → firmware image |
+| Host | `cmake -S host -B build/host` | `core` + unit tests (+ `telescope-sim` later) |
+
+ESP-IDF requires `main/` (the default entry component) and scans `components/`
+automatically. It has no requirement for a `test/` directory; its test conventions
+target on-device Unity tests. Unit tests here run on the host, so they live in `host/`.
+
+## Setup
+
+### ESP-IDF (Ubuntu / WSL)
+
+ESP-IDF v6 installs through the ESP-IDF Installation Manager (EIM):
+
+```bash
+# Install EIM (CLI) from Espressif's APT repository
+echo "deb [trusted=yes] https://dl.espressif.com/dl/eim/apt/ stable main" \
+  | sudo tee /etc/apt/sources.list.d/espressif.list
+sudo apt update
+sudo apt install eim-cli
+
+# Install ESP-IDF v6.1.1 and its tools (default location: ~/.espressif)
+eim install -i v6.1.1
+
+# Activate in each new terminal; EIM prints the exact path when it finishes
+source ~/.espressif/tools/activate_idf_v6.1.1.sh
+
+# Serial port access for flashing (log out and back in afterwards)
+sudo usermod -aG dialout "$USER"
+```
+
+On WSL, attach the ESP32's USB serial adapter to the Linux side with
+[usbipd-win](https://learn.microsoft.com/en-us/windows/wsl/connect-usb).
+
+### Host tools
+
+```bash
+sudo apt install build-essential cmake ninja-build clang-format clang-tidy cppcheck doxygen graphviz
+```
+
+## Build
+
+### Firmware
+
+From `telescope/`, in an activated ESP-IDF terminal:
+
+```bash
+idf.py build
+idf.py -p /dev/ttyUSB0 flash monitor
+```
+
+`idf.py` picks up the `default` preset in `CMakePresets.json` (it prints a notice saying
+so) and builds into `build/esp32`. `idf.py fullclean` empties only that directory. Each
+build also refreshes `build/esp32/clangd/compile_commands.json` (see Editor setup).
+
+The firmware version comes from `git describe`.
+
+### Host unit tests
+
+```bash
+cmake -S host -B build/host -G Ninja
+cmake --build build/host
+ctest --test-dir build/host --output-on-failure
+```
+
+GoogleTest is downloaded by CMake on first configure.
+
+## Configuration
+
+`sdkconfig.defaults` holds only the settings that differ from ESP-IDF defaults, with a
+comment explaining each. The full `sdkconfig` is generated from it into
+`build/esp32/sdkconfig`; `idf.py fullclean` deletes it, so changes made only in
+`idf.py menuconfig` are lost unless copied into `sdkconfig.defaults`.
+
+To change a setting, edit `sdkconfig.defaults` directly, or find the option in
+`idf.py menuconfig` and copy the resulting `CONFIG_...` line across. `idf.py
+save-defconfig` also works, but it rewrites the file and drops the comments.
+
+Edits to `sdkconfig.defaults` do not reach an existing build: the generated
+`sdkconfig` already holds a value for every option and wins. After editing, run
+`idf.py fullclean` (or delete `build/esp32/sdkconfig`) before building.
+
+## Editor setup (clangd)
+
+`.clangd` points clangd at the right compile database for each directory:
+
+| Files | Database | Produced by |
+| --- | --- | --- |
+| `main/`, `components/platform_esp32/` | `build/esp32/clangd/` | `idf.py build` |
+| `components/core/`, `host/` | `build/host/` | host build (`cmake -S host -B build/host`) |
+
+The ESP-IDF build's own `build/esp32/compile_commands.json` targets the Xtensa GCC
+toolchain and does not parse under clang; `tools/clang_compile_db.py` writes the
+converted copy as part of every build. Editing `core` against the host database keeps
+ESP-IDF headers out of reach there too.
+
+## Code quality
+
+| Tool | Config | Run |
+| --- | --- | --- |
+| clang-format | [`../.clang-format`](../.clang-format) (repository-wide) | `tools/format.sh` (fix) / `tools/format.sh --check` |
+| clang-tidy | [`.clang-tidy`](.clang-tidy) | `tools/clang-tidy.sh` |
+| cppcheck | [`tools/cppcheck.sh`](tools/cppcheck.sh) | `tools/cppcheck.sh` → `build/analysis/cppcheck/` |
+| Doxygen | [`Doxyfile`](Doxyfile) | `doxygen` → `build/docs/html/index.html` |
+
+clang-tidy and cppcheck read the compile database of each build that exists: the host
+build (`build/host`) covers `core` and `host/`; the ESP-IDF build (`build/esp32`) covers
+`main/` and `platform_esp32/`. Build first. clang-tidy uses the converted ESP-IDF
+database in `build/esp32/clangd/`.
+
+## Conventions
+
+- C++26 with GNU extensions (`gnu++26`) on both builds: ESP-IDF v6.1's default, matched
+  by `host/CMakeLists.txt`.
+- C++ Core Guidelines (enforced in part by clang-tidy).
+- Headers use `.h`, sources use `.cpp`. Project headers are included with quotes,
+  rooted at the component's `include/` directory (e.g. `"core/core.h"`).
+- Doxygen comments use `///` with `@param[in]` / `@param[out]` / `@return`.

@@ -1,0 +1,23 @@
+# Project-specific ESP-IDF settings. Only values that differ from ESP-IDF defaults belong here.
+# The full sdkconfig is generated from this file at build time and is not committed.
+# After changing settings in `idf.py menuconfig`, run `idf.py save-defconfig` to update this file.
+
+CONFIG_IDF_TARGET="esp32"
+
+# Flash: 4 MB module, 80 MHz.
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
+
+# Two OTA app slots (large) for firmware updates over the link.
+CONFIG_PARTITION_TABLE_TWO_OTA_LARGE=y
+
+# App rollback: an OTA image boots on probation and must call
+# esp_ota_mark_app_valid_cancel_rollback() once healthy, or the bootloader reverts to the
+# previous image. Images flashed over USB are not affected.
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+
+# 1 ms FreeRTOS tick for control-loop timing.
+CONFIG_FREERTOS_HZ=1000
+
+# Stack smashing protection.
+CONFIG_COMPILER_STACK_CHECK_MODE_NORM=y
