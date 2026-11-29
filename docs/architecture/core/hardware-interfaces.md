@@ -53,7 +53,7 @@ edges; the interface returns the most recent complete period.
 ```cpp
 struct PulseSample_t { uint32_t highUs; uint32_t periodUs; uint64_t atUs; };
 class PulseCapture {
-  virtual std::optional<PulseSample_t> latest() = 0;  // nullopt: no edge captured yet
+  virtual std::optional<PulseSample_t> latest() = 0;  // nullopt: no full period captured yet
 };
 ```
 
@@ -61,8 +61,9 @@ class PulseCapture {
   [axis](axis.md), not here.
 - **ESP32:** MCPWM capture ISR stores the last period. **Sim:** derived from the
   simulated shaft angle.
-- **Fake:** scripted sequence of samples, including `nullopt`, a stale `atUs`, and
-  out-of-range duty values.
+- **Fake:** returns the sample the test last set. The axis reads once per tick, so
+  the test sets one before each step: `nullopt`, a stale `atUs`, or out-of-range duty
+  values.
 
 ## DigitalInput
 
@@ -75,7 +76,9 @@ class DigitalInput {
 ```
 
 - Four instances: focus low/high, elevation low/high.
-- **Fake:** settable value per call or scripted sequence (e.g. bouncing, stuck on).
+- **Fake:** returns the state the test last set. The control loop reads each switch
+  once per tick, so toggling it before each step is a bouncing switch and leaving it
+  set is a stuck one.
 
 ## ByteStream
 

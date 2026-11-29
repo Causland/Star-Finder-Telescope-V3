@@ -17,8 +17,8 @@ rules below.
   directory: `#include "core/core.hpp"`. External and standard headers use angle
   brackets. clang-format sorts and groups includes.
 - Code lives in a namespace named after where it is built: `core` (application core),
-  `esp32` (`platform_esp32`), `sim` (host simulator). Helpers private to one `.cpp` go in
-  an anonymous namespace.
+  `esp32` (`platform_esp32`), `sim` (host simulator), `test` (shared test code in
+  `host/test`, such as fakes). Helpers private to one `.cpp` go in an anonymous namespace.
 
 ## Naming
 
@@ -47,6 +47,15 @@ double angleDeg{};          // not {0.0} or = 0.0
 bool settled{};             // not {false}
 Servo* servo{};             // not {nullptr}
 int settlingTimeSec{-1};    // non-default values go inside the braces
+```
+
+The exception is a data member of class type whose default constructor already gives the
+starting value (`std::vector`, `std::optional`, `std::string`, ...): leave it without an
+initializer, since `{}` would be redundant (clang-tidy `readability-redundant-member-init`).
+
+```cpp
+std::vector<PwmCall_t> m_calls;           // not m_calls{}
+std::optional<PulseSample_t> m_sample;    // not m_sample{}
 ```
 
 ## Types

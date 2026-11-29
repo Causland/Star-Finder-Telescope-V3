@@ -10,7 +10,11 @@ FetchContent_MakeAvailable(googletest)
 
 add_executable(core_tests
   core_test.cpp
+  fake_digital_input_test.cpp
+  fake_pulse_capture_test.cpp
+  fake_pwm_output_test.cpp
   proto_test.cpp)
+target_include_directories(core_tests PRIVATE .)
 target_link_libraries(core_tests PRIVATE core GTest::gmock_main)
 target_compile_options(core_tests PRIVATE -Wall -Wextra -Werror)
 
