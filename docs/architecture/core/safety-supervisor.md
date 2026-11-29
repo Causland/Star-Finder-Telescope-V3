@@ -1,0 +1,190 @@
+# Safety Supervisor
+
+Part of the [application core](00-overview.md).
+
+## Responsibility
+
+Owns the operating mode and makes every safety decision on the telescope. Once per
+control tick it takes the current sensor and component state plus any pending mode
+requests, and decides the mode, the fault reason, and a **permit** for each axis.
+Other components only apply its outputs.
+
+It does not move anything, read hardware, or know about the sky. Elevation safety
+never depends on the ground station's mount model.
+
+## Owned state
+
+- `Mode`: `Hold`, `Manual`, `Trajectory`, `Fault`, `Updating`. Boots in `Hold`.
+- `FaultReason` while in `Fault` (first cause wins; later causes are not recorded
+  over it).
+- Timers: how long the IMU has been implausible.
+- Horizon latch (for hysteresis).
+- Its `ConfigSection`: horizon limit and hysteresis band, slew-rate and acceleration
+  caps per axis, IMU implausible timeout, trajectory settle timeout. The [config store](config-store.md) guarantees each value is
+  within its compiled-in hard bounds (out-of-bounds config is rejected).
+
+## Contract
+
+**Step:** `step(now, SupervisorInputs) → SupervisorOutputs`, called once per tick by
+the [control loop](control-loop.md) (step 3), after inputs are read. Mode requests and
+gate checks drained in step 1 are decided here, with this tick's inputs.
+
+**Inputs** (`SupervisorInputs`):
+
+| Input | Source |
+| --- | --- |
+| `feedback_ok` per axis | `AxisSnapshot` from [axis](axis.md) (previous tick) |
+| Limit switches: focus low/high, elevation low/high | `DigitalInput`, read by the control loop |
+| `tube_elevation`, `plausible` | `ImuSnapshot` from [IMU](imu.md) |
+| `LinkState` | link monitor ([link](link.md)) |
+| Buffer empty, `end_reached`, time of last point | [trajectory executor](trajectory-executor.md) |
+| Focus target active | [focus control](setpoint-sources.md) |
+| `settled` per az/el axis | [shaper](setpoint-sources.md) |
+| OTA session failed | [OTA](ota.md) snapshot |
+| Mode-request intents | intent queue, drained by the control loop |
+
+Mode-request intents: `StartTrajectory`, `AbortTrajectory`, `EnterManual`,
+`StopManual`, `ClearFault`, `BeginUpdate`. Gate checks (answered without changing
+mode): `ConfigSave`, focus moves. When an intent also has a second owner (manual
+control, focus control, config store, OTA), the supervisor's acceptance is passed to
+the control loop, which calls that owner in step 4; see
+[control loop](control-loop.md).
+
+**Outputs** (`SupervisorOutputs`):
+
+| Output | Consumer |
+| --- | --- |
+| `mode` | control loop (setpoint source selection), telemetry |
+| `fault_reason` | telemetry |
+| `permits[az, el, focus]` (`Permit`) | [setpoint sources](setpoint-sources.md) (shaper), [axis](axis.md) |
+| `flags`: `horizon_limited` | telemetry |
+| `clear_trajectory`, `clear_focus` (on the transitions listed below) | control loop → executor, focus control |
+| `IntentResult` per drained intent | command dispatcher, as the response |
+
+**Snapshot:** `mode`, `fault_reason`, `flags`, permits.
+
+### Transitions
+
+Sign convention: positive elevation is up (away from the horizon).
+
+| From | Trigger | Guard | To | Refusal reason |
+| --- | --- | --- | --- | --- |
+| Hold | `StartTrajectory` | buffer not empty | Trajectory | `trajectory empty` |
+| Hold | `EnterManual` | — | Manual | — |
+| Manual | `EnterManual` | — | Manual (new target) | — |
+| Trajectory | `EnterManual` | never | — | `abort trajectory first` |
+| Manual | `StartTrajectory` | buffer not empty | Trajectory | `trajectory empty` |
+| Manual | `StopManual` | — | Hold | — |
+| Manual | manual go-to reaches target | — | Manual (az/el stopped) | — |
+| Manual | `LinkState` not `Connected` | — | Hold | — |
+| Trajectory | `AbortTrajectory` | — | Hold (buffer cleared) | — |
+| Trajectory | `end_reached` | az and el `settled`, or settle timeout after the last point | Hold | — |
+| Trajectory | `LinkState` not `Connected` | — | Trajectory (continues to buffer end) | — |
+| Hold | `BeginUpdate` | — | Updating | — |
+| Manual, Trajectory, Fault | `BeginUpdate` | never | — | `stop motion first` / `clear fault first` |
+| Updating | OTA failed or link lost | — | Hold | — |
+| Hold, Manual, Trajectory | fault condition (below) | — | Fault | — |
+| Fault | `ClearFault` | no fault condition active now | Hold | the active `FaultReason` |
+| any but Updating | `ClearFault` | not in Fault | unchanged | `not in fault` |
+
+A successful OTA ends in a reboot, not a transition. Leaving Trajectory (any cause)
+and entering Fault or Updating clear the trajectory buffer; entering Fault or Updating
+also clears the focus target, so nothing moves again without a new command. Intents not listed for a mode
+(e.g. `AbortTrajectory` in Hold) are rejected with `not in <mode>`. Fault conditions
+are not evaluated in Updating (outputs are already off).
+
+**Gates** (no mode change):
+
+| Request | Allowed in | Refusal reason |
+| --- | --- | --- |
+| `ConfigSave` | Hold or Fault, with no focus target active | `axes moving` / `updating` |
+| Focus move | Hold, Manual, Trajectory | `in <mode>` |
+
+### Permits
+
+| Mode | az | el | focus |
+| --- | --- | --- | --- |
+| Hold | outputs off | outputs off | gated by switches |
+| Manual, Trajectory | caps | caps, horizon rule | gated by switches |
+| Fault, Updating | outputs off | outputs off | outputs off |
+
+- **Caps:** `max_rate`, `max_accel` from config, never above the hard bounds.
+- **Switch gate:** low switch active → `allow_negative = false`; high switch active →
+  `allow_positive = false`. Applies to focus and elevation in every mode.
+- **Horizon rule:** `tube_elevation ≤ horizon limit` → elevation
+  `allow_negative = false` and `horizon_limited` set. It is released only above the
+  limit plus the hysteresis band, so IMU noise at the limit does not toggle it.
+  While the IMU is not `plausible`, the rule is applied as if at the limit (downward
+  elevation blocked at once); the implausible timeout only decides when this becomes
+  a Fault. Azimuth is unaffected.
+- "Outputs off" is a permit with both directions false and an `off` marker; the
+  [axis](axis.md) calls `PwmOutput::stop()`.
+
+## Invariants
+
+- Exactly one mode at a time; every mode change happens inside `step`.
+- In Fault and Updating, every permit is "outputs off".
+- A permit never allows motion past an active limit switch, or below the horizon
+  limit, in any mode.
+- `max_rate` / `max_accel` never exceed the compiled-in hard bounds (the config
+  store rejects any config that would).
+- **Fault conditions** (any one is a fault, which stops the whole telescope):
+  - `feedback_ok == false` on any axis (`FeedbackLost{axis}`);
+  - IMU `plausible == false` for longer than the timeout (`ImuImplausible`);
+  - both limit switches of one axis active at once (`LimitSwitchStuck{axis}`).
+- Fault is left only by `ClearFault`, and only when no fault condition is active.
+- Downward elevation is never allowed while tube elevation is unknown (IMU not
+  plausible).
+- A trajectory always ends: by settling, or by the settle timeout.
+- Link loss stops manual motion at once. A running trajectory continues to its
+  buffer end, then Hold.
+- **Horizon during a trajectory:** the [executor](trajectory-executor.md) keeps
+  advancing in time; elevation is held by the permit while azimuth continues; once
+  the permit clears, the [shaper](setpoint-sources.md) moves elevation back to the
+  setpoint within `max_rate` / `max_accel` (no catch-up burst).
+
+## Variation points
+
+- **Fault granularity.** Whole-telescope fault today (D24). Per-axis faults would add
+  per-axis fault state and permits; the permit-per-axis output already allows it
+  without changing consumers.
+- **New fault conditions** (motor stall, over-current): add an input and a row; the
+  output shape does not change.
+- **New modes** (e.g. a calibration spin for the magnetometer): add rows to the
+  transition table and a permit row.
+- **Horizon source.** Today the accelerometer's tube elevation. A better orientation
+  estimate replaces the `ImuSnapshot` input, not the rule.
+
+## Methodology
+
+- Pure state machine: same state, inputs, and `now` always give the same outputs.
+  No I/O, no clock reads, no references to other components.
+- Transition table and permit table are written as data-like code (a `switch` on
+  mode with one case per row), so code review can compare them to this document.
+- Fault reason is latched on entry; `ClearFault` re-evaluates the conditions in the
+  same step.
+- Debouncing: switches are used as read (mechanical switches with hardware
+  filtering assumed). IMU plausibility uses the timeout above. Whether switches need
+  a software debounce is open until the hardware is built.
+
+## Testing
+
+**Unit:** table-driven tests: one row per transition and per gate above, asserting
+mode, `IntentResult`, and permits. Further cases:
+
+- each fault condition from each mode, and the fault reason latched;
+- `ClearFault` with the cause still active → stays in Fault, rejected with the reason;
+- IMU implausible just below / just above the timeout (scripted `now`); downward
+  elevation blocked from the first implausible tick;
+- horizon: elevation permit blocks negative motion at the limit, stays blocked inside
+  the hysteresis band, clears above it; azimuth permit unchanged;
+- trajectory end by settling and by settle timeout (unreachable last point);
+- clear flags on leaving Trajectory and entering Fault/Updating;
+- `ConfigSave` refused in Hold while a focus target is active.
+
+No fakes needed: inputs are plain values.
+
+**SIL only:** limit switch and link drop scenarios end to end
+([06](../06-testing-and-simulation.md)).
+
+**Bench only:** nothing.

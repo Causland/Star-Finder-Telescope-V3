@@ -1,0 +1,152 @@
+# Control Loop
+
+Part of the [application core](00-overview.md).
+
+## Responsibility
+
+Runs one control tick: it calls the motion and safety components in a fixed order,
+moves values between them, applies queued command intents, and publishes one
+consistent set of snapshots. It is the only place that knows the order of a tick.
+
+It does not decide anything itself (the [safety supervisor](safety-supervisor.md)
+decides), and it does not schedule itself: whatever runs the tick (thread, loop,
+coroutine) is outside it. The execution model stays open
+([02](../02-telescope-firmware.md#execution-model-open), D14).
+
+## Owned state
+
+- The control components: [supervisor](safety-supervisor.md),
+  [trajectory executor](trajectory-executor.md),
+  [setpoint sources](setpoint-sources.md) (manual control, focus control, shapers),
+  three [axes](axis.md), [IMU](imu.md).
+- The **intent queue**: bounded queue of `Intent`s from the
+  [command dispatcher](command-dispatcher.md), each with a reply slot.
+- The latest published snapshot set.
+
+## Contract
+
+**Tick:** `tick(now)`. The caller reads `Clock` once and passes `now`; every
+component in the tick sees the same `now`.
+
+Order within a tick:
+
+1. **Drain intents.** Single-owner intents are answered by their owner now:
+   `TrajectoryAppend` → executor; `ConfigSet`, `ConfigReset` → config store, then
+   `apply(section)` on each component whose section changed. Mode requests and gated
+   intents are held for step 3.
+2. **Read inputs.** Limit switches (`DigitalInput`), IMU sample → [IMU](imu.md) step,
+   and the latest snapshots of components outside the tick: `LinkState`
+   ([link](link.md)), OTA session state ([OTA](ota.md)).
+3. **Supervisor step.** `step(now, SupervisorInputs)` decides the held intents with
+   this tick's inputs → mode, fault reason, permits, intent decisions, clear flags.
+4. **Apply decisions.** For each accepted intent, call its second owner in a fixed
+   order: manual control (`set`/`clear`), focus control (`set`), config store
+   (`save`), OTA (`start`). The second owner's result is the response; a refusal by
+   the supervisor is the response without calling it. Then apply the clear flags
+   (executor `clear()`, focus `clear()`). Every result is stamped with this tick's
+   `now` and goes back through its reply slot.
+5. **Select setpoint source by mode:** Trajectory → executor `setpoint(now)`;
+   Manual → manual control; Hold, Fault, Updating → none for az/el. Focus → focus
+   control in Hold, Manual, Trajectory.
+6. **Shape.** Each axis's target goes through its shaper with that axis's permit.
+7. **Axis step.** Each [axis](axis.md) reads its `PulseCapture`, runs its controller,
+   applies its permit.
+8. **Write outputs.** Each axis writes `PwmOutput` (pulse or `stop()`).
+9. **Publish snapshots.** One consistent set: `SupervisorOutputs`, three
+   `AxisSnapshot`s, `TrajectorySnapshot`, `ImuSnapshot`, manual and focus state,
+   config snapshot (including the serialized JSON for `ConfigGet`), tick overruns.
+
+**Inputs:**
+
+| Input | Source |
+| --- | --- |
+| `now` | scheduler (reads `Clock`) |
+| `Intent`s | [command dispatcher](command-dispatcher.md), via the intent queue |
+| `LinkState`, OTA session state | latest snapshots of [link](link.md) and [OTA](ota.md) |
+| Overrun reports | scheduler (`note_overrun()`) |
+| Hardware | `DigitalInput`, `ImuSensor`, `PulseCapture` via components |
+
+**Outputs:**
+
+| Output | Consumer |
+| --- | --- |
+| `IntentResult` + `now` | command dispatcher (becomes the response) |
+| Snapshot set | [telemetry](telemetry.md), command dispatcher (immediate-path reads), OTA (mode) |
+| `PwmOutput` calls | hardware |
+
+**Enqueue:** `submit(Intent) → accepted | busy`. Full queue → `busy`; the dispatcher
+answers `rejected{busy}` at once.
+
+### What it requires of the scheduler
+
+- `tick(now)` is called at a fixed rate with bounded jitter.
+- A tick never waits on I/O: every hardware call in it is non-blocking.
+- Everything that crosses between the tick and the rest of the firmware is one of
+  three hand-offs, and whichever execution model is chosen only has to make these
+  safe (e.g. a lock-free queue and double-buffered snapshots):
+  - **intents in:** `submit` into the intent queue, results back through reply slots;
+  - **snapshots out:** the published set (step 9), including the config JSON that
+    `ConfigGet` reads;
+  - **snapshots in:** the latest snapshots of components outside the tick (link, OTA),
+    read once in step 2.
+
+  The OTA session's `start` is called from step 4, never from outside the tick, and
+  the session's own state is published as a snapshot for step 2.
+
+## Invariants
+
+- Tick order is fixed; no component calls another during a tick.
+- Mode-dependent intents are decided by the supervisor with the same tick's inputs;
+  second owners are called only after the supervisor accepted.
+- One `now` per tick.
+- Every drained intent gets exactly one result.
+- Snapshots are published only at the end of a tick, so readers never see a
+  half-updated set.
+- A tick has bounded work: at most the queue capacity of intents, and fixed work per
+  component.
+
+## Variation points
+
+- **Execution model** (threads, round robin, coroutines, core split): changes only
+  who calls `tick`, `submit`, and snapshot reads, and how the two hand-offs are made
+  safe. The tick contract does not change.
+- **Tick rate**: a config value (reboot to apply), within a compiled-in range.
+- **More components in the tick** (e.g. a future calibration routine): a new step
+  between existing steps, documented here.
+
+## Methodology
+
+- Composition by value: components are members, constructed by the composition root
+  with references to their hardware interfaces.
+- Queue capacity is a compile-time constant sized for one burst of commands from the
+  ground station.
+- Proposed: the scheduler checks tick overrun (tick took longer than the period) and
+  reports it with `note_overrun()`; the control loop counts overruns in its snapshot
+  for telemetry. Whether an overrun should be a fault is open until real timings are
+  measured.
+
+## Testing
+
+**Unit:** the whole control loop runs in a unit test with every hardware fake and a
+scripted `now`, so a full tick is deterministic:
+
+- tick order: an intent queued before tick N is visible in tick N's snapshots and
+  its result carries tick N's `now`;
+- two-owner sequencing: `ManualMove` refused by the supervisor never reaches manual
+  control; accepted `OtaBegin` calls OTA `start` in the same tick and its result is
+  the response; `ClearFault` is decided with the same tick's inputs;
+- `ConfigSet` → `apply(section)` reaches the changed components before the
+  supervisor step of the same tick;
+- clear flags: trajectory end and Fault clear the buffer; Fault clears the focus
+  target;
+- queue overflow returns `busy`;
+- every mode produces the expected setpoint source and `PwmOutput` calls (e.g. Hold →
+  `stop()` on az/el);
+- end-to-end in-process scenarios: append points, start, run ticks through the
+  buffer, end in Hold.
+
+**SIL only:** real-time behavior (rate, jitter) of the host scheduler in
+`telescope-sim`.
+
+**Bench only:** nothing in this component. Timing on the ESP32 (jitter, overrun
+under Wi-Fi load) is a property of the platform scheduler, measured on the bench.

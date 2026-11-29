@@ -52,9 +52,10 @@ Names indicative only.
 
 - `Hello` / `Ping` — protocol version, firmware version, telescope clock (time sync).
 - `SetTelemetryRate`
-- `TrajectoryAppend` — trajectory ID + a bounded batch of `{t_telescope, az_axis, el_axis}` points.
+- `TrajectoryAppend` — trajectory ID + a bounded batch of `{t_telescope, az_axis, el_axis}` points. A batch that starts inside the buffered window replaces the later points (splice).
 - `TrajectoryStart`, `TrajectoryAbort`
-- `ManualMove` — axis rate or axis go-to.
+- `ManualMove` — axis rate, axis go-to, or stop (back to Hold). Refused during a
+  trajectory (`abort trajectory first`).
 - `Focus` — jog or go-to axis angle.
 - `CameraConfig`, `LiveView` (on/off/rate), `Capture`
 - `ConfigGet` — returns the full effective configuration (JSON).
@@ -66,16 +67,22 @@ Names indicative only.
   the telescope enters Updating.
 
 **Response**: status (ok / rejected + reason), telescope clock at handling time,
-command-specific payload.
+command-specific payload. Commands that change control state are applied at the start
+of the next control tick, and the clock on the response is that tick's time. Reasons
+include `invalid: <field>`, `busy` (command queue full), and state refusals from the
+owning component (e.g. `abort trajectory first`, `axes moving`). Owners per command:
+[core/00-overview.md](core/00-overview.md#command-owners).
 
 **Telemetry (telescope → ground)**
 
-- Telescope clock at sample time, operating mode, fault flags.
-- Per axis: angle, setpoint, output, limit state.
+- Telescope clock at sample time, operating mode, fault reason, horizon limited.
+- Per axis: angle, setpoint, output, limit state, feedback ok.
 - Trajectory: ID, points buffered, current index, time to buffer end.
 - GPS: fix quality, lat/lon/alt, UTC (if fixed).
-- IMU: raw magnetometer and accelerometer vectors.
-- System: firmware version, uptime, free heap, link stats, config source (stored or defaults), unsaved config changes.
+- IMU: raw magnetometer and accelerometer vectors, tube elevation, plausible.
+- System: firmware version, uptime, free heap, link stats, config source (stored or defaults), unsaved config changes, log lines dropped, OTA confirmed, control tick overruns.
+
+Field-by-field sources: [core/telemetry.md](core/telemetry.md#field-table).
 
 The configuration itself is a JSON document carried as a string field inside the
 protobuf `ConfigGet`/`ConfigSet` messages. It is the same text the telescope stores;

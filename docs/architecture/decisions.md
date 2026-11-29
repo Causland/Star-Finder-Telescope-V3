@@ -101,6 +101,8 @@ review; change freely.
   limit switches, soft limits, slew caps, and link-loss policy enforced on board.
 - Elevation limits cannot come from axis angles (relative to power-on). See D21 for
   how they are enforced; safety never depends on the ground station's mount model.
+- Refined by the application core design: any fault stops the whole telescope (D24);
+  Hold turns az/el outputs off (D28). Contracts in `core/safety-supervisor.md`.
 
 ### D13. Focus commands are positional — Decided (intent), Proposed (shape)
 
@@ -237,3 +239,84 @@ review; change freely.
 - **Chosen:** the telescope sends its UDP streams to the address of the connected
   command client instead of a fixed `192.168.4.2`.
 - **Why:** works with any DHCP lease and with `telescope-sim` on `localhost`.
+
+### D24. Whole-telescope fault — Decided
+
+- **Chosen:** any fault, including one axis's lost feedback, puts the telescope in
+  Fault: all outputs off until `ClearFault`, which succeeds only once the cause is
+  gone.
+- **Considered:** per-axis faults (az/el keep tracking while focus is faulted).
+- **Why:** simpler supervisor state and stricter behavior. The supervisor already
+  gives one permit per axis, so per-axis faults could be added later without changing
+  its consumers.
+
+### D25. Horizon limit enforced at runtime only — Decided
+
+- **Chosen:** trajectory upload checks only exact properties (time order, not in the
+  past, capacity, ID). The supervisor's permit stops downward elevation at the horizon
+  limit while azimuth continues; telemetry reports `horizon_limited`. The ground
+  planner keeps plans above the horizon.
+- **Considered:** predicting each point's tube elevation at upload from the
+  accelerometer plus the axis-angle difference, with a tilt margin.
+- **Why:** points are in axis angles relative to power-on and cannot say where the
+  horizon is; a prediction would be approximate and could falsely reject points near
+  the limit. Runtime enforcement is never wrong. Replaces the "rejected at upload"
+  scenario in 06.
+
+### D26. Centering is done on the ground station — Decided
+
+- **Chosen:** the user nudges in the UI; the ground station adds the offset to its
+  plan and replaces the buffered points with a splice upload (an append starting
+  inside the buffered window replaces the later points; the trajectory keeps
+  running).
+- **Considered:** a firmware `TrajectoryOffset` command added to every interpolated
+  setpoint.
+- **Why:** no firmware change, and the offset can feed the mount model later (a
+  "sync"). Cost: a nudge takes effect when the replaced points arrive, not instantly.
+
+### D27. `ManualMove` during a trajectory is refused — Decided
+
+- **Chosen:** refused with `abort trajectory first`; the ground UI may send
+  `TrajectoryAbort` + `ManualMove` from one action.
+- **Considered:** preempting (the move aborts the trajectory itself).
+- **Why:** mode changes stay explicit, with fewer supervisor transitions to test; no
+  buffer is discarded as a hidden side effect.
+
+### D28. Hold turns az/el outputs off — Decided
+
+- **Chosen:** in Hold, az/el servos get no pulses (no holding PID, no servo current).
+  Leaving Hold, the shaper starts from the measured axis angle.
+- **Considered:** active hold (PID holds the latched position); active hold with a
+  short "quiet" window for magnetometer readings.
+- **Why:** magnetometer readings taken in Hold are free of servo current (05), with
+  no extra command. **Risk accepted:** if the gearing is not self-locking, the tube
+  can drift in Hold; the drift shows in telemetry as a changing axis angle.
+
+### D29. Application core contracts: pure step, thin shell — Proposed
+
+- **Chosen:** each component's logic is a deterministic function of its state, its
+  inputs, and `now`; components never read `Clock`; components exchange values
+  (snapshots, intents, results), never references to each other; config reaches each
+  component by value (`apply(section)`); I/O lives in thin shells with no decisions.
+  Safety decisions are centralized in the supervisor as per-axis permits. New
+  interfaces `FirmwareUpdateTarget`, `LogSource`, and `SystemInfo` keep OTA, log
+  forwarding, and telemetry free of ESP-IDF.
+- **Considered:** components holding references to each other and reading the clock
+  and config directly (simpler wiring, but most logic testable only through
+  integration tests).
+- **Why:** every decision is unit-testable on the host; only thin shells are left to
+  SIL tests and only drivers to the bench. Passing values also defines the only two
+  hand-offs a multi-core execution model would need. See `core/00-overview.md`.
+
+### D30. Commands that touch control state are queued intents — Proposed
+
+- **Chosen:** the dispatcher validates shape, then turns such commands into intents
+  in a bounded queue; the control loop drains it at the start of the next tick; the
+  supervisor decides mode requests and gates in its step with that tick's inputs,
+  then second owners are called; the result, stamped with that tick's `now`, is the
+  response. Other commands are
+  answered at once. One request in flight; a full queue answers `busy`.
+- **Considered:** the dispatcher deciding against a published supervisor snapshot.
+- **Why:** no race between the check and the mode change; holds under any execution
+  model; the response timestamp is the true handling time for time sync. Cost: up to
+  one tick of extra latency, far below the time-sync error budget.

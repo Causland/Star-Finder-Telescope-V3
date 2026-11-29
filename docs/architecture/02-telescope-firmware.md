@@ -29,7 +29,8 @@ Three layers, with dependencies pointing down only:
 
 1. **Application core** (`components/core`, portable C++26, no ESP-IDF headers).
    All logic: trajectory executor, axis controllers, safety supervisor, command
-   dispatch, telemetry assembly, camera service, GPS parsing, IMU sampling.
+   dispatch, telemetry assembly, camera service, GPS parsing, IMU sampling. Detailed
+   in [core/00-overview.md](core/00-overview.md).
 2. **Hardware interfaces** (part of `core`). Small abstract interfaces the core
    depends on, e.g.:
    - `PwmOutput` — set pulse width
@@ -40,6 +41,12 @@ Three layers, with dependencies pointing down only:
    - `CameraSensor` — configure, capture, read frame
    - `Clock` — monotonic now, sleep-until
    - `SettingsStore` — load/save one opaque blob (the config)
+   - `FirmwareUpdateTarget` — write, hash, and activate an OTA image; confirm it
+   - `LogSource` — log lines from the platform log hook
+   - `SystemInfo` — platform health figures (free heap)
+
+   Full list with signature sketches and test fakes:
+   [core/hardware-interfaces.md](core/hardware-interfaces.md).
 3. **Platforms** — one implementation of every interface per target:
    - `components/platform_esp32`: ESP-IDF drivers (LEDC, MCPWM capture, GPIO, UART, I2C, SPI,
      `esp_timer`).
@@ -71,19 +78,24 @@ an interface the simulator can replace.
 
 ## Modules (application core)
 
+Each module has its own contract-level document in [`core/`](core/00-overview.md):
+owned state, contract, invariants, variation points, methodology, and testing.
+
 | Module | Responsibility |
 | --- | --- |
+| **Control loop** | Runs one control tick in a fixed order; holds the intent queue for commands that touch control state; publishes one consistent snapshot set per tick. |
 | **Axis** (×3: az, el, focus) | Unwrap servo feedback into a multi-turn axis angle; PID on angle; output PWM. Focus and elevation axes add limit-switch gating. |
-| **Trajectory executor** | Holds a buffer of `{t, az_axis, el_axis}` points in telescope clock; interpolates the setpoint for az/el axes each control tick; accepts appends while running (rolling trajectory). |
-| **Safety supervisor** | Owns the operating mode; enforces focus and elevation limit switches, the elevation horizon limit, max slew rate, link-loss policy; can force any axis to stop. |
+| **Trajectory executor** | Holds a buffer of `{t, az_axis, el_axis}` points in telescope clock; interpolates the setpoint for az/el axes each control tick; accepts appends while running (rolling trajectory); an append that starts inside the buffer replaces the later points (splice), so the ground station can re-plan without stopping. |
+| **Safety supervisor** | Owns the operating mode; enforces focus and elevation limit switches, the elevation horizon limit, max slew rate, link-loss policy; gives each axis a permit (allowed directions, rate and acceleration caps). |
+| **Setpoint sources** | Manual control (az/el rate or go-to), focus control (jog or go-to), and per-axis shapers that apply rate and acceleration caps to every target. |
 | **Command dispatcher** | Decodes protobuf commands from the link, validates them, routes them to modules, returns a response stamped with telescope clock. |
 | **Telemetry publisher** | Samples module state at a configurable rate and publishes one protobuf telemetry message. |
 | **GPS** | Parses NMEA from the UART stream; exposes fix, position, UTC. |
 | **IMU** | Samples magnetometer + accelerometer; exposes raw (calibrated-units) readings. One piece of orientation math on board: tube elevation from the gravity vector, used only by the safety supervisor for the horizon limit (see Safety rules). Everything else is done on the ground. |
 | **Camera service** | Live-view mode (small JPEG frames, best effort) and capture mode (full-resolution still, reliable transfer); sensor settings. |
-| **Log forwarder** | Forwards ESP-IDF log output over the link (V2 feature). |
+| **Log forwarder** | Forwards log lines from `LogSource` over the link (V2 feature); drops the oldest when its queue is full and counts drops. |
 | **Config store** | Loads, validates, persists, and serves the JSON configuration (see Configuration below). |
-| **OTA** | Receives a firmware image streamed by the ground station over TCP, writes it with ESP-IDF's `esp_ota_ops` (which validates the image and its built-in SHA-256), checks it against the size and hash announced in `OtaBegin`, switches partitions, reboots. With app rollback enabled, the new image must confirm itself healthy (e.g. once the ground station connects) or the bootloader reverts to the previous one (V2 feature, reworked). |
+| **OTA** | Receives a firmware image streamed by the ground station over TCP, writes it through `FirmwareUpdateTarget` (ESP-IDF's `esp_ota_ops` on the ESP32, which validates the image and its built-in SHA-256), checks it against the size and hash announced in `OtaBegin`, switches partitions, reboots. With app rollback enabled, the new image must confirm itself healthy (e.g. once the ground station connects) or the bootloader reverts to the previous one (V2 feature, reworked). |
 
 ## Operating modes
 
@@ -91,14 +103,15 @@ Owned by the safety supervisor. Proposed set:
 
 | Mode | Axis setpoints come from | Entered by |
 | --- | --- | --- |
-| **Hold** | Current position (servos stopped/holding) | Boot, end of trajectory, abort, link loss after trajectory end |
-| **Manual** | Manual move/jog commands | Manual command |
+| **Hold** | None: az/el outputs off (no holding current, so magnetometer readings are clean) | Boot, end of trajectory, abort, stop of manual motion, link loss (Manual at once, Trajectory at buffer end) |
+| **Manual** | Manual move/jog commands (refused during a trajectory: abort it first) | Manual command |
 | **Trajectory** | Trajectory executor | Start-trajectory command with valid points |
-| **Fault** | None — outputs off | Safety violation (e.g. encoder signal lost); cleared by command |
+| **Fault** | None — all outputs off | Any safety violation on any axis (e.g. encoder signal lost); stops the whole telescope; cleared by command once the cause is gone |
 | **Updating** | None — outputs off | OTA begin |
 
 Focus moves (jog or go-to-position) are allowed in Hold, Manual, and Trajectory and
-are always gated by the limit switches.
+are always gated by the limit switches. Full transition table:
+[core/safety-supervisor.md](core/safety-supervisor.md#transitions).
 
 ## Safety rules (always on board, never delegated)
 
@@ -118,11 +131,13 @@ are always gated by the limit switches.
 - Azimuth has no travel limit: all electronics ride on the rotating upper assembly
   and the azimuth gear drives against the base, so there is no cable wrap.
 - Slew rate and acceleration are capped regardless of trajectory content.
-- Trajectory points that are out of limits, out of order in time, or in the past
-  are rejected with an error response.
+- Trajectory points that are out of order in time or in the past are rejected with an
+  error response. Points are not checked against the horizon at upload (axis angles
+  cannot say where the horizon is); the horizon limit stops elevation at runtime and
+  the ground planner keeps plans above it.
 - **Link loss**: continue executing already-uploaded points; when they run out, enter
   Hold. Manual motion stops immediately on link loss.
-- Lost or implausible servo feedback → Fault for that axis.
+- Lost or implausible servo feedback on any axis → Fault for the whole telescope.
 
 ## Configuration
 
@@ -164,7 +179,7 @@ frame buffer to the ground station, and OTA uses its own partitions.
   an NVS write pauses code running from flash on both cores (for up to tens of
   milliseconds), which would disturb the control loop if it happened on every tweak
   during live tuning. `ConfigSave` is refused while an axis is moving (Manual or
-  Trajectory mode).
+  Trajectory mode, or a focus move in progress).
 - **Apply:** values apply live (e.g. new PID gains take effect on the next control
   tick). A key that cannot change at runtime is marked as "applies after reboot",
   and the response says so.

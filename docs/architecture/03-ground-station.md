@@ -34,7 +34,7 @@ A native desktop application for the laptop at the telescope. Rust, with an
 | **Time sync** | Maintains the `telescope_clock ↔ UTC` mapping from command round trips; detects telescope reboots (clock jumps back) and re-syncs. See [05](05-pointing-and-time.md). |
 | **Telemetry store** | Latest values plus bounded history for plots. |
 | **Mount model** | Maps axis angles ↔ sky az/el. V3: rough orientation from IMU heading and tilt plus encoder angles. Replaceable boundary. |
-| **Planner** | Target → trajectory of axis-angle points in telescope clock. Samples ephemeris at a coarse step, converts through mount model and time sync, keeps the telescope's buffer topped up while tracking (rolling trajectory). Also simple go-to (slew-and-hold). |
+| **Planner** | Target → trajectory of axis-angle points in telescope clock. Samples ephemeris at a coarse step, converts through mount model and time sync, keeps the telescope's buffer topped up while tracking (rolling trajectory). Also simple go-to (slew-and-hold). Keeps plans above the horizon: the telescope does not check points against the horizon at upload, it only stops elevation at the limit at runtime. Applies the user's centering offset (below). |
 | **Camera** | Assembles live-view frames for display; runs still captures and saves them to disk with metadata (time, pointing, focus position). Future home of autofocus (sharpness metric → focus commands). |
 | **Focus** | Manual jog / go-to; reports position and limit state. |
 | **Config** | Download the telescope's config (`ConfigGet`), edit, push changes live (`ConfigSet`), save them on the telescope (`ConfigSave`), save/load config files on the laptop, show differences between them. |
@@ -45,6 +45,24 @@ A native desktop application for the laptop at the telescope. Rust, with an
 Concurrency: a `tokio` runtime inside `ground-core` handles networking and
 background work; the UI thread reads state snapshots and sends commands over
 channels. (Builder's call on exact mechanism.)
+
+## Duties that follow from the firmware design
+
+The [application core](core/00-overview.md) keeps the telescope simple, which puts a
+few duties on the ground station:
+
+- **Plan above the horizon.** Trajectory points are not checked against the horizon
+  at upload. A plan that dips below it makes elevation stop at the limit (telemetry
+  flag `horizon_limited`) while azimuth continues.
+- **Centering by re-plan.** Rough IMU pointing often leaves the object off-center.
+  The user nudges in the UI; the planner adds the offset to its plan and replaces
+  the buffered points with a splice upload (`TrajectoryAppend` starting inside the
+  buffered window), without stopping the trajectory. The offset is a natural input to a later mount-model "sync".
+- **Stop before manual moves.** The telescope refuses `ManualMove` during a
+  trajectory (`abort trajectory first`). The UI sends `TrajectoryAbort` then
+  `ManualMove` from one user action.
+- **Take orientation readings in Hold.** Hold turns az/el outputs off, so magnetometer
+  readings from Hold are free of servo current.
 
 ## Ephemeris boundary
 

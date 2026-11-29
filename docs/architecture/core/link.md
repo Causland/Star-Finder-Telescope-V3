@@ -1,0 +1,107 @@
+# Link
+
+Part of the [application core](00-overview.md).
+
+## Responsibility
+
+Carries bytes between the telescope and the ground station
+([04](../04-communication.md)) and judges whether the ground station is still there.
+Three parts:
+
+- **Framing** (pure): splits a TCP byte stream into length-prefixed protobuf messages
+  and encodes outgoing ones. Shared by the command, capture, and OTA channels.
+- **Link monitor** (pure): turns connection events and command arrival times into
+  `LinkState`.
+- **Socket shell** (thin): owns the listening and connected sockets, the UDP sender,
+  and the learned ground station address. No decisions beyond "move bytes".
+
+It does not interpret messages (the [command dispatcher](command-dispatcher.md)
+does) or decide what link loss means (the [supervisor](safety-supervisor.md) does).
+
+## Owned state
+
+- Framing: partial-frame buffer per TCP connection.
+- Link monitor: connection state, time of the last command received.
+- Socket shell: sockets, ground station address (D23).
+- `ConfigSection`: command silence timeout, ports.
+
+## Contract
+
+**Framing:**
+
+- `feed(bytes) → messages | error`. Returns zero or more complete messages, keeps a
+  partial one for the next call. Error on a malformed length or a frame larger than
+  the largest message of that channel.
+- `encode(message) → bytes` with the length prefix.
+
+**Link monitor:** `step(now, events) → LinkState`, where events are `connected`,
+`disconnected`, `command_received`, and `ota_data` (an OTA stream counts as
+activity, so a long upload never looks silent).
+
+| `LinkState` | Meaning |
+| --- | --- |
+| `Connected` | command client connected, last command or OTA data within the silence timeout |
+| `Silent` | connected, but no command or OTA data for longer than the timeout |
+| `Disconnected` | no command client |
+
+**Socket shell:**
+
+- Accepts one command client. A new connection replaces the old one (the old one is
+  closed and counts as a disconnect), so a ground station that restarts gets back in
+  at once, without waiting for a half-open socket to time out.
+- Learns the ground station address from the command connection and sends all UDP
+  streams (telemetry, logs, live view) there. No client → UDP streams are not sent.
+- Never blocks the caller: reads and writes are non-blocking; a full send buffer on
+  UDP drops the datagram and counts it.
+
+**Inputs / outputs:**
+
+| Direction | What | Peer |
+| --- | --- | --- |
+| In | request messages | [command dispatcher](command-dispatcher.md) |
+| Out | response messages | from the dispatcher |
+| Out | UDP datagrams | from [telemetry](telemetry.md), [log forwarder](log-forwarder.md), [camera service](camera-service.md) |
+| Out | `LinkState` | [supervisor](safety-supervisor.md) (via [control loop](control-loop.md)), [OTA](ota.md) |
+
+**Snapshot:** `LinkState`, reconnect count, bytes in/out, UDP drops.
+
+## Invariants
+
+- A frame error closes that connection; nothing partial is passed on.
+- `LinkState` is `Connected` only while a command or OTA data arrived within the
+  timeout. The
+  ground station pings while idle so a healthy link never looks silent.
+- The ground station address is only ever learned from an accepted command
+  connection.
+
+## Variation points
+
+- **Transport.** Wi-Fi AP today. Another transport (e.g. station mode, USB serial)
+  replaces the socket shell; framing and the monitor stay.
+- **Framing format.** Protobuf length-delimited today; a change touches framing
+  only.
+- **Authentication.** None today (the Wi-Fi password is the trust boundary, D22). A
+  handshake would sit between the socket shell and the dispatcher.
+
+## Methodology
+
+- Length prefix: protobuf varint (length-delimited encoding), as written by nanopb's
+  `pb_encode_delimited` and prost's `encode_length_delimited`.
+- Maximum frame size per channel comes from the nanopb `.options` bounds.
+- Silence timeout: a few seconds, several times the ground station's idle ping period.
+
+## Testing
+
+**Unit:**
+
+- framing: single message, many messages in one read, a message split byte by byte,
+  oversize length, malformed varint;
+- link monitor: each state change with scripted `now` and events, including a
+  replacement connection.
+
+**SIL only:** the socket shell: real sockets on `localhost` between `ground-core` and
+`telescope-sim`, including link drop and reconnect
+([06](../06-testing-and-simulation.md)).
+
+**Bench only:** nothing in this component. Wi-Fi range and AP behavior are platform
+concerns.

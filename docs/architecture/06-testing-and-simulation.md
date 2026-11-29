@@ -9,7 +9,7 @@ logic — end to end on a Linux machine with no hardware, including in CI.
 
 | Level | What | Runs on |
 | --- | --- | --- |
-| Firmware unit tests | `components/core` modules against fake hardware interfaces (PID, unwrap, interpolation, safety rules, command validation) | Host (CMake + GoogleTest, `telescope/host/test`) |
+| Firmware unit tests | `components/core` modules against fake hardware interfaces (PID, unwrap, interpolation, safety rules, command validation). Each component's test plan is in its [core](core/00-overview.md#testability-rules) doc. | Host (CMake + GoogleTest, `telescope/host/test`) |
 | Ground unit tests | `cargo test` per crate (time sync math, planner, mount model, protocol encode/decode) | Host |
 | Ephemeris tests | Skyfield boundary against known positions | Host (needs bundled Python) |
 | Protocol contract tests | Same `.proto` encoded on one side decodes on the other; golden byte fixtures | Host |
@@ -58,7 +58,8 @@ telemetry and truth. Example scenarios:
 - Telescope reboot mid-session → ground station detects clock reset, re-syncs, resumes.
 - Focus jog into a limit switch → motion stops at the switch.
 - No GPS fix → ground station refuses to plan, reports why.
-- Trajectory point beyond elevation limit → rejected with error.
+- Trajectory below the horizon → elevation stops at the horizon limit, azimuth
+  continues, `horizon_limited` reported.
 - Capture during live view → full image arrives intact.
 - Config round trip: `ConfigSet` partial change → `ConfigGet` reflects it → survives
   a simulated reboot.

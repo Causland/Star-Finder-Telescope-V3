@@ -15,6 +15,7 @@ built.
 | --- | --- |
 | [01-system-overview.md](01-system-overview.md) | The three parts, who owns what, end-to-end flow |
 | [02-telescope-firmware.md](02-telescope-firmware.md) | ESP32 firmware: layers, modules, safety, execution model (open) |
+| [core/00-overview.md](core/00-overview.md) | Firmware application core: component contracts, control tick, command dispatch, modes, testability |
 | [03-ground-station.md](03-ground-station.md) | Rust desktop app: crates, modules, Skyfield via PyO3 |
 | [04-communication.md](04-communication.md) | Wi-Fi link, channels, protobuf, message families |
 | [05-pointing-and-time.md](05-pointing-and-time.md) | Coordinate chain, mount model, clocks and time sync |
@@ -23,8 +24,9 @@ built.
 | [decisions.md](decisions.md) | Decision log with the alternatives considered |
 
 Diagrams live in [`diagrams/`](diagrams/) as editable draw.io sources (`.drawio`)
-with SVG exports (`.svg`) that render in Markdown viewers. Edit the `.drawio`, then
-re-export:
+with SVG exports (`.svg`) that render in Markdown viewers. Diagrams that only concern
+the application core design live in [`core/diagrams/`](core/diagrams/). Edit the
+`.drawio`, then re-export:
 
 ```bash
 drawio -x -f svg -o docs/architecture/diagrams/<name>.svg docs/architecture/diagrams/<name>.drawio

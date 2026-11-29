@@ -1,0 +1,88 @@
+# Telemetry
+
+Part of the [application core](00-overview.md).
+
+## Responsibility
+
+Builds the periodic telemetry message from published snapshots and hands it to the
+[link](link.md) for UDP sending. It reads snapshots only; it never asks a component
+for live state.
+
+## Owned state
+
+- Publish period and the time of the last publish.
+- `ConfigSection`: default telemetry rate.
+
+## Contract
+
+**Operations:**
+
+- `due(now) → bool`: true once per period.
+- `assemble(now, snapshots) → Telemetry`: pure; one message from one consistent
+  snapshot set.
+- `set_rate(rate) → IntentResult` for `SetTelemetryRate` (immediate path); rejected
+  outside the configured bounds.
+
+**Inputs:** the snapshots in the field table below, plus `now`.
+
+**Output:** a `Telemetry` message to the link's UDP sender.
+
+**Snapshot:** current rate.
+
+### Field table
+
+Every telemetry field and the snapshot it comes from. Fields marked *new* were added
+by the application core design.
+
+| Field | Source |
+| --- | --- |
+| Telescope clock at sample time | `now` |
+| Operating mode | `SupervisorOutputs.mode` ([supervisor](safety-supervisor.md)) |
+| Fault reason (*new*, replaces "fault flags") | `SupervisorOutputs.fault_reason` |
+| Horizon limited (*new*) | `SupervisorOutputs.flags.horizon_limited` |
+| Per axis: angle, setpoint, output, limit state, feedback ok | `AxisSnapshot` ([axis](axis.md)) |
+| Trajectory: ID, points buffered, current index, time to buffer end | `TrajectorySnapshot` ([trajectory executor](trajectory-executor.md)) |
+| GPS: fix quality, lat/lon/alt, UTC (if fixed) | GPS snapshot ([GPS](gps.md)) |
+| IMU: raw magnetometer and accelerometer vectors, tube elevation, plausible | `ImuSnapshot` ([IMU](imu.md)) |
+| Firmware version | build constant |
+| Uptime | `now` |
+| Free heap | `SystemInfo` ([hardware interfaces](hardware-interfaces.md#systeminfo)) |
+| Link stats | link snapshot ([link](link.md)) |
+| Config source (stored or defaults), unsaved changes | config snapshot ([config store](config-store.md)) |
+| Log lines dropped (*new*) | log forwarder snapshot ([log forwarder](log-forwarder.md)) |
+| OTA confirmed (*new*) | OTA snapshot ([OTA](ota.md)) |
+| Control tick overruns (*new*) | control loop snapshot ([control loop](control-loop.md)) |
+
+## Invariants
+
+- One message per period at most; a late call sends one message, never a burst.
+- All fields of a message come from the same published snapshot set, so mode,
+  setpoints, and angles in one message agree with each other.
+- Assembly never blocks or waits on a component.
+
+## Variation points
+
+- **New fields:** add a snapshot field, a row here, and the proto field. Nothing else
+  changes.
+- **Per-group rates** (e.g. GPS slower than axes) if bandwidth ever matters: several
+  `due` timers over the same `assemble`.
+
+## Methodology
+
+- Snapshots are read from the control loop's published set plus the latest snapshots
+  of components outside the tick (GPS, link, config, log forwarder, OTA, system).
+- Proto field bounds are fixed in nanopb `.options`, so the message has a fixed
+  maximum size.
+
+## Testing
+
+**Unit:**
+
+- `due` with scripted `now`: period, late call, rate change;
+- `assemble` from a fixed snapshot set: every row of the field table lands in the
+  right proto field (one test per group);
+- `set_rate` bounds.
+
+**SIL only:** telemetry stream received by `ground-core` at the set rate.
+
+**Bench only:** nothing.
