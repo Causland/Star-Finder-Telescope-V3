@@ -143,5 +143,5 @@ fakes:
 **SIL only:** closed-loop behavior against the simulated servo (overshoot, settling)
 for tuning.
 
-**Bench only:** nothing in this component. MCPWM capture and LEDC accuracy belong to
+**Bench only:** nothing in this component. MCPWM output and capture accuracy belong to
 the `platform_esp32` drivers.

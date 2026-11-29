@@ -1,0 +1,3 @@
+# Bench run logs: idf.py monitor's Ctrl+T Ctrl+L files and `tee` captures.
+log.*.txt
+*.csv

@@ -6,6 +6,9 @@ flags (some inside @response files, e.g. -mlongcalls and a picolibc -specs file)
 clang-based tools reject, and the C/C++ library headers are found through GCC's
 built-in search path. This script expands the response files, drops GCC-only flags,
 and adds GCC's include search path explicitly so clang-tidy can parse the sources.
+Clang targets Xtensa for Xtensa GCC commands: ESP-IDF's headers choose their
+architecture code from the compiler's target (no __XTENSA__ means RISC-V) and assume
+32-bit pointers.
 
 Usage: clang_compile_db.py <input compile_commands.json> <output compile_commands.json>
 """
@@ -44,6 +47,13 @@ def gcc_include_dirs(compiler: str, flags: list[str]) -> list[str]:
     return [line.strip() for line in stderr[start:end]]
 
 
+def clang_target(compiler: str) -> str:
+    """Clang --target flag matching the GCC toolchain that compiled the entry."""
+    if "xtensa" in pathlib.Path(compiler).name:
+        return "--target=xtensa-esp-elf"
+    return "--target=x86_64-unknown-linux-gnu"
+
+
 def expand_response_files(args: list[str]) -> list[str]:
     expanded = []
     for arg in args:
@@ -76,7 +86,7 @@ def main() -> None:
                 "file": entry["file"],
                 "arguments": [
                     "clang++",
-                    "--target=x86_64-unknown-linux-gnu",
+                    clang_target(compiler),
                     "-nostdinc",
                     "-nostdinc++",
                     *system_includes,

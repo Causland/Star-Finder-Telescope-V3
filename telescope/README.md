@@ -22,6 +22,7 @@ telescope/
   host/                 Plain-CMake host build (Linux), never seen by idf.py
     test/               Unit tests for core (GoogleTest)
     sim/                Simulated platform + telescope-sim (added with the simulator)
+  bench/servo/          Standalone ESP-IDF app: one servo on the real drivers + core::Axis
   tools/                format.sh, clang-tidy.sh, cppcheck.sh, clang_compile_db.py
   Doxyfile              API docs
   build/                All generated output (ignored by git)

@@ -5,7 +5,7 @@ software architecture assumes.
 
 | Component | Part | Interface to ESP32 | Used for |
 | --- | --- | --- | --- |
-| Azimuth servo | Parallax Feedback 360 | PWM out (LEDC), feedback in (MCPWM capture) | Azimuth axis via gear train |
+| Azimuth servo | Parallax Feedback 360 | PWM out (MCPWM generator), feedback in (MCPWM capture) | Azimuth axis via gear train |
 | Elevation servo | Parallax Feedback 360 | PWM out, feedback in | Elevation axis via gear train |
 | Focus servo | Parallax Feedback 360 | PWM out, feedback in | Focus knob, direct drive |
 | Focus limit switches (×2) | TBD | GPIO in | Bound focus travel |

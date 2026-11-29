@@ -18,7 +18,7 @@ Units: time in µs of telescope clock (`now`), angles in degrees, pulse widths i
 
 | Interface | Used by | ESP32 implementation | `host/sim` implementation |
 | --- | --- | --- | --- |
-| `PwmOutput` | [Axis](axis.md) | LEDC channel | Mount physics input |
+| `PwmOutput` | [Axis](axis.md) | MCPWM generator | Mount physics input |
 | `PulseCapture` | [Axis](axis.md) | MCPWM capture | Mount physics output (Feedback 360 duty) |
 | `DigitalInput` | [Safety supervisor](safety-supervisor.md) (via control loop) | GPIO | Switch at a configured axis position |
 | `ByteStream` | [GPS](gps.md) | UART | Scripted NMEA |
@@ -41,7 +41,8 @@ class PwmOutput {
 };
 ```
 
-- **ESP32:** LEDC channel. **Sim:** feeds the simulated servo model.
+- **ESP32:** MCPWM generator; the new width latches at the next frame without
+  blocking. **Sim:** feeds the simulated servo model.
 - **Fake:** records every call with the call index, so a test asserts the exact
   output sequence (including `stop()`).
 

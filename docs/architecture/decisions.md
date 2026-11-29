@@ -60,8 +60,8 @@ review; change freely.
 
 ### D7. Drop the Arduino layer — Decided
 
-- **Chosen:** ESP-IDF drivers directly (LEDC, MCPWM capture, `spi_master`,
-  `i2c_master`); keep ArduCAM's OV2640 register tables as data; keep the
+- **Chosen:** ESP-IDF drivers directly (MCPWM for servo output and feedback capture,
+  `spi_master`, `i2c_master`); keep ArduCAM's OV2640 register tables as data; keep the
   TinyGPSPlus-ESPIDF fork.
 - **Considered:** keep `arduino-esp32` as a component for ESP32Servo and the ArduCAM
   library.
@@ -69,6 +69,10 @@ review; change freely.
   already hand-written); hardware capture improves encoder precision; removes header
   conflicts; every hardware touch point sits behind an interface the simulator can
   replace.
+- **Servo output on MCPWM, not LEDC:** on the original ESP32, an LEDC duty write
+  blocks until the previous write has latched at a 50 Hz frame boundary (about 40 ms
+  per write on the bench), which held the control loop to 25 Hz instead of 100 Hz. An
+  MCPWM compare value is buffered and latched at the next frame without waiting.
 
 ### D8. Software-in-the-loop simulation on the host — Decided
 

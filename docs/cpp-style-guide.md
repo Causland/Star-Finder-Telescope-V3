@@ -159,8 +159,8 @@ protected:
   ~PwmOutput() = default;
 };
 
-/// LEDC implementation of PwmOutput.
-class LedcPwmOutput final : public PwmOutput
+/// MCPWM implementation of PwmOutput.
+class McpwmPwmOutput final : public PwmOutput
 {
 public:
   void setPulseUs(uint32_t widthUs) override;

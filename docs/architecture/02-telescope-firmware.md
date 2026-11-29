@@ -48,7 +48,7 @@ Three layers, with dependencies pointing down only:
    Full list with signature sketches and test fakes:
    [core/hardware-interfaces.md](core/hardware-interfaces.md).
 3. **Platforms** — one implementation of every interface per target:
-   - `components/platform_esp32`: ESP-IDF drivers (LEDC, MCPWM capture, GPIO, UART, I2C, SPI,
+   - `components/platform_esp32`: ESP-IDF drivers (MCPWM output and capture, GPIO, UART, I2C, SPI,
      `esp_timer`).
    - `host/sim`: Linux host simulation (see
      [06-testing-and-simulation.md](06-testing-and-simulation.md)).
@@ -67,7 +67,7 @@ ESP-IDF drivers directly:
 
 | Need | V2 | V3 |
 | --- | --- | --- |
-| Servo PWM | ESP32Servo `writeMicroseconds` | LEDC channel |
+| Servo PWM | ESP32Servo `writeMicroseconds` | MCPWM generator (see D7) |
 | Servo feedback (encoder) | Hand-written polled `measureDutyCycle` | MCPWM capture: hardware-timestamped edges |
 | Camera | ArduCAM library over Arduino `SPI`/`Wire` | Small driver on `spi_master` + `i2c_master`, reusing ArduCAM's OV2640 register tables (data only) |
 | GPS parsing | TinyGPSPlus-ESPIDF fork | Same (no Arduino dependency) |
