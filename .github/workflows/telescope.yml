@@ -1,0 +1,129 @@
+# Telescope firmware CI: formatting, host unit tests, firmware build, clang-tidy, cppcheck.
+# Each check runs the same tools/ script developers run locally (see telescope/README.md).
+#
+# Jobs run in an ubuntu:26.04 container so clang-format, clang-tidy (LLVM 21), cppcheck (2.19)
+# and GCC (15) match the documented development setup; other versions format and warn differently.
+name: Telescope
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch or pull request cancels the run in progress.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+    working-directory: telescope
+
+env:
+  DEBIAN_FRONTEND: noninteractive
+  IDF_VERSION: v6.1.1
+
+jobs:
+  format:
+    name: clang-format
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    steps:
+      # git must be installed before checkout, or checkout downloads a tarball without .git;
+      # the tools/ scripts list sources with git ls-files.
+      - name: Install tools
+        working-directory: /
+        run: apt-get update && apt-get install -y --no-install-recommends ca-certificates git clang-format
+      - uses: actions/checkout@v7
+      - name: Mark workspace safe for git (container runs as root)
+        run: git config --global --add safe.directory "${GITHUB_WORKSPACE}"
+      - name: Check formatting
+        run: tools/format.sh --check
+
+  unit-tests:
+    name: Unit tests (host)
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    steps:
+      - name: Install tools
+        working-directory: /
+        run: >
+          apt-get update && apt-get install -y --no-install-recommends
+          ca-certificates git build-essential cmake ninja-build
+      - uses: actions/checkout@v7
+      - name: Build
+        run: |
+          cmake -S host -B build/host -G Ninja
+          cmake --build build/host
+      - name: Test
+        run: ctest --test-dir build/host --output-on-failure
+
+  # clang-tidy and cppcheck read the compile databases of both builds, so this job builds
+  # the host project and the ESP-IDF firmware first. The firmware build is itself a check.
+  analysis:
+    name: Firmware build + static analysis
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    steps:
+      # ESP-IDF prerequisites (https://docs.espressif.com/projects/esp-idf/en/v6.1.1/esp32/get-started/linux-macos-setup.html)
+      # plus the analysis tools and EIM from Espressif's APT repository, as in telescope/README.md.
+      - name: Install tools
+        working-directory: /
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates git build-essential cmake ninja-build zstd \
+            clang-tidy cppcheck python3-pygments \
+            wget flex bison gperf python3 python3-pip python3-venv ccache \
+            libffi-dev libssl-dev dfu-util libusb-1.0-0
+          echo "deb [trusted=yes] https://dl.espressif.com/dl/eim/apt/ stable main" \
+            > /etc/apt/sources.list.d/espressif.list
+          apt-get update
+          apt-get install -y --no-install-recommends eim-cli
+      - uses: actions/checkout@v7
+      - name: Mark workspace safe for git (container runs as root)
+        run: git config --global --add safe.directory "${GITHUB_WORKSPACE}"
+
+      - name: Restore ESP-IDF
+        id: esp-idf-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.espressif
+          key: esp-idf-${{ env.IDF_VERSION }}-esp32-ubuntu26.04
+      - name: Install ESP-IDF
+        if: steps.esp-idf-cache.outputs.cache-hit != 'true'
+        run: >
+          eim install --idf-versions "${IDF_VERSION}" --target esp32
+          --non-interactive true --do-not-track true --cleanup true
+
+      - name: Build host
+        run: |
+          cmake -S host -B build/host -G Ninja
+          cmake --build build/host
+      # ESP-IDF is activated only inside this step: activation puts Espressif's clang-tidy
+      # first on PATH, which cannot analyse the host build (see tools/clang-tidy.sh).
+      - name: Build firmware
+        id: firmware
+        run: |
+          source "${HOME}/.espressif/tools/activate_idf_${IDF_VERSION}.sh"
+          idf.py build
+
+      - name: clang-tidy
+        run: tools/clang-tidy.sh
+      # Runs even when clang-tidy fails, so one push reports both tools' findings.
+      - name: cppcheck
+        if: ${{ !cancelled() && steps.firmware.outcome == 'success' }}
+        run: IDF_PATH="${HOME}/.espressif/${IDF_VERSION}/esp-idf" tools/cppcheck.sh
+      - name: Upload cppcheck reports
+        if: ${{ !cancelled() && steps.firmware.outcome == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: cppcheck-reports
+          path: |
+            telescope/build/analysis/cppcheck/*.xml
+            telescope/build/analysis/cppcheck/*-html/
+          if-no-files-found: ignore
