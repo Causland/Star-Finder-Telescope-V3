@@ -19,29 +19,36 @@ Built from three pure parts and a thin shell:
 - **Unwrapper:** duty cycle → shaft angle → multi-turn axis angle.
 - **Controller (PID):** angle error → speed command.
 - **Output map:** speed command → pulse width.
-- **Shell:** reads `PulseCapture`, calls the three parts, applies the permit, writes
-  `PwmOutput`.
+- **Shell:** two calls per tick. `measure` reads `PulseCapture` and runs the
+  unwrapper; `actuate` runs the controller and output map, applies the permit, and
+  writes `PwmOutput`.
 
 ## Owned state
 
-- Unwrapper: last shaft angle, turn count, last sample time.
+- Unwrapper: last shaft angle, turn count, last sample time, and `epoch` (how many
+  times the turn count was lost since boot).
 - Controller: integrator and previous error.
 - `ConfigSection`: PID gains, gear ratio, direction sign, feedback duty range
-  (calibration), PWM center, deadband, and max pulse offset, feedback stale timeout.
+  (calibration), PWM center, deadband, and max pulse offset, feedback stale timeout,
+  max shaft speed (servo datasheet, with margin).
   The direction sign makes positive axis angle mean up for elevation (the
   supervisor's horizon rule relies on it) and outward for focus.
 
 ## Contract
 
-**Step:** `step(now, setpoint | none, permit) → AxisSnapshot`, called by the
-[control loop](control-loop.md) (step 7); writes `PwmOutput` in step 8.
+**Steps**, both called by the [control loop](control-loop.md):
+
+- `measure(now)` in step 2: unwraps the newest sample → angle and `feedbackOk`, so
+  the supervisor and shapers see this tick's measurement.
+- `actuate(now, setpoint | none, permit) → AxisSnapshot_t` in step 7; writes
+  `PwmOutput` in step 8.
 
 **Inputs:**
 
 | Input | Source |
 | --- | --- |
 | Shaped setpoint or none | [shaper](setpoint-sources.md) |
-| `Permit` | [supervisor](safety-supervisor.md) |
+| `Permit_t` | [supervisor](safety-supervisor.md) |
 | Feedback sample | `PulseCapture` |
 | `now` | control loop |
 
@@ -50,7 +57,7 @@ Built from three pure parts and a thin shell:
 | Output | Consumer |
 | --- | --- |
 | Pulse width or `stop()` | `PwmOutput` |
-| `AxisSnapshot {angle, setpoint, output, feedbackOk, limitLow, limitHigh}` | supervisor (`feedbackOk`), shaper (measured angle), telemetry |
+| `AxisSnapshot_t {angle, epoch, setpoint, output, feedbackOk, limitLow, limitHigh}` | supervisor (`feedbackOk`), shaper (measured angle), telemetry, ground station mount model (`epoch`) |
 
 The limit fields in the snapshot are copied from the switch inputs by the control
 loop, so telemetry reads one per-axis record.
@@ -62,9 +69,18 @@ loop, so telemetry reads one per-axis record.
 - `feedbackOk == false` when:
   - no sample, or the newest sample is older than the stale timeout;
   - the duty cycle or period is outside the calibrated range;
-  - the shaft moved more than half a turn since the last sample. Wrap counting is
-    only unambiguous below that, so the tick rate must keep shaft motion per sample
-    under 180° at max speed.
+  - the turn count is **ambiguous**: the time between the newest sample and the last
+    unwrapped one × max shaft speed is 180° or more. Two readings within one turn
+    cannot show a whole turn in between, so the time gap decides, not the angle
+    change. Normal ticks keep the gap far below this; a stalled tick, an NVS save, or
+    a feedback dropout may not.
+- **Lost turn count.** On an ambiguous gap the unwrapper keeps its turn count,
+  re-seeds from the newest shaft angle, and increments `epoch`. The axis angle may
+  now be off by whole servo turns. `feedbackOk` is false for that tick, so the
+  supervisor faults (`FeedbackLost`). The ground station sees the new `epoch` and
+  re-calibrates that axis (IMU reading or a 1-star sync) before pointing again.
+  Safety never relies on the axis angle (limit switches and accelerometer), so this
+  is a pointing problem only.
 - Setpoint none or an "outputs off" permit → `PwmOutput::stop()`, and the controller
   is reset (integrator cleared).
 - A blocked direction in the permit → a command in that direction becomes zero speed
@@ -99,8 +115,10 @@ loop, so telemetry reads one per-axis record.
 **Unit:** each pure part alone, then the shell with `PulseCapture` and `PwmOutput`
 fakes:
 
-- unwrapper: wraps both ways, multi-turn, gear ratio, stale sample, out-of-range duty,
-  jump over half a turn;
+- unwrapper: wraps both ways, multi-turn, gear ratio, stale sample, out-of-range duty;
+  a gap long enough for a full turn between two samples with the same shaft angle →
+  `feedbackOk` false and `epoch` incremented; a short gap with a large angle change
+  is a normal wrap;
 - controller: step response sign and saturation, anti-windup, reset on none;
 - output map: deadband, center, clamp;
 - shell: permit off → `stop()`; blocked direction → center pulse; Hold keeps

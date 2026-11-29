@@ -126,7 +126,9 @@ are always gated by the limit switches. Full transition table:
     the horizon directly (gravity vector, simple `atan2`). The firmware reads it
     continuously, not just at boot, filters it, and ignores samples whose magnitude
     is far from 1 g (handling, vibration). Implausible readings for too long →
-    Fault.
+    Fault. It is a soft floor: on a tilted base azimuth motion can lower the tube,
+    and filter lag and coasting add overshoot, so the configured limit carries a
+    margin for both (D32).
   Neither rule depends on the ground station's mount model.
 - Azimuth has no travel limit: all electronics ride on the rotating upper assembly
   and the azimuth gear drives against the base, so there is no cable wrap.

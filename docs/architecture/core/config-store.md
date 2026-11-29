@@ -70,8 +70,13 @@ It does not decide when saving is safe (the [supervisor](safety-supervisor.md) g
 - Reboot-only keys are stored and returned by `ConfigGet` with their new value, but
   `apply` is not called for them until the next boot. The response lists them.
 - `ConfigSave` writes only when the supervisor allows (Hold or Fault with no focus
-  target: no axis is moving), because an NVS write stalls flash-resident code on both cores. The control
-  tick that runs the save overruns; with outputs off that is harmless.
+  target: no axis is moving), because an NVS write stalls flash-resident code on both
+  cores. The control tick that runs the save overruns; with outputs off that is
+  harmless, provided the next tick does not misread the gap as a sensor failure:
+  the hard lower bounds of the feedback and IMU stale timeouts sit above the
+  worst-case save stall, and that stall stays below the axis's turn-count ambiguity
+  gap (180° ÷ max shaft speed, [axis](axis.md)). The stall is measured on the bench
+  when NVS is first used; the bounds follow from it.
 
 ## Variation points
 
@@ -102,4 +107,4 @@ It does not decide when saving is safe (the [supervisor](safety-supervisor.md) g
 **SIL only:** config round trip and survival across a simulated reboot from
 `ground-core` ([06](../06-testing-and-simulation.md)).
 
-**Bench only:** nothing.
+**Bench only:** worst-case NVS save stall (sets the stale-timeout lower bounds above).

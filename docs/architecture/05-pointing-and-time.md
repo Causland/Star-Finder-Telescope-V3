@@ -35,7 +35,9 @@ train, one axis revolution is many servo turns, so the firmware counts turns and
 reports a continuous **axis angle** (degrees, relative to power-on position).
 
 The turn count at power-on is unknown, so axis angle alone does not say where the
-axis points. Resolving that for pointing is the mount model's job. Safety does not
+axis points. If the firmware loses the turn count (feedback gap too long to unwrap),
+it increments the axis's `epoch` in telemetry and the mount model re-calibrates that
+axis. Resolving that for pointing is the mount model's job. Safety does not
 rely on it: the firmware enforces elevation with limit switches (mechanical ends) and
 the accelerometer (horizon), see 02.
 
@@ -56,10 +58,26 @@ boundary, and is expected to change.
 Expected accuracy is degrees, dominated by magnetometer error near motors and metal.
 Good enough to put the Moon or a bright planet in or near the camera frame.
 
+**1-star sync (V3).** After the user centers a known object (centering by re-plan,
+D26) and confirms it, the ground station stores the difference between the mount
+model's axis angles for that object and the actual ones as a per-axis offset, and
+applies it to every later plan (D33). It is dropped when the IMU orientation is
+re-taken, the telescope reboots, or an axis reports a new `epoch` (lost turn count,
+[axis](core/axis.md)).
+
+**Acceptance target:** after startup orientation, a go-to puts the Moon in the
+camera frame; after a 1-star sync, a go-to to a bright planet in the same session
+lands in the frame. When the camera is chosen, its field of view is measured, along
+with backlash, pointing repeatability, and tracking drift, to check the target is
+reachable.
+
 Practices that keep the magnetometer usable:
 
-- **Read while stopped.** Take orientation readings in Hold, with no servo current
-  flowing.
+- **Read while quiet.** Use orientation readings only when no servo carries
+  current: mode Hold, focus idle (no focus target, output stopped; Hold alone still
+  allows focus moves), a settling time elapsed, and successive readings agree.
+  Heading error is measured at several tube elevations when the hardware is built,
+  since the elevation servo moves relative to the IMU.
 - **Heading from the elevation axle.** Derive azimuth heading from the direction of
   the elevation axle (fixed in the IMU frame, horizontal on a level mount at any tube
   angle), not from where the tube points, which degenerates near the zenith.
@@ -67,8 +85,8 @@ Practices that keep the magnetometer usable:
   assembly with the IMU, so a slow 360° azimuth spin lets the ground station fit and
   remove their constant offset. Unlimited azimuth (D16) makes this a routine step.
 
-**Future replacements (not in V3):** one- or two-star manual alignment; plate solving
-camera frames against a star catalog for automatic alignment and drift correction.
+**Future replacements (not in V3):** two-star alignment; plate solving camera
+frames against a star catalog for automatic alignment and drift correction.
 Either drops in behind the same boundary.
 
 ## Time
@@ -115,5 +133,8 @@ a cross-check.
   axis angle nearest the current position (shortest path); while tracking, each point
   continuous with the previous one, so a target crossing north never commands a
   near-full reverse turn.
+- **Feasibility.** The planner checks rates and accelerations against the
+  telescope's caps before upload; near the zenith alt-az tracking can exceed them
+  (03).
 - On link loss the telescope runs out its buffer and holds. The buffer horizon is
   therefore also the "keep tracking without the laptop" duration.

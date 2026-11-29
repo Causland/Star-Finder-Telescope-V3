@@ -7,6 +7,12 @@ own Wi-Fi access point. Fully offline in the field.
 
 V3 is a rebuild of [V2](https://github.com/Causland/Star-Finder-Telescope-V2).
 
+## Status
+
+Architecture and contracts are written; firmware is scaffolding (build, CI, style
+tooling) with no telescope behavior yet. The ground station, protocol, and hardware
+are planned.
+
 ## Repository
 
 | Path | Contents |

@@ -95,7 +95,7 @@ class ByteStream {
 One magnetometer + accelerometer sample in calibrated units.
 
 ```cpp
-struct ImuSample_t { Vec3 magUT; Vec3 accelG; uint64_t atUs; };
+struct ImuSample_t { Vec3_t magUT; Vec3_t accelG; uint64_t atUs; };
 class ImuSensor {
   virtual std::optional<ImuSample_t> read() = 0;  // nullopt: bus error / not ready
 };
@@ -169,7 +169,9 @@ class FirmwareUpdateTarget {
 ```
 
 - **ESP32:** `esp_ota_begin/write/end`, `esp_partition_get_sha256`,
-  `esp_ota_set_boot_partition`, `esp_ota_mark_app_valid_cancel_rollback`.
+  `esp_ota_set_boot_partition`, `esp_ota_mark_app_valid_cancel_rollback`. `begin`
+  passes `OTA_WITH_SEQUENTIAL_WRITES` so it does not block the tick
+  ([OTA](ota.md#methodology)); it checks `imageSize` against the slot size itself.
 - **Sim:** writes to a temp file and hashes it; `activate` records the request.
 - **Fake:** records calls; can fail at any call; returns a chosen hash.
 

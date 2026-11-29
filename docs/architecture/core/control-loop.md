@@ -35,9 +35,12 @@ Order within a tick:
    `apply(section)` on each component whose section changed. Mode requests and gated
    intents are held for step 3.
 2. **Read inputs.** Limit switches (`DigitalInput`), IMU sample → [IMU](imu.md) step,
+   each [axis](axis.md) `measure` (`PulseCapture` → unwrap → angle, `feedbackOk`),
    and the latest snapshots of components outside the tick: `LinkState`
-   ([link](link.md)), OTA session state ([OTA](ota.md)).
-3. **Supervisor step.** `step(now, SupervisorInputs)` decides the held intents with
+   ([link](link.md)), OTA session state ([OTA](ota.md)). Everything after this step
+   sees this tick's measurements, so lost feedback stops the outputs in the same
+   tick.
+3. **Supervisor step.** `step(now, SupervisorInputs_t)` decides the held intents with
    this tick's inputs → mode, fault reason, permits, intent decisions, clear flags.
 4. **Apply decisions.** For each accepted intent, call its second owner in a fixed
    order: manual control (`set`/`clear`), focus control (`set`), config store
@@ -49,11 +52,11 @@ Order within a tick:
    Manual → manual control; Hold, Fault, Updating → none for az/el. Focus → focus
    control in Hold, Manual, Trajectory.
 6. **Shape.** Each axis's target goes through its shaper with that axis's permit.
-7. **Axis step.** Each [axis](axis.md) reads its `PulseCapture`, runs its controller,
-   applies its permit.
+7. **Axis actuate.** Each [axis](axis.md) runs its controller on the angle measured
+   in step 2 and applies its permit.
 8. **Write outputs.** Each axis writes `PwmOutput` (pulse or `stop()`).
-9. **Publish snapshots.** One consistent set: `SupervisorOutputs`, three
-   `AxisSnapshot`s, `TrajectorySnapshot`, `ImuSnapshot`, manual and focus state,
+9. **Publish snapshots.** One consistent set: `SupervisorOutputs_t`, three
+   `AxisSnapshot_t`s, `TrajectorySnapshot_t`, `ImuSnapshot_t`, manual and focus state,
    config snapshot (including the serialized JSON for `ConfigGet`), tick overruns.
 
 **Inputs:**
@@ -132,6 +135,7 @@ scripted `now`, so a full tick is deterministic:
 
 - tick order: an intent queued before tick N is visible in tick N's snapshots and
   its result carries tick N's `now`;
+- feedback lost in tick N's sample → Fault and `stop()` in tick N, not N+1;
 - two-owner sequencing: `ManualMove` refused by the supervisor never reaches manual
   control; accepted `OtaBegin` calls OTA `start` in the same tick and its result is
   the response; `ClearFault` is decided with the same tick's inputs;

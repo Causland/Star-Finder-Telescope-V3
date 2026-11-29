@@ -25,17 +25,17 @@ never depends on the ground station's mount model.
 
 ## Contract
 
-**Step:** `step(now, SupervisorInputs) → SupervisorOutputs`, called once per tick by
+**Step:** `step(now, SupervisorInputs_t) → SupervisorOutputs_t`, called once per tick by
 the [control loop](control-loop.md) (step 3), after inputs are read. Mode requests and
 gate checks drained in step 1 are decided here, with this tick's inputs.
 
-**Inputs** (`SupervisorInputs`):
+**Inputs** (`SupervisorInputs_t`):
 
 | Input | Source |
 | --- | --- |
-| `feedbackOk` per axis | `AxisSnapshot` from [axis](axis.md) (previous tick) |
+| `feedbackOk` per axis | [axis](axis.md) `measure` (this tick, step 2) |
 | Limit switches: focus low/high, elevation low/high | `DigitalInput`, read by the control loop |
-| `tubeElevation`, `plausible` | `ImuSnapshot` from [IMU](imu.md) |
+| `tubeElevation`, `plausible` | `ImuSnapshot_t` from [IMU](imu.md) |
 | `LinkState` | link monitor ([link](link.md)) |
 | Buffer empty, `endReached`, time of last point | [trajectory executor](trajectory-executor.md) |
 | Focus target active | [focus control](setpoint-sources.md) |
@@ -50,13 +50,13 @@ control, focus control, config store, OTA), the supervisor's acceptance is passe
 the control loop, which calls that owner in step 4; see
 [control loop](control-loop.md).
 
-**Outputs** (`SupervisorOutputs`):
+**Outputs** (`SupervisorOutputs_t`):
 
 | Output | Consumer |
 | --- | --- |
 | `mode` | control loop (setpoint source selection), telemetry |
 | `faultReason` | telemetry |
-| `permits[az, el, focus]` (`Permit`) | [setpoint sources](setpoint-sources.md) (shaper), [axis](axis.md) |
+| `permits[az, el, focus]` (`Permit_t`) | [setpoint sources](setpoint-sources.md) (shaper), [axis](axis.md) |
 | `flags`: `horizonLimited` | telemetry |
 | `clearTrajectory`, `clearFocus` (on the transitions listed below) | control loop → executor, focus control |
 | `IntentResult` per drained intent | command dispatcher, as the response |
@@ -124,8 +124,12 @@ are not evaluated in Updating (outputs are already off).
 
 - Exactly one mode at a time; every mode change happens inside `step`.
 - In Fault and Updating, every permit is "outputs off".
-- A permit never allows motion past an active limit switch, or below the horizon
-  limit, in any mode.
+- A permit never allows motion past an active limit switch, and never allows
+  downward elevation at or below the horizon limit, in any mode. The horizon limit
+  is a soft floor, not an exact one: azimuth motion on a tilted base, filter lag, and
+  coasting can carry the tube a little below it. The configured limit includes a
+  margin for that (Methodology, D32); the elevation limit switches protect the
+  mechanism regardless.
 - `maxRate` / `maxAccel` never exceed the compiled-in hard bounds (the config
   store rejects any config that would).
 - **Fault conditions** (any one is a fault, which stops the whole telescope):
@@ -153,7 +157,7 @@ are not evaluated in Updating (outputs are already off).
 - **New modes** (e.g. a calibration spin for the magnetometer): add rows to the
   transition table and a permit row.
 - **Horizon source.** Today the accelerometer's tube elevation. A better orientation
-  estimate replaces the `ImuSnapshot` input, not the rule.
+  estimate replaces the `ImuSnapshot_t` input, not the rule.
 
 ## Methodology
 
@@ -163,6 +167,10 @@ are not evaluated in Updating (outputs are already off).
   mode with one case per row), so code review can compare them to this document.
 - Fault reason is latched on entry; `ClearFault` re-evaluates the conditions in the
   same step.
+- Horizon margin (D32): the configured limit = the lowest tube elevation wanted +
+  an allowance for base tilt (azimuth motion can lower the tube by up to the tilt) +
+  stopping distance (IMU filter lag and coast at max elevation rate). Azimuth is
+  never blocked by the horizon rule, so a trajectory never stalls on it.
 - Debouncing: switches are used as read (mechanical switches with hardware
   filtering assumed). IMU plausibility uses the timeout above. Whether switches need
   a software debounce is open until the hardware is built.
@@ -187,4 +195,6 @@ No fakes needed: inputs are plain values.
 **SIL only:** limit switch and link drop scenarios end to end
 ([06](../06-testing-and-simulation.md)).
 
-**Bench only:** nothing.
+**Bench only:** stopping distance at the horizon (downward at max elevation rate)
+and an azimuth sweep near the limit with a tilted base; together they set the
+horizon margin.

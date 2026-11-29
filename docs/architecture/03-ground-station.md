@@ -33,8 +33,8 @@ A native desktop application for the laptop at the telescope. Rust, with an
 | **Link** | TCP command client (request/response, protobuf, length-prefixed); UDP receivers for telemetry, logs, live view; reconnect handling. |
 | **Time sync** | Maintains the `telescope_clock ↔ UTC` mapping from command round trips; detects telescope reboots (clock jumps back) and re-syncs. See [05](05-pointing-and-time.md). |
 | **Telemetry store** | Latest values plus bounded history for plots. |
-| **Mount model** | Maps axis angles ↔ sky az/el. V3: rough orientation from IMU heading and tilt plus encoder angles. Replaceable boundary. |
-| **Planner** | Target → trajectory of axis-angle points in telescope clock. Samples ephemeris at a coarse step, converts through mount model and time sync, keeps the telescope's buffer topped up while tracking (rolling trajectory). Also simple go-to (slew-and-hold). Keeps plans above the horizon: the telescope does not check points against the horizon at upload, it only stops elevation at the limit at runtime. Applies the user's centering offset (below). |
+| **Mount model** | Maps axis angles ↔ sky az/el. V3: rough orientation from IMU heading and tilt plus encoder angles, refined by a 1-star sync. Replaceable boundary. |
+| **Planner** | Target → trajectory of axis-angle points in telescope clock. Samples ephemeris at a coarse step, converts through mount model and time sync, keeps the telescope's buffer topped up while tracking (rolling trajectory). Also simple go-to (slew-and-hold). Keeps plans above the horizon: the telescope does not check points against the horizon at upload, it only stops elevation at the limit at runtime. Checks each plan's axis rates and accelerations against the telescope's caps before upload and reports any stretch it cannot follow (below). Applies the user's centering offset (below). |
 | **Camera** | Assembles live-view frames for display; runs still captures and saves them to disk with metadata (time, pointing, focus position). Future home of autofocus (sharpness metric → focus commands). |
 | **Focus** | Manual jog / go-to; reports position and limit state. |
 | **Config** | Download the telescope's config (`ConfigGet`), edit, push changes live (`ConfigSet`), save them on the telescope (`ConfigSave`), save/load config files on the laptop, show differences between them. |
@@ -57,12 +57,23 @@ few duties on the ground station:
 - **Centering by re-plan.** Rough IMU pointing often leaves the object off-center.
   The user nudges in the UI; the planner adds the offset to its plan and replaces
   the buffered points with a splice upload (`TrajectoryAppend` starting inside the
-  buffered window), without stopping the trajectory. The offset is a natural input to a later mount-model "sync".
+  buffered window), without stopping the trajectory.
+- **1-star sync.** Once the object is centered, the user confirms it; the offset
+  becomes a mount-model correction, so later go-tos start closer
+  ([05](05-pointing-and-time.md#mount-model)).
+- **Plan only what the telescope can follow.** The telescope caps slew rate and
+  acceleration, so a plan that needs more falls behind without an error. Near the
+  zenith the azimuth rate grows as 1 / cos(elevation). The planner checks the plan's
+  rates and accelerations against the caps (from `ConfigGet`) before upload, and the
+  UI shows the stretch that cannot be tracked instead of uploading it silently. The
+  point step is chosen so linear interpolation stays within an angular tolerance.
 - **Stop before manual moves.** The telescope refuses `ManualMove` during a
   trajectory (`abort trajectory first`). The UI sends `TrajectoryAbort` then
   `ManualMove` from one user action.
-- **Take orientation readings in Hold.** Hold turns az/el outputs off, so magnetometer
-  readings from Hold are free of servo current.
+- **Take orientation readings while quiet.** Hold turns az/el outputs off, but focus
+  can still move; magnetometer readings are used only in Hold with focus idle, after
+  a settling time, once successive readings agree
+  ([05](05-pointing-and-time.md#mount-model)).
 
 ## Ephemeris boundary
 

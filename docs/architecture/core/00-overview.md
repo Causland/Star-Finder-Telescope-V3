@@ -145,16 +145,18 @@ Each component doc ends with a **Testing** section in three parts:
 
 ## Shared names
 
+Plain-data structs carry the `_t` suffix ([style guide](../../cpp-style-guide.md)).
+
 | Name | Meaning |
 | --- | --- |
 | `Mode` | `Hold`, `Manual`, `Trajectory`, `Fault`, `Updating` |
 | `FaultReason` | why Fault was entered: `FeedbackLost{axis}`, `ImuImplausible`, `LimitSwitchStuck{axis}` |
-| `Permit` | `{allowPositive, allowNegative, maxRate, maxAccel}` per axis, or "outputs off" |
-| `SupervisorInputs` / `SupervisorOutputs` | the supervisor's step input and output bundles |
-| `AxisSnapshot` | `{angle, setpoint, output, feedbackOk, limitLow, limitHigh}` |
-| `TrajectoryPoint` | `{t, az, el}`: telescope clock µs, axis angles in degrees |
-| `TrajectorySnapshot` | `{id, buffered, index, timeToEnd}` |
-| `ImuSnapshot` | `{mag, accel, tubeElevation, plausible}` |
+| `Permit_t` | `{allowPositive, allowNegative, maxRate, maxAccel}` per axis, or "outputs off" |
+| `SupervisorInputs_t` / `SupervisorOutputs_t` | the supervisor's step input and output bundles |
+| `AxisSnapshot_t` | `{angle, epoch, setpoint, output, feedbackOk, limitLow, limitHigh}`; `epoch` counts lost turn counts |
+| `TrajectoryPoint_t` | `{t, az, el}`: telescope clock µs, axis angles in degrees |
+| `TrajectorySnapshot_t` | `{id, buffered, index, timeToEnd}` |
+| `ImuSnapshot_t` | `{mag, accel, tubeElevation, plausible}` |
 | `LinkState` | `Connected`, `Silent`, `Disconnected` |
 | `Intent` / `IntentResult` | typed command for an owner; the owner's `ok` or `rejected{reason}` |
 | `ConfigSection` | one component's slice of the config, passed via `apply(section)` |

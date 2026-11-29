@@ -271,8 +271,8 @@ review; change freely.
   running).
 - **Considered:** a firmware `TrajectoryOffset` command added to every interpolated
   setpoint.
-- **Why:** no firmware change, and the offset can feed the mount model later (a
-  "sync"). Cost: a nudge takes effect when the replaced points arrive, not instantly.
+- **Why:** no firmware change, and the offset feeds the mount model as a 1-star sync
+  (D33). Cost: a nudge takes effect when the replaced points arrive, not instantly.
 
 ### D27. `ManualMove` during a trajectory is refused — Decided
 
@@ -320,3 +320,47 @@ review; change freely.
 - **Why:** no race between the check and the mode change; holds under any execution
   model; the response timestamp is the true handling time for time sync. Cost: up to
   one tick of extra latency, far below the time-sync error budget.
+
+### D31. A splice inserts an anchor at `now` — Decided
+
+- **Chosen:** when a `TrajectoryAppend` splice replaces the end point of the segment
+  running at `now`, the executor inserts `{now, setpoint(now)}` from the old points
+  before the batch.
+- **Considered:** replacing the end point alone and letting the shaper smooth the
+  jump.
+- **Why:** replacing a future point changes the interpolation immediately (points
+  `{100, 0°}`, `{110, 10°}` at `now = 104` give 4°; replacing the second with 20°
+  gives 8°). The anchor keeps the setpoint continuous and costs one buffer slot.
+
+### D32. The horizon limit is a soft floor with a margin — Decided
+
+- **Chosen:** the supervisor blocks downward elevation at the configured limit, and
+  the limit includes a margin for base tilt and stopping distance, measured on the
+  bench. Azimuth is never blocked by the horizon rule.
+- **Considered:** also blocking azimuth while elevation is horizon-limited.
+- **Why:** on a tilted base, azimuth motion can lower the tube, and filter lag and
+  coasting add overshoot, so the limit cannot be exact. Blocking azimuth would stall
+  trajectories near the limit. The tube dipping slightly below the limit is
+  harmless; the elevation limit switches protect the mechanism (D21).
+
+### D33. 1-star sync in V3 — Decided
+
+- **Chosen:** after centering a known object (D26), the user confirms it and the
+  ground station stores the remaining per-axis offset in the mount model; later
+  go-tos use it. Dropped on reboot, new IMU orientation, or a new axis `epoch`.
+- **Considered:** leaving sync for after V3 (the earlier plan in D26).
+- **Why:** the centering offset already exists, so the sync is a small ground-only
+  addition that removes most of the IMU heading error for the rest of the session.
+  No firmware change.
+
+### D34. Lost turn count is decided by the sample gap and reported as an `epoch` — Decided
+
+- **Chosen:** the unwrapper treats the turn count as ambiguous when the time between
+  samples × max shaft speed reaches 180°. It then re-seeds from the newest shaft
+  angle, bumps the axis `epoch`, and reports `feedbackOk == false` for that tick
+  (Fault). The ground station re-calibrates an axis whose `epoch` changed.
+- **Considered:** detecting a jump of more than half a turn between two readings.
+- **Why:** two readings within one turn cannot show a whole turn between them, so the
+  angle change cannot detect it; the time gap can. Axis angles are relative to
+  power-on, so a lost turn breaks pointing but not safety (limit switches and the
+  accelerometer do not use the axis angle).

@@ -76,7 +76,8 @@ owning component (e.g. `abort trajectory first`, `axes moving`). Owners per comm
 **Telemetry (telescope → ground)**
 
 - Telescope clock at sample time, operating mode, fault reason, horizon limited.
-- Per axis: angle, setpoint, output, limit state, feedback ok.
+- Per axis: angle, epoch (bumped when the turn count is lost), setpoint, output,
+  limit state, feedback ok.
 - Trajectory: ID, points buffered, current index, time to buffer end.
 - GPS: fix quality, lat/lon/alt, UTC (if fixed).
 - IMU: raw magnetometer and accelerometer vectors, tube elevation, plausible.

@@ -15,7 +15,7 @@ passes through.
   autofocus on the ground needs no firmware change.
 - **Hold:** no source. Az/el targets are none, and the axes turn their outputs off.
 - **Shaper** (one per axis): turns any target into a setpoint that respects the
-  axis's `Permit`: rate cap, acceleration cap, and blocked directions.
+  axis's `Permit_t`: rate cap, acceleration cap, and blocked directions.
 
 None of them decides the mode or reads hardware.
 
@@ -46,8 +46,8 @@ None of them decides the mode or reads hardware.
 | --- | --- |
 | `ManualMove`, `Focus` intents | [command dispatcher](command-dispatcher.md) via the intent queue, after the [supervisor](safety-supervisor.md) gate |
 | Mode | supervisor; selects the source per [control loop](control-loop.md) step 5 |
-| `Permit` per axis | supervisor |
-| Measured angle | `AxisSnapshot` (previous tick) |
+| `Permit_t` per axis | supervisor |
+| Measured angle | [axis](axis.md) `measure` (this tick, step 2) |
 
 **Outputs:**
 

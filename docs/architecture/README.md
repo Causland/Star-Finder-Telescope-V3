@@ -45,8 +45,9 @@ drawio -x -f svg -o docs/architecture/diagrams/<name>.svg docs/architecture/diag
    so the same code runs against a simulated mount on Linux. End-to-end tests drive
    the real ground station logic against that simulator.
 5. **Replaceable pointing model.** How encoder angles map to the sky (today: a rough
-   IMU-based orientation) sits behind one boundary so it can be upgraded later
-   (star alignment, plate solving) without touching anything else.
+   IMU-based orientation refined by a 1-star sync) sits behind one boundary so it can
+   be upgraded later (two-star alignment, plate solving) without touching anything
+   else.
 
 ## Goals
 
@@ -65,7 +66,7 @@ drawio -x -f svg -o docs/architecture/diagrams/<name>.svg docs/architecture/diag
 - Arcsecond-class pointing accuracy. Rough IMU orientation is the V3 baseline.
 - Autofocus. Designed for (positional focus commands, camera feedback on the ground)
   but not built.
-- Plate solving / star alignment. Slot reserved in the mount model.
+- Plate solving / multi-star alignment. Slot reserved in the mount model.
 - Phone or browser control. The ground station is a laptop-native app.
 - Internet-dependent features (online ephemerides, cloud services).
 

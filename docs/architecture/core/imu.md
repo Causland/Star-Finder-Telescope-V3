@@ -22,7 +22,7 @@ declination, and tilt are computed on the ground, not here.
 
 ## Contract
 
-**Step:** `step(now, sample | none) → ImuSnapshot`, called by the
+**Step:** `step(now, sample | none) → ImuSnapshot_t`, called by the
 [control loop](control-loop.md) (step 2) with the result of `ImuSensor::read()`.
 
 **Inputs:**
@@ -36,7 +36,7 @@ declination, and tilt are computed on the ground, not here.
 
 | Output | Consumer |
 | --- | --- |
-| `ImuSnapshot {mag, accel, tubeElevation, plausible}` | supervisor (`tubeElevation`, `plausible`), telemetry (raw vectors) |
+| `ImuSnapshot_t {mag, accel, tubeElevation, plausible}` | supervisor (`tubeElevation`, `plausible`), telemetry (raw vectors) |
 
 ## Invariants
 
@@ -63,9 +63,10 @@ declination, and tilt are computed on the ground, not here.
   acceleration component along the tube axis, from the mounting config.
 - Filter: exponential low-pass with the configured time constant, using the time
   between accepted samples.
-- Magnetometer readings are passed through raw. They are only meaningful in Hold
-  with no servo current (Hold turns az/el outputs off, D28); the ground station picks
-  readings by mode from telemetry.
+- Magnetometer readings are passed through raw. They are only meaningful with no
+  servo current: Hold turns az/el outputs off (D28), but focus can still move in
+  Hold. The ground station picks readings from telemetry by its quiet condition
+  ([05](../05-pointing-and-time.md#mount-model)).
 
 ## Testing
 

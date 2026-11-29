@@ -37,13 +37,13 @@ by the application core design.
 | Field | Source |
 | --- | --- |
 | Telescope clock at sample time | `now` |
-| Operating mode | `SupervisorOutputs.mode` ([supervisor](safety-supervisor.md)) |
-| Fault reason (*new*, replaces "fault flags") | `SupervisorOutputs.faultReason` |
-| Horizon limited (*new*) | `SupervisorOutputs.flags.horizonLimited` |
-| Per axis: angle, setpoint, output, limit state, feedback ok | `AxisSnapshot` ([axis](axis.md)) |
-| Trajectory: ID, points buffered, current index, time to buffer end | `TrajectorySnapshot` ([trajectory executor](trajectory-executor.md)) |
+| Operating mode | `SupervisorOutputs_t.mode` ([supervisor](safety-supervisor.md)) |
+| Fault reason (*new*, replaces "fault flags") | `SupervisorOutputs_t.faultReason` |
+| Horizon limited (*new*) | `SupervisorOutputs_t.flags.horizonLimited` |
+| Per axis: angle, epoch, setpoint, output, limit state, feedback ok | `AxisSnapshot_t` ([axis](axis.md)) |
+| Trajectory: ID, points buffered, current index, time to buffer end | `TrajectorySnapshot_t` ([trajectory executor](trajectory-executor.md)) |
 | GPS: fix quality, lat/lon/alt, UTC (if fixed) | GPS snapshot ([GPS](gps.md)) |
-| IMU: raw magnetometer and accelerometer vectors, tube elevation, plausible | `ImuSnapshot` ([IMU](imu.md)) |
+| IMU: raw magnetometer and accelerometer vectors, tube elevation, plausible | `ImuSnapshot_t` ([IMU](imu.md)) |
 | Firmware version | build constant |
 | Uptime | `now` |
 | Free heap | `SystemInfo` ([hardware interfaces](hardware-interfaces.md#systeminfo)) |

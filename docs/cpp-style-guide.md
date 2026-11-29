@@ -98,6 +98,11 @@ Don't use `bool` or `-1` for success/failure. `Status` is declared `[[nodiscard]
 functions returning `std::expected` or a `std::optional` that signals failure are marked
 `[[nodiscard]]`, so ignoring an error is a compile warning.
 
+Read a `std::optional` or `std::expected` only after checking it: `if (result)` then
+`*result` / `result->field` / `result.error()`, or the monadic `and_then`/`transform`/
+`or_else`. Don't call `.value()`: it throws on an empty result, which under
+`-fno-exceptions` aborts.
+
 `assert` is for programmer errors that cannot happen in a correct program. Never assert
 on anything that comes from hardware, the link, or stored configuration; those are
 handled as errors.

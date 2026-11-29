@@ -85,6 +85,10 @@ unit-tested.
   `data`; it holds no other logic.
 - The hash is computed by the platform (`esp_partition_get_sha256` after
   `esp_ota_end`), so core needs no crypto library.
+- `begin(size)` must return quickly, because `start` runs inside the tick: the
+  platform calls `esp_ota_begin` with `OTA_WITH_SEQUENTIAL_WRITES`, which erases
+  flash sector by sector as `write` reaches it. Passing the image size instead
+  erases that much up front and can block for seconds.
 
 ## Testing
 

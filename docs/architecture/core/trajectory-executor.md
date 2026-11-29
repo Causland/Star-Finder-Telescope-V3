@@ -4,7 +4,7 @@ Part of the [application core](00-overview.md).
 
 ## Responsibility
 
-Holds the uploaded trajectory (`TrajectoryPoint`s in telescope clock and axis angles)
+Holds the uploaded trajectory (`TrajectoryPoint_t`s in telescope clock and axis angles)
 and, each tick, gives the az/el setpoint for `now` by interpolating between points.
 Accepts appended points while running, so the ground station can keep a rolling
 window buffered, and can replace the future part of the buffer without stopping
@@ -16,7 +16,7 @@ knows nothing about the sky, the horizon, or UTC.
 
 ## Owned state
 
-- Fixed-capacity ring buffer of `TrajectoryPoint {t, az, el}`.
+- Fixed-capacity ring buffer of `TrajectoryPoint_t {t, az, el}`.
 - Trajectory `id` of the buffered points.
 - Read position (index of the segment containing `now`) and whether the end has
   been reached.
@@ -29,7 +29,10 @@ and during the tick):
 
 - `append(now, id, points) → IntentResult` for `TrajectoryAppend`. Buffered points
   at or after the batch's first `t` are replaced by the batch (a **splice**); with a
-  first `t` after the last buffered point this is a plain append.
+  first `t` after the last buffered point this is a plain append. When `now` lies
+  inside a segment whose end point the splice replaces, an **anchor** point
+  `{now, setpoint(now)}`, computed from the old points, is inserted before the batch
+  (D31).
 - `clear()` when the mode leaves Trajectory (abort, end, fault, link-loss end) and on
   entering Fault or Updating. Called by the control loop after the supervisor step.
 - `setpoint(now) → {az, el} | none`:
@@ -54,7 +57,7 @@ and during the tick):
 | `endReached` | [supervisor](safety-supervisor.md) (with "settled", ends the trajectory) |
 | `IntentResult` | dispatcher, as the `TrajectoryAppend` response |
 
-**Snapshot:** `TrajectorySnapshot {id, buffered, index, timeToEnd}`.
+**Snapshot:** `TrajectorySnapshot_t {id, buffered, index, timeToEnd}`.
 
 ## Invariants
 
@@ -62,7 +65,8 @@ and during the tick):
 - An append is accepted or rejected **as a whole**. It is rejected with a reason when:
   - any point has `t ≤ now` (`point in the past`);
   - points within the batch are not strictly increasing (`out of order`);
-  - the buffer after the splice would exceed capacity (`buffer full`);
+  - the buffer after the splice, anchor included, would exceed capacity
+    (`buffer full`);
   - `id` differs from the buffered `id` while the buffer is not empty
     (`id mismatch`). An empty buffer takes the new `id`.
 - No limit check on angles at upload. The horizon is enforced at runtime by the
@@ -73,9 +77,9 @@ and during the tick):
   following the points whatever the permits are. While elevation is blocked at the
   horizon, azimuth continues. When the block clears, the shaper brings elevation back
   to the setpoint within the rate and acceleration caps.
-- A splice never touches the segment in use before the batch's first `t`, so the
-  setpoint stays continuous; the shaper smooths the step to the new points within
-  its caps.
+- A splice never changes the setpoint at `now`: points before the batch's first `t`
+  are kept, and the anchor holds the running segment's current value. From there
+  the path bends toward the new points; the shaper still applies its caps.
 - The buffer never outlives a trajectory: it is cleared when the mode leaves
   Trajectory and on entering Fault or Updating, so a later `StartTrajectory` cannot
   resume stale points and a new `id` is always accepted afterwards. Points uploaded
@@ -110,8 +114,11 @@ and during the tick):
 
 - every rejection reason, including a batch where only the last point is bad (whole
   batch rejected, buffer unchanged);
-- splice: a batch starting inside the buffer replaces the later points, keeps the
-  earlier ones and the running segment;
+- splice: a batch starting inside the buffer replaces the later points and keeps
+  the earlier ones;
+- splice anchor: points `{100, 0°}`, `{110, 10°}`, `now = 104` (setpoint 4°); a batch
+  `{110, 20°}` gives setpoint 4° at 104 (not 8°) and 20° at 110; a batch starting
+  after the running segment adds no anchor;
 - interpolation at, between, before, and after points;
 - rolling: append while running, old segments drop, capacity frees;
 - `clear()` empties the buffer and resets `id`; a new `id` is accepted afterwards;
