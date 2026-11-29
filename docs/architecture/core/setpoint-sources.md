@@ -36,7 +36,7 @@ None of them decides the mode or reads hardware.
   shaper reports settled, so the outputs stop and the mode stays Manual.
 - Focus control: `set(target, measured) → IntentResult` (a jog is resolved against
   the measured angle here); `target() → focus | none`. None once settled.
-  `clear()` on entering Fault or Updating (supervisor `clear_focus`).
+  `clear()` on entering Fault or Updating (supervisor `clearFocus`).
 - Shaper: `shape(now, target | none, permit, measured) → setpoint | none` and a
   `settled` flag.
 
@@ -62,8 +62,8 @@ and `settled`.
 
 ## Invariants
 
-- Shaped velocity never exceeds `max_rate`, and its change per tick never exceeds
-  `max_accel`, both from the permit.
+- Shaped velocity never exceeds `maxRate`, and its change per tick never exceeds
+  `maxAccel`, both from the permit.
 - A blocked direction (permit) holds the shaped position: velocity in that direction
   is set to zero at once. This is the only case where the acceleration cap is
   bypassed, because stopping is always safe.
@@ -71,8 +71,8 @@ and `settled`.
   zero velocity. Leaving Hold (outputs off, the axis may have drifted) therefore never
   causes a jump.
 - **Horizon during a trajectory:** the elevation shaper holds while
-  `allow_negative` is false; when the permit clears, it moves toward the executor's
-  current setpoint within the caps. There is no catch-up burst beyond `max_rate`.
+  `allowNegative` is false; when the permit clears, it moves toward the executor's
+  current setpoint within the caps. There is no catch-up burst beyond `maxRate`.
 - A target of none makes the shaper idle and its output none.
 - Manual and focus targets never survive Fault or Updating: manual control is cleared
   on leaving Manual, focus control on entering Fault or Updating. After `ClearFault` or

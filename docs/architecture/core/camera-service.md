@@ -26,7 +26,7 @@ large frame never stalls anything else.
 **Operations** (immediate path from the [command dispatcher](command-dispatcher.md)):
 
 - `configure(settings) → IntentResult`: refused while `Capturing`.
-- `live_view(on, rate) → IntentResult`.
+- `liveView(on, rate) → IntentResult`.
 - `capture() → IntentResult`: accepted from `Idle` or `LiveView`; the response
   carries the capture ID. After the capture, the service returns to the state it
   was in before.
@@ -75,10 +75,10 @@ chunk_count}` headers sized to fit one UDP datagram.
 
 ## Methodology
 
-- Live view: at each period, `start_capture(small)`, wait for `frame_size`, read in
+- Live view: at each period, `startCapture(small)`, wait for `frameSize`, read in
   bounded pieces, chunk, send. If the next period comes while a frame is still in
   progress, that period is skipped (counted as dropped).
-- Capture: `start_capture(full)`, then stream bytes over the capture connection with a
+- Capture: `startCapture(full)`, then stream bytes over the capture connection with a
   length-prefixed header (capture ID, size). The ground station holds the capture
   connection open; the telescope does not dial out.
 

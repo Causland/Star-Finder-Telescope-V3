@@ -63,7 +63,7 @@ Order within a tick:
 | `now` | scheduler (reads `Clock`) |
 | `Intent`s | [command dispatcher](command-dispatcher.md), via the intent queue |
 | `LinkState`, OTA session state | latest snapshots of [link](link.md) and [OTA](ota.md) |
-| Overrun reports | scheduler (`note_overrun()`) |
+| Overrun reports | scheduler (`noteOverrun()`) |
 | Hardware | `DigitalInput`, `ImuSensor`, `PulseCapture` via components |
 
 **Outputs:**
@@ -121,7 +121,7 @@ answers `rejected{busy}` at once.
 - Queue capacity is a compile-time constant sized for one burst of commands from the
   ground station.
 - Proposed: the scheduler checks tick overrun (tick took longer than the period) and
-  reports it with `note_overrun()`; the control loop counts overruns in its snapshot
+  reports it with `noteOverrun()`; the control loop counts overruns in its snapshot
   for telemetry. Whether an overrun should be a fault is open until real timings are
   measured.
 

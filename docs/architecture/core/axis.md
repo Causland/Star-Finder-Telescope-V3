@@ -11,7 +11,7 @@ continuous multi-turn **axis angle**, closes the loop from shaped setpoint to an
 applies the supervisor's permit, and writes the servo pulse.
 
 It does not decide whether it may move (the permit says) or what a lost signal means
-for the telescope (it only reports `feedback_ok`; the
+for the telescope (it only reports `feedbackOk`; the
 [supervisor](safety-supervisor.md) decides).
 
 Built from three pure parts and a thin shell:
@@ -50,7 +50,7 @@ Built from three pure parts and a thin shell:
 | Output | Consumer |
 | --- | --- |
 | Pulse width or `stop()` | `PwmOutput` |
-| `AxisSnapshot {angle, setpoint, output, feedback_ok, limit_low, limit_high}` | supervisor (`feedback_ok`), shaper (measured angle), telemetry |
+| `AxisSnapshot {angle, setpoint, output, feedbackOk, limitLow, limitHigh}` | supervisor (`feedbackOk`), shaper (measured angle), telemetry |
 
 The limit fields in the snapshot are copied from the switch inputs by the control
 loop, so telemetry reads one per-axis record.
@@ -59,7 +59,7 @@ loop, so telemetry reads one per-axis record.
 
 - The angle is unwrapped on every tick in every mode, including Hold and Fault, so
   the axis angle stays correct while the outputs are off.
-- `feedback_ok == false` when:
+- `feedbackOk == false` when:
   - no sample, or the newest sample is older than the stale timeout;
   - the duty cycle or period is outside the calibrated range;
   - the shaft moved more than half a turn since the last sample. Wrap counting is

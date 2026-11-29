@@ -20,7 +20,7 @@ for live state.
 - `due(now) → bool`: true once per period.
 - `assemble(now, snapshots) → Telemetry`: pure; one message from one consistent
   snapshot set.
-- `set_rate(rate) → IntentResult` for `SetTelemetryRate` (immediate path); rejected
+- `setRate(rate) → IntentResult` for `SetTelemetryRate` (immediate path); rejected
   outside the configured bounds.
 
 **Inputs:** the snapshots in the field table below, plus `now`.
@@ -38,8 +38,8 @@ by the application core design.
 | --- | --- |
 | Telescope clock at sample time | `now` |
 | Operating mode | `SupervisorOutputs.mode` ([supervisor](safety-supervisor.md)) |
-| Fault reason (*new*, replaces "fault flags") | `SupervisorOutputs.fault_reason` |
-| Horizon limited (*new*) | `SupervisorOutputs.flags.horizon_limited` |
+| Fault reason (*new*, replaces "fault flags") | `SupervisorOutputs.faultReason` |
+| Horizon limited (*new*) | `SupervisorOutputs.flags.horizonLimited` |
 | Per axis: angle, setpoint, output, limit state, feedback ok | `AxisSnapshot` ([axis](axis.md)) |
 | Trajectory: ID, points buffered, current index, time to buffer end | `TrajectorySnapshot` ([trajectory executor](trajectory-executor.md)) |
 | GPS: fix quality, lat/lon/alt, UTC (if fixed) | GPS snapshot ([GPS](gps.md)) |
@@ -81,7 +81,7 @@ by the application core design.
 - `due` with scripted `now`: period, late call, rate change;
 - `assemble` from a fixed snapshot set: every row of the field table lands in the
   right proto field (one test per group);
-- `set_rate` bounds.
+- `setRate` bounds.
 
 **SIL only:** telemetry stream received by `ground-core` at the set rate.
 

@@ -1,7 +1,7 @@
 /// @file
 /// ESP32 entry point and composition root.
 
-#include "core/core.h"
+#include "core/core.hpp"
 
 #include <esp_app_desc.h>
 #include <esp_log.h>

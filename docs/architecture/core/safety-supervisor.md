@@ -33,11 +33,11 @@ gate checks drained in step 1 are decided here, with this tick's inputs.
 
 | Input | Source |
 | --- | --- |
-| `feedback_ok` per axis | `AxisSnapshot` from [axis](axis.md) (previous tick) |
+| `feedbackOk` per axis | `AxisSnapshot` from [axis](axis.md) (previous tick) |
 | Limit switches: focus low/high, elevation low/high | `DigitalInput`, read by the control loop |
-| `tube_elevation`, `plausible` | `ImuSnapshot` from [IMU](imu.md) |
+| `tubeElevation`, `plausible` | `ImuSnapshot` from [IMU](imu.md) |
 | `LinkState` | link monitor ([link](link.md)) |
-| Buffer empty, `end_reached`, time of last point | [trajectory executor](trajectory-executor.md) |
+| Buffer empty, `endReached`, time of last point | [trajectory executor](trajectory-executor.md) |
 | Focus target active | [focus control](setpoint-sources.md) |
 | `settled` per az/el axis | [shaper](setpoint-sources.md) |
 | OTA session failed | [OTA](ota.md) snapshot |
@@ -55,13 +55,13 @@ the control loop, which calls that owner in step 4; see
 | Output | Consumer |
 | --- | --- |
 | `mode` | control loop (setpoint source selection), telemetry |
-| `fault_reason` | telemetry |
+| `faultReason` | telemetry |
 | `permits[az, el, focus]` (`Permit`) | [setpoint sources](setpoint-sources.md) (shaper), [axis](axis.md) |
-| `flags`: `horizon_limited` | telemetry |
-| `clear_trajectory`, `clear_focus` (on the transitions listed below) | control loop → executor, focus control |
+| `flags`: `horizonLimited` | telemetry |
+| `clearTrajectory`, `clearFocus` (on the transitions listed below) | control loop → executor, focus control |
 | `IntentResult` per drained intent | command dispatcher, as the response |
 
-**Snapshot:** `mode`, `fault_reason`, `flags`, permits.
+**Snapshot:** `mode`, `faultReason`, `flags`, permits.
 
 ### Transitions
 
@@ -78,7 +78,7 @@ Sign convention: positive elevation is up (away from the horizon).
 | Manual | manual go-to reaches target | — | Manual (az/el stopped) | — |
 | Manual | `LinkState` not `Connected` | — | Hold | — |
 | Trajectory | `AbortTrajectory` | — | Hold (buffer cleared) | — |
-| Trajectory | `end_reached` | az and el `settled`, or settle timeout after the last point | Hold | — |
+| Trajectory | `endReached` | az and el `settled`, or settle timeout after the last point | Hold | — |
 | Trajectory | `LinkState` not `Connected` | — | Trajectory (continues to buffer end) | — |
 | Hold | `BeginUpdate` | — | Updating | — |
 | Manual, Trajectory, Fault | `BeginUpdate` | never | — | `stop motion first` / `clear fault first` |
@@ -108,11 +108,11 @@ are not evaluated in Updating (outputs are already off).
 | Manual, Trajectory | caps | caps, horizon rule | gated by switches |
 | Fault, Updating | outputs off | outputs off | outputs off |
 
-- **Caps:** `max_rate`, `max_accel` from config, never above the hard bounds.
-- **Switch gate:** low switch active → `allow_negative = false`; high switch active →
-  `allow_positive = false`. Applies to focus and elevation in every mode.
-- **Horizon rule:** `tube_elevation ≤ horizon limit` → elevation
-  `allow_negative = false` and `horizon_limited` set. It is released only above the
+- **Caps:** `maxRate`, `maxAccel` from config, never above the hard bounds.
+- **Switch gate:** low switch active → `allowNegative = false`; high switch active →
+  `allowPositive = false`. Applies to focus and elevation in every mode.
+- **Horizon rule:** `tubeElevation ≤ horizon limit` → elevation
+  `allowNegative = false` and `horizonLimited` set. It is released only above the
   limit plus the hysteresis band, so IMU noise at the limit does not toggle it.
   While the IMU is not `plausible`, the rule is applied as if at the limit (downward
   elevation blocked at once); the implausible timeout only decides when this becomes
@@ -126,10 +126,10 @@ are not evaluated in Updating (outputs are already off).
 - In Fault and Updating, every permit is "outputs off".
 - A permit never allows motion past an active limit switch, or below the horizon
   limit, in any mode.
-- `max_rate` / `max_accel` never exceed the compiled-in hard bounds (the config
+- `maxRate` / `maxAccel` never exceed the compiled-in hard bounds (the config
   store rejects any config that would).
 - **Fault conditions** (any one is a fault, which stops the whole telescope):
-  - `feedback_ok == false` on any axis (`FeedbackLost{axis}`);
+  - `feedbackOk == false` on any axis (`FeedbackLost{axis}`);
   - IMU `plausible == false` for longer than the timeout (`ImuImplausible`);
   - both limit switches of one axis active at once (`LimitSwitchStuck{axis}`).
 - Fault is left only by `ClearFault`, and only when no fault condition is active.
@@ -141,7 +141,7 @@ are not evaluated in Updating (outputs are already off).
 - **Horizon during a trajectory:** the [executor](trajectory-executor.md) keeps
   advancing in time; elevation is held by the permit while azimuth continues; once
   the permit clears, the [shaper](setpoint-sources.md) moves elevation back to the
-  setpoint within `max_rate` / `max_accel` (no catch-up burst).
+  setpoint within `maxRate` / `maxAccel` (no catch-up burst).
 
 ## Variation points
 

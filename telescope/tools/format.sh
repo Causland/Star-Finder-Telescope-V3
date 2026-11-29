@@ -11,7 +11,7 @@ if [[ "${1:-}" == "--check" ]]; then
   mode=(--dry-run --Werror)
 fi
 
-mapfile -t files < <(git ls-files --cached --others --exclude-standard -- '*.cpp' '*.h')
+mapfile -t files < <(git ls-files --cached --others --exclude-standard -- '*.cpp' '*.hpp')
 if [[ ${#files[@]} -eq 0 ]]; then
   exit 0
 fi

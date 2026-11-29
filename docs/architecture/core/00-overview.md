@@ -149,12 +149,12 @@ Each component doc ends with a **Testing** section in three parts:
 | --- | --- |
 | `Mode` | `Hold`, `Manual`, `Trajectory`, `Fault`, `Updating` |
 | `FaultReason` | why Fault was entered: `FeedbackLost{axis}`, `ImuImplausible`, `LimitSwitchStuck{axis}` |
-| `Permit` | `{allow_positive, allow_negative, max_rate, max_accel}` per axis, or "outputs off" |
+| `Permit` | `{allowPositive, allowNegative, maxRate, maxAccel}` per axis, or "outputs off" |
 | `SupervisorInputs` / `SupervisorOutputs` | the supervisor's step input and output bundles |
-| `AxisSnapshot` | `{angle, setpoint, output, feedback_ok, limit_low, limit_high}` |
+| `AxisSnapshot` | `{angle, setpoint, output, feedbackOk, limitLow, limitHigh}` |
 | `TrajectoryPoint` | `{t, az, el}`: telescope clock µs, axis angles in degrees |
-| `TrajectorySnapshot` | `{id, buffered, index, time_to_end}` |
-| `ImuSnapshot` | `{mag, accel, tube_elevation, plausible}` |
+| `TrajectorySnapshot` | `{id, buffered, index, timeToEnd}` |
+| `ImuSnapshot` | `{mag, accel, tubeElevation, plausible}` |
 | `LinkState` | `Connected`, `Silent`, `Disconnected` |
 | `Intent` / `IntentResult` | typed command for an owner; the owner's `ok` or `rejected{reason}` |
 | `ConfigSection` | one component's slice of the config, passed via `apply(section)` |

@@ -27,9 +27,9 @@ It does not decide when saving is safe (the [supervisor](safety-supervisor.md) g
 
 **Operations:**
 
-- `load_at_boot() → config, source`: `SettingsStore::load`, parse, validate. Falls
+- `loadAtBoot() → config, source`: `SettingsStore::load`, parse, validate. Falls
   back to defaults if missing or invalid.
-- `merge_and_validate(current, json) → config | reason`: pure. Partial JSON is merged
+- `mergeAndValidate(current, json) → config | reason`: pure. Partial JSON is merged
   onto `current`; the result must pass every rule.
 - `set(json) → IntentResult`, `reset() → IntentResult`: queued; on success the
   control loop calls `apply(section)` on each component whose section changed.
@@ -92,7 +92,7 @@ It does not decide when saving is safe (the [supervisor](safety-supervisor.md) g
 
 **Unit:** pure tests plus the `SettingsStore` fake:
 
-- `merge_and_validate`: partial merge, every rejection (unknown key, wrong type,
+- `mergeAndValidate`: partial merge, every rejection (unknown key, wrong type,
   out-of-bounds low and high), and the whole document rejected when one key is bad;
 - boot: missing, corrupt, valid, unknown stored keys, missing stored keys;
 - reboot-only keys listed and not applied;

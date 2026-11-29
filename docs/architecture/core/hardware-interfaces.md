@@ -9,6 +9,9 @@ decisions: anything that judges a reading (plausibility, filtering, limits) belo
 in a core component, where it is unit-tested.
 
 Signatures are sketches to show the shape of each contract, not final declarations.
+They omit what every interface declares per the
+[style guide](../../cpp-style-guide.md#interfaces): `public:`, deleted copy and move, and a
+protected destructor.
 Units: time in µs of telescope clock (`now`), angles in degrees, pulse widths in µs.
 
 ## Summary
@@ -32,8 +35,8 @@ Units: time in µs of telescope clock (`now`), angles in degrees, pulse widths i
 Sets the servo pulse width. One instance per axis.
 
 ```cpp
-struct PwmOutput {
-  virtual void set_pulse_us(uint32_t width) = 0;  // latest value wins
+class PwmOutput {
+  virtual void setPulseUs(uint32_t widthUs) = 0;  // latest value wins
   virtual void stop() = 0;                         // no pulses: servo unpowered
 };
 ```
@@ -48,17 +51,17 @@ Latest duty-cycle measurement of the Feedback 360 signal. Hardware timestamps th
 edges; the interface returns the most recent complete period.
 
 ```cpp
-struct PulseSample { uint32_t high_us; uint32_t period_us; uint64_t at; };
-struct PulseCapture {
-  virtual std::optional<PulseSample> latest() = 0;  // nullopt: no edge captured yet
+struct PulseSample_t { uint32_t highUs; uint32_t periodUs; uint64_t atUs; };
+class PulseCapture {
+  virtual std::optional<PulseSample_t> latest() = 0;  // nullopt: no edge captured yet
 };
 ```
 
-- `at` is the telescope clock time of the falling edge. Staleness is judged by the
+- `atUs` is the telescope clock time of the falling edge. Staleness is judged by the
   [axis](axis.md), not here.
 - **ESP32:** MCPWM capture ISR stores the last period. **Sim:** derived from the
   simulated shaft angle.
-- **Fake:** scripted sequence of samples, including `nullopt`, a stale `at`, and
+- **Fake:** scripted sequence of samples, including `nullopt`, a stale `atUs`, and
   out-of-range duty values.
 
 ## DigitalInput
@@ -66,7 +69,7 @@ struct PulseCapture {
 One limit switch.
 
 ```cpp
-struct DigitalInput {
+class DigitalInput {
   virtual bool active() = 0;  // true: switch pressed (polarity handled by platform)
 };
 ```
@@ -79,7 +82,7 @@ struct DigitalInput {
 Non-blocking byte source for the GPS UART.
 
 ```cpp
-struct ByteStream {
+class ByteStream {
   virtual std::size_t read(std::span<std::byte> out) = 0;  // returns bytes copied, may be 0
 };
 ```
@@ -92,9 +95,9 @@ struct ByteStream {
 One magnetometer + accelerometer sample in calibrated units.
 
 ```cpp
-struct ImuSample { Vec3 mag_uT; Vec3 accel_g; uint64_t at; };
-struct ImuSensor {
-  virtual std::optional<ImuSample> read() = 0;  // nullopt: bus error / not ready
+struct ImuSample_t { Vec3 magUT; Vec3 accelG; uint64_t atUs; };
+class ImuSensor {
+  virtual std::optional<ImuSample_t> read() = 0;  // nullopt: bus error / not ready
 };
 ```
 
@@ -106,10 +109,10 @@ Configure the sensor, trigger a capture, read the frame out in pieces. Reading i
 chunked so the caller controls how much work happens per step.
 
 ```cpp
-struct CameraSensor {
+class CameraSensor {
   virtual Status configure(const CameraSettings&) = 0;
-  virtual Status start_capture(Resolution) = 0;
-  virtual std::optional<std::size_t> frame_size() = 0;   // nullopt: capture not done
+  virtual Status startCapture(Resolution) = 0;
+  virtual std::optional<std::size_t> frameSize() = 0;   // nullopt: capture not done
   virtual std::size_t read(std::span<std::byte> out) = 0; // next bytes of the frame
 };
 ```
@@ -123,16 +126,16 @@ struct CameraSensor {
 Monotonic telescope time.
 
 ```cpp
-struct Clock {
-  virtual uint64_t now_us() = 0;
-  virtual void sleep_until_us(uint64_t t) = 0;
+class Clock {
+  virtual uint64_t nowUs() = 0;
+  virtual void sleepUntilUs(uint64_t tUs) = 0;
 };
 ```
 
 - Only the scheduler and the composition root call it. Components receive `now` as
   an argument ([testability rules](00-overview.md#testability-rules)), so most tests
   never need this fake.
-- **Fake:** manual clock: `now_us()` returns a value the test sets; `sleep_until_us`
+- **Fake:** manual clock: `nowUs()` returns a value the test sets; `sleepUntilUs`
   advances it.
 
 ## SettingsStore
@@ -140,7 +143,7 @@ struct Clock {
 Loads and saves the configuration as one opaque blob.
 
 ```cpp
-struct SettingsStore {
+class SettingsStore {
   virtual std::optional<std::string> load() = 0;   // nullopt: nothing stored / read error
   virtual Status save(std::string_view blob) = 0;  // atomic: old or new, never partial
 };
@@ -155,13 +158,13 @@ Writes a new firmware image to the inactive OTA slot. Owns everything ESP-IDF-sp
 about OTA, including hashing, so core needs no crypto library.
 
 ```cpp
-struct FirmwareUpdateTarget {
-  virtual Status begin(std::size_t image_size) = 0;
+class FirmwareUpdateTarget {
+  virtual Status begin(std::size_t imageSize) = 0;
   virtual Status write(std::span<const std::byte> chunk) = 0;
   virtual std::expected<Sha256, Status> finish() = 0;  // validates image, returns its hash
   virtual Status activate() = 0;    // set boot partition; reboot is the caller's next step
-  virtual void mark_valid() = 0;    // cancel rollback for the running image
-  virtual bool pending_verify() = 0; // running image is new and not yet marked valid
+  virtual void markValid() = 0;     // cancel rollback for the running image
+  virtual bool pendingVerify() = 0; // running image is new and not yet marked valid
 };
 ```
 
@@ -175,7 +178,7 @@ struct FirmwareUpdateTarget {
 Delivers log lines produced by the platform logger.
 
 ```cpp
-struct LogSource {
+class LogSource {
   virtual std::optional<LogLine> next() = 0;  // nullopt: nothing pending
 };
 ```
@@ -192,8 +195,8 @@ struct LogSource {
 Platform health figures for telemetry.
 
 ```cpp
-struct SystemInfo {
-  virtual std::size_t free_heap() = 0;
+class SystemInfo {
+  virtual std::size_t freeHeap() = 0;
 };
 ```
 

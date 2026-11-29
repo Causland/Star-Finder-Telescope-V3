@@ -13,6 +13,11 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+# Match the ESP-IDF defaults (CONFIG_COMPILER_CXX_EXCEPTIONS and CONFIG_COMPILER_CXX_RTTI off),
+# so code that passes host tests also compiles for the ESP32. Applies to GoogleTest too, which
+# detects both and builds without them.
+add_compile_options(-fno-exceptions -fno-rtti)
+
 add_subdirectory(../components/core core)
 
 enable_testing()

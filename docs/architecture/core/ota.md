@@ -66,8 +66,8 @@ unit-tested.
   once the failure is reported.
 - `activate()` is called only after `finish()` succeeded and the hash matches.
 - Only one session at a time; `start` outside `Idle` is rejected.
-- **Confirmation:** at boot, if `pending_verify()` is true, `confirmed` is false.
-  The first time `LinkState` becomes `Connected`, `mark_valid()` is called and
+- **Confirmation:** at boot, if `pendingVerify()` is true, `confirmed` is false.
+  The first time `LinkState` becomes `Connected`, `markValid()` is called and
   `confirmed` becomes true. If the image never gets that far, the next reboot rolls
   back to the previous image.
 - Flash writes happen only in Updating, where all outputs are off.
@@ -94,7 +94,7 @@ unit-tested.
   reboot;
 - each failure in the invariant list → `Failed`, no `activate`;
 - `start` while not `Idle`, or `begin` failing → rejected and `failed` raised;
-- confirmation: pending image + link connects → `mark_valid` once; not pending →
+- confirmation: pending image + link connects → `markValid` once; not pending →
   confirmed at boot.
 
 **SIL only:** stream an image from `ground-core` to `telescope-sim` (file-backed

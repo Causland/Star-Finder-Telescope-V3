@@ -1,7 +1,7 @@
 /// @file
 /// Host build smoke test: core headers compile and link into a GoogleTest binary.
 
-#include "core/core.h"
+#include "core/core.hpp"
 
 #include <gtest/gtest.h>
 

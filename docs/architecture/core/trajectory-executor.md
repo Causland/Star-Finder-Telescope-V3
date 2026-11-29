@@ -51,10 +51,10 @@ and during the tick):
 | Output | Consumer |
 | --- | --- |
 | az/el target | [shaper](setpoint-sources.md) in Trajectory mode |
-| `end_reached` | [supervisor](safety-supervisor.md) (with "settled", ends the trajectory) |
+| `endReached` | [supervisor](safety-supervisor.md) (with "settled", ends the trajectory) |
 | `IntentResult` | dispatcher, as the `TrajectoryAppend` response |
 
-**Snapshot:** `TrajectorySnapshot {id, buffered, index, time_to_end}`.
+**Snapshot:** `TrajectorySnapshot {id, buffered, index, timeToEnd}`.
 
 ## Invariants
 
@@ -80,8 +80,8 @@ and during the tick):
   Trajectory and on entering Fault or Updating, so a later `StartTrajectory` cannot
   resume stale points and a new `id` is always accepted afterwards. Points uploaded
   in Hold or Manual before `StartTrajectory` are kept.
-- Ending: `end_reached` alone does not end the trajectory. The supervisor ends it when
-  `end_reached` and both az/el shapers report settled, so a go-to (a single point)
+- Ending: `endReached` alone does not end the trajectory. The supervisor ends it when
+  `endReached` and both az/el shapers report settled, so a go-to (a single point)
   finishes its slew before Hold turns the outputs off; or when the settle timeout
   after the last point expires, so a point that cannot be reached (below the horizon,
   stalled axis) still ends in Hold.
@@ -102,7 +102,7 @@ and during the tick):
 - Proposed: linear interpolation first. With points seconds apart, the tracking
   error from linear segments is far below the IMU pointing error. Cubic is the
   upgrade if testing shows a visible kink at segment boundaries.
-- `time_to_end = last.t − now`, reported so the ground station knows when to append.
+- `timeToEnd = last.t − now`, reported so the ground station knows when to append.
 
 ## Testing
 

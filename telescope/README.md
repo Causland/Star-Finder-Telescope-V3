@@ -154,6 +154,7 @@ CI only reports unformatted code; run `tools/format.sh` before committing.
 - C++26 with GNU extensions (`gnu++26`) on both builds: ESP-IDF v6.1's default, matched
   by `host/CMakeLists.txt`.
 - C++ Core Guidelines (enforced in part by clang-tidy).
-- Headers use `.h`, sources use `.cpp`. Project headers are included with quotes,
-  rooted at the component's `include/` directory (e.g. `"core/core.h"`).
-- Doxygen comments use `///` with `@param[in]` / `@param[out]` / `@return`.
+- Headers use `.hpp`, sources use `.cpp`. Project headers are included with quotes,
+  rooted at the component's `include/` directory (e.g. `"core/core.hpp"`).
+- Naming, file layout, and Doxygen comments: see the
+  [C++ style guide](../docs/cpp-style-guide.md).

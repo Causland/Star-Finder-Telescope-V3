@@ -29,14 +29,14 @@ declination, and tilt are computed on the ground, not here.
 
 | Input | Source |
 | --- | --- |
-| `ImuSample` or none | `ImuSensor` |
+| `ImuSample_t` or none | `ImuSensor` |
 | `now` | control loop |
 
 **Outputs:**
 
 | Output | Consumer |
 | --- | --- |
-| `ImuSnapshot {mag, accel, tube_elevation, plausible}` | supervisor (`tube_elevation`, `plausible`), telemetry (raw vectors) |
+| `ImuSnapshot {mag, accel, tubeElevation, plausible}` | supervisor (`tubeElevation`, `plausible`), telemetry (raw vectors) |
 
 ## Invariants
 

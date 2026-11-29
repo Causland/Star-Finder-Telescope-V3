@@ -2,13 +2,16 @@
 # Run from telescope/: `doxygen` -> build/docs/html/index.html
 PROJECT_NAME           = "Telescope"
 OUTPUT_DIRECTORY       = build/docs
-INPUT                  = main components host README.md ../docs/architecture
+INPUT                  = main components host README.md ../docs/architecture ../docs/cpp-style-guide.md
 IMAGE_PATH             = ../docs/architecture/diagrams
 USE_MDFILE_AS_MAINPAGE = README.md
-FILE_PATTERNS          = *.cpp *.h *.md
+# First sentence of a /// block is the brief; no @brief needed (docs/cpp-style-guide.md).
+JAVADOC_AUTOBRIEF      = YES
+FILE_PATTERNS          = *.cpp *.hpp *.md
 RECURSIVE              = YES
 EXCLUDE_PATTERNS       = */build/*
 TAB_SIZE               = 2
+EXTRACT_PRIVATE        = YES
 EXTRACT_STATIC         = YES
 EXTRACT_ANON_NSPACES   = YES
 WARN_IF_UNDOCUMENTED   = NO
