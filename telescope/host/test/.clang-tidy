@@ -1,5 +1,7 @@
-# GoogleTest macros define globals and allocate test objects; relax the checks they trip.
+# GoogleTest macros define globals and allocate test objects, and fixtures share state with
+# their tests through protected members; relax the checks these trip.
 InheritParentConfig: true
 Checks: >
   -cppcoreguidelines-avoid-non-const-global-variables,
-  -cppcoreguidelines-owning-memory
+  -cppcoreguidelines-owning-memory,
+  -misc-non-private-member-variables-in-classes

@@ -60,11 +60,19 @@ public:
   [[nodiscard]] ShaftAngle_t update(uint64_t nowUs, std::optional<PulseSample_t> sample);
 
 private:
-  /// Shaft angle within one turn for a sample, or `std::nullopt` if the sample is invalid.
+  /// Shaft angle within one turn for a sample.
+  ///
+  /// @param[in] sample the sample to read.
+  ///
+  /// @return the angle in [0, 360) degrees, or `std::nullopt` if the sample is invalid.
   [[nodiscard]] std::optional<double> shaftDeg(const PulseSample_t& sample) const;
 
-  /// Current output for the state held.
-  [[nodiscard]] ShaftAngle_t output(bool feedbackOk) const;
+  /// The angle and epoch held now, with this update's feedback verdict.
+  ///
+  /// @param[in] feedbackOk whether this update had a usable, unambiguous sample.
+  ///
+  /// @return the unwrapper output.
+  [[nodiscard]] ShaftAngle_t snapshotWith(bool feedbackOk) const;
 
   ShaftUnwrapperConfig_t m_config; ///< Calibration and limits.
   bool m_seeded{};                 ///< True once a valid sample has been unwrapped.

@@ -178,6 +178,8 @@ public:
 - One behavior per test.
 - Fakes of hardware interfaces are named `Fake` + the interface (`FakePwmOutput`) and
   shared across tests in `host/test/`.
+- A fixture (`class AxisTest : public ::testing::Test`) shares state with its tests through
+  protected members, `m_`-prefixed like any other.
 
 ## Doxygen
 

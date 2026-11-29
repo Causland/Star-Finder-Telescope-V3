@@ -3,6 +3,8 @@
 
 #include "core/axis/shaft_unwrapper.hpp"
 
+#include "core/time.hpp"
+
 #include <algorithm>
 
 namespace core
@@ -30,20 +32,20 @@ ShaftAngle_t ShaftUnwrapper::update(uint64_t nowUs, std::optional<PulseSample_t>
 {
   if (!sample)
   {
-    return output(false);
+    return snapshotWith(false);
   }
 
   // A sample timed just after `now` was read is fresh, not stale.
   const uint64_t ageUs{nowUs > sample->atUs ? nowUs - sample->atUs : 0};
   if (ageUs > m_config.staleTimeoutUs)
   {
-    return output(false);
+    return snapshotWith(false);
   }
 
   const std::optional<double> newShaftDeg{shaftDeg(*sample)};
   if (!newShaftDeg)
   {
-    return output(false);
+    return snapshotWith(false);
   }
 
   if (!m_seeded)
@@ -52,16 +54,16 @@ ShaftAngle_t ShaftUnwrapper::update(uint64_t nowUs, std::optional<PulseSample_t>
     m_originDeg = *newShaftDeg;
     m_lastShaftDeg = *newShaftDeg;
     m_lastAtUs = sample->atUs;
-    return output(true);
+    return snapshotWith(true);
   }
 
   // PulseCapture returns the same sample until a newer period completes.
   if (sample->atUs <= m_lastAtUs)
   {
-    return output(true);
+    return snapshotWith(true);
   }
 
-  const double gapSec{static_cast<double>(sample->atUs - m_lastAtUs) / 1e6};
+  const double gapSec{usToSec(sample->atUs - m_lastAtUs)};
   m_lastAtUs = sample->atUs;
 
   // Two samples within half a turn of travel cannot hide a whole turn between them; any
@@ -70,7 +72,7 @@ ShaftAngle_t ShaftUnwrapper::update(uint64_t nowUs, std::optional<PulseSample_t>
   {
     m_lastShaftDeg = *newShaftDeg;
     ++m_epoch;
-    return output(false);
+    return snapshotWith(false);
   }
 
   const double deltaDeg{*newShaftDeg - m_lastShaftDeg};
@@ -83,7 +85,7 @@ ShaftAngle_t ShaftUnwrapper::update(uint64_t nowUs, std::optional<PulseSample_t>
     ++m_turns;
   }
   m_lastShaftDeg = *newShaftDeg;
-  return output(true);
+  return snapshotWith(true);
 }
 
 /// @details The Feedback 360's duty cycle falls as the shaft turns the way a pulse above
@@ -106,7 +108,7 @@ std::optional<double> ShaftUnwrapper::shaftDeg(const PulseSample_t& sample) cons
   return fraction >= 1.0 ? 0.0 : fraction * TURN_DEG;
 }
 
-ShaftAngle_t ShaftUnwrapper::output(bool feedbackOk) const
+ShaftAngle_t ShaftUnwrapper::snapshotWith(bool feedbackOk) const
 {
   return {.angleDeg = (m_turns * TURN_DEG) + m_lastShaftDeg - m_originDeg,
           .epoch = m_epoch,

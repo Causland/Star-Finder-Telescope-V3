@@ -7,6 +7,7 @@
 #   - by the host project (host/CMakeLists.txt) as a plain static library.
 set(core_include_dirs include)
 set(core_srcs
+  src/axis/axis.cpp
   src/axis/output_map.cpp
   src/axis/pid_controller.cpp
   src/axis/shaft_unwrapper.cpp)

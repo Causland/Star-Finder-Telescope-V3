@@ -3,6 +3,8 @@
 
 #include "core/axis/pid_controller.hpp"
 
+#include "core/time.hpp"
+
 #include <algorithm>
 #include <cmath>
 
@@ -28,8 +30,8 @@ double PidController::update(uint64_t nowUs, double setpointDeg, double measured
   double integral{m_integralTerm};
   if (m_hasLast && nowUs > m_lastUs)
   {
-    const double dtSec{static_cast<double>(nowUs - m_lastUs) / 1e6};
-    const double tauSec{static_cast<double>(m_config.derivativeFilterUs) / 1e6};
+    const double dtSec{usToSec(nowUs - m_lastUs)};
+    const double tauSec{usToSec(m_config.derivativeFilterUs)};
 
     const double rawRateDps{(measuredDeg - m_lastMeasDeg) / dtSec};
     m_rateDps += (dtSec / (tauSec + dtSec)) * (rawRateDps - m_rateDps);

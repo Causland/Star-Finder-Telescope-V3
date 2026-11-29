@@ -9,6 +9,7 @@ set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(googletest)
 
 add_executable(core_tests
+  axis_test.cpp
   core_test.cpp
   fake_digital_input_test.cpp
   fake_pulse_capture_test.cpp

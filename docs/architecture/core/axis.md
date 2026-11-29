@@ -34,13 +34,18 @@ Built from three pure parts and a thin shell:
   shaft speed (servo datasheet, with margin).
   The direction sign makes positive axis angle mean up for elevation (the
   supervisor's horizon rule relies on it) and outward for focus.
+- Gear ratio, direction sign, and duty calibration define the angle reference, so they
+  are **reboot-only** keys: changing them live would move the axis angle with no
+  `epoch` change. `apply` keeps the values the axis was constructed with.
+- The config store's bounds must guarantee `deadband ≤ max pulse offset ≤ PWM center`
+  and `duty min < duty max`; the axis does not re-check them.
 
 ## Contract
 
 **Steps**, both called by the [control loop](control-loop.md):
 
-- `measure(now)` in step 2: unwraps the newest sample → angle and `feedbackOk`, so
-  the supervisor and shapers see this tick's measurement.
+- `measure(now) → AxisSnapshot_t` in step 2: unwraps the newest sample → angle and
+  `feedbackOk`, so the supervisor and shapers see this tick's measurement.
 - `actuate(now, setpoint | none, permit) → AxisSnapshot_t` in step 7; writes
   `PwmOutput` in step 8.
 
@@ -87,7 +92,8 @@ loop, so telemetry reads one per-axis record.
 - Setpoint none or an "outputs off" permit → `PwmOutput::stop()`, and the controller
   is reset (integrator cleared).
 - A blocked direction in the permit → a command in that direction becomes zero speed
-  (center pulse). The other direction still works.
+  (center pulse) and the controller is reset, so it does not wind up while held. The
+  other direction still works.
 - The pulse never exceeds center ± max pulse offset.
 
 ## Variation points
@@ -105,29 +111,34 @@ loop, so telemetry reads one per-axis record.
   datasheet: about 2.9 % to 97.1 %). The duty cycle falls as a pulse above center
   turns the shaft, so the map is inverted to keep "pulse above center" and "angle
   rises" the same direction. A change bigger than 180° between samples is a
-  wrap; it moves the turn count by one. Axis angle = (turns × 360° + shaft angle) /
-  gear ratio, relative to power-on.
+  wrap; it moves the turn count by one. Axis angle = direction sign × (turns × 360° + shaft
+  angle) / gear ratio, relative to power-on. The controller works in axis degrees; the
+  direction sign is applied again when its command becomes a pulse.
 - Controller: proposed PID on angle error with integrator clamping (anti-windup) and
   derivative on measurement. Velocity feedforward from the shaper is a likely early
   addition; the form is decided when tuning.
 - Output map: speed command in [−1, 1] → center ± deadband ± scaled offset, so small
   commands get past the servo's deadband.
-- Gains and calibration come from the [config store](config-store.md) through
-  `apply(section)` and take effect on the next tick.
+- Gains and limits come from the [config store](config-store.md) through
+  `apply(section)` and take effect on the next tick; the reboot-only keys above take
+  effect at the next boot.
 
 ## Testing
 
 **Unit:** each pure part alone, then the shell with `PulseCapture` and `PwmOutput`
 fakes:
 
-- unwrapper: wraps both ways, multi-turn, gear ratio, stale sample, out-of-range duty;
+- unwrapper: wraps both ways, multi-turn, stale sample, out-of-range period or duty,
+  duty just outside calibration clamps, feedback returning after a dropout →
+  ambiguous;
   a gap long enough for a full turn between two samples with the same shaft angle →
   `feedbackOk` false and `epoch` incremented; a short gap with a large angle change
   is a normal wrap;
 - controller: step response sign and saturation, anti-windup, reset on none;
 - output map: deadband, center, clamp;
-- shell: permit off → `stop()`; blocked direction → center pulse; Hold keeps
-  unwrapping.
+- shell: gear ratio and direction sign; permit off → `stop()`; blocked direction →
+  center pulse without integrator windup; Hold keeps unwrapping; `apply` keeps the
+  angle reference.
 
 **SIL only:** closed-loop behavior against the simulated servo (overshoot, settling)
 for tuning.

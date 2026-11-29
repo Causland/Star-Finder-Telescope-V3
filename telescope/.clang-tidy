@@ -1,6 +1,8 @@
 # Static analysis for telescope C++ sources. Run with tools/clang-tidy.sh.
 # Disabled beyond V2's set: pragma-once (supported by GCC and clang, used by ESP-IDF);
-# union access and array-to-pointer decay (fired by ESP-IDF's ESP_LOG macros and C APIs).
+# union access and array-to-pointer decay (fired by ESP-IDF's ESP_LOG macros and C APIs);
+# reference data members (the style guide's Memory section has components hold `T&` to their
+# dependencies; they are never copied or assigned, so the check's concern does not apply).
 Checks: >
   clang-analyzer-*,
   cppcoreguidelines-*,
@@ -23,7 +25,8 @@ Checks: >
   -cppcoreguidelines-non-private-member-variables-in-classes,
   -portability-avoid-pragma-once,
   -cppcoreguidelines-pro-type-union-access,
-  -cppcoreguidelines-pro-bounds-array-to-pointer-decay
+  -cppcoreguidelines-pro-bounds-array-to-pointer-decay,
+  -cppcoreguidelines-avoid-const-or-ref-data-members
 WarningsAsErrors: ''
 HeaderFileExtensions: ['hpp']
 ImplementationFileExtensions: ['cpp']
