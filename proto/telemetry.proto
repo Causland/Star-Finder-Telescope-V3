@@ -1,0 +1,132 @@
+// Telemetry channel: one periodic state snapshot per UDP datagram, telescope → ground station.
+//
+// Best effort: a lost datagram is simply superseded by the next. Every field of one message
+// comes from the same published snapshot set, so mode, setpoints, and angles agree.
+// Field sources: docs/architecture/core/telemetry.md (field table).
+//
+// Units and evolution rules as in command.proto.
+syntax = "proto3";
+
+package starfinder;
+
+message Telemetry
+{
+  // Telescope clock at sample time. Also the uptime: the clock counts from boot.
+  uint64 telescope_time_us = 1;
+
+  Mode mode = 2;
+  FaultReason fault = 3; // set only in MODE_FAULT
+  bool horizon_limited = 4;
+
+  AxisState az = 5;
+  AxisState el = 6;
+  AxisState focus = 7;
+
+  TrajectoryState trajectory = 8;
+  GpsFix gps = 9; // absent: no valid, fresh fix
+  ImuState imu = 10;
+  SystemState system = 11;
+}
+
+enum Mode
+{
+  MODE_UNSPECIFIED = 0;
+  MODE_HOLD = 1;
+  MODE_MANUAL = 2;
+  MODE_TRAJECTORY = 3;
+  MODE_FAULT = 4;
+  MODE_UPDATING = 5;
+}
+
+enum Axis
+{
+  AXIS_UNSPECIFIED = 0;
+  AXIS_AZ = 1;
+  AXIS_EL = 2;
+  AXIS_FOCUS = 3;
+}
+
+// Why Fault was entered. The first cause wins until ClearFault.
+message FaultReason
+{
+  enum Kind
+  {
+    KIND_UNSPECIFIED = 0;
+    KIND_FEEDBACK_LOST = 1;      // axis
+    KIND_IMU_IMPLAUSIBLE = 2;    // no axis
+    KIND_LIMIT_SWITCH_STUCK = 3; // axis
+  }
+
+  Kind kind = 1;
+  Axis axis = 2; // AXIS_UNSPECIFIED when the kind has no axis
+}
+
+message AxisState
+{
+  float angle_deg = 1;
+  uint32 epoch = 2;                   // bumped each time the turn count was lost
+  optional float setpoint_deg = 3;    // absent: no setpoint (outputs off)
+  optional uint32 output_pulse_us = 4; // absent: servo stopped (no pulses)
+  bool feedback_ok = 5;
+  bool limit_low = 6; // limit switch active; always false on az (no switches)
+  bool limit_high = 7;
+}
+
+message TrajectoryState
+{
+  uint32 trajectory_id = 1;
+  uint32 points_buffered = 2;
+  uint32 index = 3;         // segment containing the sample time
+  int64 time_to_end_us = 4; // last point's time − sample time; negative once past the end
+}
+
+message GpsFix
+{
+  double lat_deg = 1;
+  double lon_deg = 2;
+  float alt_m = 3;
+  int64 utc_unix_ms = 4; // UTC of the fix
+  uint64 age_us = 5;     // time since the fix was received
+}
+
+message Vec3
+{
+  float x = 1;
+  float y = 2;
+  float z = 3;
+}
+
+message ImuState
+{
+  Vec3 mag_ut = 1;  // raw magnetometer, µT, sensor frame
+  Vec3 accel_g = 2; // raw accelerometer, g, sensor frame
+  float tube_elevation_deg = 3; // filtered, relative to the horizon
+  bool plausible = 4;
+}
+
+message SystemState
+{
+  enum ConfigSource
+  {
+    CONFIG_SOURCE_UNSPECIFIED = 0;
+    CONFIG_SOURCE_STORED = 1;
+    CONFIG_SOURCE_DEFAULTS = 2; // nothing valid was stored
+  }
+
+  string firmware_version = 1;
+  uint32 free_heap_bytes = 2;
+  LinkStats link = 3;
+  ConfigSource config_source = 4;
+  bool config_unsaved = 5; // RAM config differs from the stored one
+  uint32 log_lines_dropped = 6;
+  bool ota_confirmed = 7;  // running image marked valid
+  uint32 tick_overruns = 8;
+}
+
+message LinkStats
+{
+  uint32 reconnects = 1;
+  uint64 bytes_in = 2;
+  uint64 bytes_out = 3;
+  uint32 udp_drops = 4; // datagrams dropped on a full send buffer
+}

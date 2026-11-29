@@ -18,6 +18,7 @@ telescope/
   components/
     core/               Portable application core + hardware interfaces. No ESP-IDF headers.
     platform_esp32/     ESP-IDF implementations of the hardware interfaces
+    proto/              nanopb code generated from ../proto/*.proto, plus the nanopb runtime
   host/                 Plain-CMake host build (Linux), never seen by idf.py
     test/               Unit tests for core (GoogleTest)
     sim/                Simulated platform + telescope-sim (added with the simulator)
@@ -30,12 +31,12 @@ telescope/
     docs/               Doxygen HTML
 ```
 
-Two builds share `components/core`:
+Two builds share `components/core` and `components/proto`:
 
 | Build | Command | Contents |
 | --- | --- | --- |
-| ESP-IDF | `idf.py build` | `main` + `core` + `platform_esp32` → firmware image |
-| Host | `cmake -S host -B build/host` | `core` + unit tests (+ `telescope-sim` later) |
+| ESP-IDF | `idf.py build` | `main` + `core` + `proto` + `platform_esp32` → firmware image |
+| Host | `cmake -S host -B build/host` | `core` + `proto` + unit tests (+ `telescope-sim` later) |
 
 ESP-IDF requires `main/` (the default entry component) and scans `components/`
 automatically. It has no requirement for a `test/` directory; its test conventions
@@ -70,8 +71,12 @@ On WSL, attach the ESP32's USB serial adapter to the Linux side with
 ### Host tools
 
 ```bash
-sudo apt install build-essential cmake ninja-build clang-format clang-tidy cppcheck doxygen graphviz
+sudo apt install build-essential cmake ninja-build nanopb clang-format clang-tidy cppcheck doxygen graphviz
 ```
+
+`nanopb` provides the protobuf code generator both builds run on `../proto/*.proto`. CMake
+downloads the nanopb runtime at the same version (0.4.9.1) and stops if the installed
+generator's version differs.
 
 ## Build
 

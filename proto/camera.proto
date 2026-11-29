@@ -1,0 +1,24 @@
+// Camera streams, telescope → ground station. See docs/architecture/core/camera-service.md.
+syntax = "proto3";
+
+package starfinder;
+
+// Live-view channel (UDP): one JPEG frame split across datagrams, one chunk per datagram.
+// The ground station reassembles a frame once all chunk_count chunks of one frame_id have
+// arrived, and discards a frame with a missing chunk.
+message LiveViewChunk
+{
+  uint32 frame_id = 1;
+  uint32 chunk_index = 2; // 0 .. chunk_count − 1
+  uint32 chunk_count = 3;
+  bytes data = 4;
+}
+
+// Capture channel (TCP): each capture is this header as a length-delimited message,
+// followed by exactly size_bytes of raw JPEG. If a capture fails mid-stream the telescope
+// closes the connection; the ground station treats a short capture as failed and reconnects.
+message CaptureHeader
+{
+  uint32 capture_id = 1; // as returned in CaptureReply
+  uint32 size_bytes = 2;
+}

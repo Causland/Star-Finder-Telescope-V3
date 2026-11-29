@@ -364,3 +364,15 @@ review; change freely.
   angle change cannot detect it; the time gap can. Axis angles are relative to
   power-on, so a lost turn breaks pointing but not safety (limit switches and the
   accelerometer do not use the axis angle).
+
+### D35. nanopb generator from the system, runtime fetched at the same version — Decided
+
+- **Chosen:** both firmware builds run `nanopb_generator` from Ubuntu's `nanopb` package
+  (on developer machines and in CI) and download the nanopb runtime sources at the same
+  version, pinned by hash. A `proto` component holds the generated code; CMake stops if
+  the installed generator's version differs from the runtime's.
+- **Considered:** nanopb's standalone binary release (Linux x86 only, an unvetted
+  binary in the build); the Python generator in a CMake-made venv (more moving parts);
+  committing the generated code (needs a drift check).
+- **Why:** one `apt install` serves both builds and CI, with or without ESP-IDF
+  activated; generated code never lives in the repository.

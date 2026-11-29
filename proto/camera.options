@@ -1,0 +1,5 @@
+# nanopb bounds for camera.proto.
+
+# JPEG bytes per live-view datagram. With the header fields the encoded chunk stays well
+# under a 1472-byte UDP payload (1500-byte Ethernet/Wi-Fi MTU), so datagrams never fragment.
+starfinder.LiveViewChunk.data max_size:1400

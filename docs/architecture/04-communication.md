@@ -46,7 +46,7 @@ not block commands behind it.
 
 ## Message families
 
-Names indicative only.
+The schemas in `proto/` are authoritative; this section summarizes them.
 
 **Commands (ground → telescope), each with a response**
 

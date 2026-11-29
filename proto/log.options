@@ -1,0 +1,3 @@
+# nanopb bounds for log.proto. String max_size includes nanopb's null terminator.
+
+starfinder.LogLine.text max_size:200

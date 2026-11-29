@@ -1,0 +1,15 @@
+# nanopb bounds for command.proto: every string, bytes, and repeated field gets a fixed
+# maximum so the telescope decodes into static, fixed-size structs.
+# String max_size includes nanopb's null terminator.
+
+# Points per TrajectoryAppend batch (~0.75 KB per full batch on the wire).
+starfinder.TrajectoryAppend.points max_count:32
+
+# Configuration JSON. Provisional; revisit once the parameter table exists.
+starfinder.ConfigSet.json max_size:2048
+starfinder.ConfigGetReply.json max_size:2048
+
+starfinder.OtaBegin.sha256 max_size:32 fixed_length:true
+
+starfinder.HelloReply.firmware_version max_size:48
+starfinder.Rejected.detail max_size:32

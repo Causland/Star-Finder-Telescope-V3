@@ -1,0 +1,16 @@
+// Logs channel: one firmware log line per UDP datagram, telescope → ground station.
+//
+// Best effort, sent in logging order. Lines the telescope had to drop are counted in
+// Telemetry.system.log_lines_dropped; lines lost in transit are not counted.
+// See docs/architecture/core/log-forwarder.md.
+syntax = "proto3";
+
+package starfinder;
+
+message LogLine
+{
+  // The line as the platform logger formatted it (level, timestamp, and tag included),
+  // without the trailing newline.
+  string text = 1;
+  bool truncated = 2; // the line was longer than the maximum and was cut
+}

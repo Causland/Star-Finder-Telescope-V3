@@ -9,7 +9,8 @@ set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(googletest)
 
 add_executable(core_tests
-  core_test.cpp)
+  core_test.cpp
+  proto_test.cpp)
 target_link_libraries(core_tests PRIVATE core GTest::gmock_main)
 target_compile_options(core_tests PRIVATE -Wall -Wextra -Werror)
 

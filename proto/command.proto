@@ -1,0 +1,259 @@
+// Command channel: requests from the ground station and the telescope's responses.
+//
+// Carried over the command TCP connection as length-delimited messages (protobuf varint
+// length prefix). Every Request gets exactly one Response, in request order; only one
+// request is in flight at a time, so there are no request IDs.
+// See docs/architecture/04-communication.md and core/command-dispatcher.md.
+//
+// Units, unless a field name says otherwise:
+//   - time: telescope monotonic clock, microseconds since boot (`_us`);
+//   - angles: axis angles in degrees, relative to power-on (`_deg`);
+//   - rates: degrees per second (`_deg_s`).
+//
+// Evolution: add fields and messages only; never renumber or reuse a field number.
+// Bound every string, bytes and repeated field in command.options (nanopb needs fixed sizes).
+syntax = "proto3";
+
+package starfinder;
+
+// The protocol version each side reports in Hello: the single definition for firmware and
+// ground station. Bump CURRENT when a change needs the other side to know about it. Hello
+// carries the number as uint32, so a peer can report a version this side does not know.
+enum ProtocolVersion
+{
+  PROTOCOL_VERSION_UNSPECIFIED = 0;
+  PROTOCOL_VERSION_CURRENT = 1;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Requests (ground station → telescope)
+// ---------------------------------------------------------------------------------------------
+
+message Request
+{
+  oneof command
+  {
+    Hello hello = 1;
+    Ping ping = 2;
+    SetTelemetryRate set_telemetry_rate = 3;
+    TrajectoryAppend trajectory_append = 4;
+    TrajectoryStart trajectory_start = 5;
+    TrajectoryAbort trajectory_abort = 6;
+    ManualMove manual_move = 7;
+    Focus focus = 8;
+    LiveView live_view = 9;
+    Capture capture = 10;
+    ConfigGet config_get = 11;
+    ConfigSet config_set = 12;
+    ConfigSave config_save = 13;
+    ConfigReset config_reset = 14;
+    ClearFault clear_fault = 15;
+    OtaBegin ota_begin = 16;
+  }
+}
+
+// First request on a new connection. The response carries the telescope's versions; the
+// ground station decides whether it can talk to that protocol version.
+message Hello
+{
+  uint32 protocol_version = 1; // ground station's protocol version
+}
+
+// Keeps the link alive while idle and samples the telescope clock for time sync.
+message Ping
+{
+}
+
+message SetTelemetryRate
+{
+  float rate_hz = 1; // rejected outside the configured bounds
+}
+
+// One point of an uploaded trajectory: where the az/el axes should be at time t_us.
+message TrajectoryPoint
+{
+  uint64 t_us = 1;
+  float az_deg = 2;
+  float el_deg = 3;
+}
+
+// Appends a batch of points to the trajectory buffer, accepted or rejected as a whole. A
+// batch whose first point lies inside the buffered window replaces the later points (splice).
+message TrajectoryAppend
+{
+  uint32 trajectory_id = 1; // must match the buffered trajectory unless the buffer is empty
+  repeated TrajectoryPoint points = 2; // at least one, strictly increasing in t_us
+}
+
+// Starts executing the buffered trajectory (Hold or Manual → Trajectory).
+message TrajectoryStart
+{
+}
+
+// Stops the trajectory and clears its buffer (Trajectory → Hold).
+message TrajectoryAbort
+{
+}
+
+message AzElAngle
+{
+  float az_deg = 1;
+  float el_deg = 2;
+}
+
+message AzElRate
+{
+  float az_deg_s = 1;
+  float el_deg_s = 2;
+}
+
+// Manual az/el motion. Refused while a trajectory runs.
+message ManualMove
+{
+  // Returns to Hold (outputs off).
+  message Stop
+  {
+  }
+
+  oneof move
+  {
+    AzElRate rate = 1;
+    AzElAngle go_to = 2;
+    Stop stop = 3;
+  }
+}
+
+// Positional focus move.
+message Focus
+{
+  oneof move
+  {
+    float go_to_deg = 1; // absolute focus axis angle
+    float jog_deg = 2;   // relative to the measured focus angle
+  }
+}
+
+message LiveView
+{
+  bool enabled = 1;
+  float rate_hz = 2; // frames per second; ignored when disabled
+}
+
+// Takes one full-resolution still, streamed over the capture channel. The response carries
+// the capture ID that the capture stream's header repeats.
+message Capture
+{
+}
+
+// Returns the full effective configuration as JSON.
+message ConfigGet
+{
+}
+
+// Merges full or partial JSON into the configuration and applies it live (RAM only).
+message ConfigSet
+{
+  string json = 1;
+}
+
+// Writes the current configuration to persistent storage. Refused while an axis is moving.
+message ConfigSave
+{
+}
+
+// Restores compiled-in defaults (RAM only; ConfigSave to persist).
+message ConfigReset
+{
+}
+
+// Leaves Fault for Hold, if no fault condition is active.
+message ClearFault
+{
+}
+
+// Announces a firmware image about to be streamed on the OTA channel (Hold → Updating).
+message OtaBegin
+{
+  uint32 size_bytes = 1;
+  bytes sha256 = 2; // exactly 32 bytes
+}
+
+// ---------------------------------------------------------------------------------------------
+// Responses (telescope → ground station)
+// ---------------------------------------------------------------------------------------------
+
+message Response
+{
+  // Telescope clock when the request was handled: the dispatcher's time for immediate
+  // requests, the control tick's time for queued ones. The ground station's time sync uses it.
+  uint64 telescope_time_us = 1;
+
+  oneof result
+  {
+    Rejected rejected = 2;
+    Accepted accepted = 3; // accepted, nothing to return
+    HelloReply hello = 4;
+    CaptureReply capture = 5;
+    ConfigGetReply config_get = 6;
+  }
+}
+
+message Accepted
+{
+}
+
+message HelloReply
+{
+  uint32 protocol_version = 1;
+  string firmware_version = 2; // `git describe` of the running image
+}
+
+message CaptureReply
+{
+  uint32 capture_id = 1;
+}
+
+message ConfigGetReply
+{
+  string json = 1;
+}
+
+message Rejected
+{
+  RejectReason reason = 1;
+  string detail = 2; // optional context: field name, config key
+}
+
+// Why a request was refused. Each value names one documented refusal; `detail` carries the
+// field or key where one applies.
+enum RejectReason
+{
+  REJECT_REASON_UNSPECIFIED = 0;
+
+  // Dispatcher
+  REJECT_REASON_INVALID = 1; // a field failed shape validation; detail: field name
+  REJECT_REASON_BUSY = 2;    // command queue full; retry
+
+  // Safety supervisor
+  REJECT_REASON_WRONG_MODE = 3;             // request not allowed in the current mode
+  REJECT_REASON_TRAJECTORY_EMPTY = 4;       // TrajectoryStart with an empty buffer
+  REJECT_REASON_ABORT_TRAJECTORY_FIRST = 5; // ManualMove during a trajectory
+  REJECT_REASON_STOP_MOTION_FIRST = 6;      // OtaBegin in Manual or Trajectory
+  REJECT_REASON_CLEAR_FAULT_FIRST = 7;      // OtaBegin in Fault
+  REJECT_REASON_NOT_IN_FAULT = 8;           // ClearFault outside Fault
+  REJECT_REASON_FAULT_ACTIVE = 9;           // ClearFault while the cause is still present
+  REJECT_REASON_AXES_MOVING = 10;           // ConfigSave while an axis is moving
+
+  // Trajectory executor
+  REJECT_REASON_POINT_IN_PAST = 11;
+  REJECT_REASON_OUT_OF_ORDER = 12;
+  REJECT_REASON_BUFFER_FULL = 13;
+  REJECT_REASON_ID_MISMATCH = 14;
+
+  // Other owners
+  REJECT_REASON_OUT_OF_RANGE = 15;   // value outside configured bounds; detail: field name
+  REJECT_REASON_CONFIG_INVALID = 16; // ConfigSet JSON rejected; detail: offending key
+  REJECT_REASON_SAVE_FAILED = 17;    // ConfigSave storage write failed
+  REJECT_REASON_CAMERA_BUSY = 18;    // capture in progress
+  REJECT_REASON_OTA_FAILED = 19;     // OTA session could not start
+}
