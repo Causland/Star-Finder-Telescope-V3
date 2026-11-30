@@ -40,7 +40,7 @@ constexpr TickType_t LOOP_PERIOD{pdMS_TO_TICKS(10)};
 /// Control loop rate, for converting a stream rate to a tick divider.
 constexpr uint32_t LOOP_HZ{100};
 
-/// Bare servo shaft (gear ratio 1), datasheet calibration, bench-tuned PD gains.
+/// Bare servo shaft (gear ratio 1), datasheet calibration, bench-tuned PD gains and hold band.
 constexpr core::AxisConfig_t AXIS_CONFIG{
     .feedback = {.dutyMin = 0.029,
                  .dutyMax = 0.971,
@@ -53,6 +53,7 @@ constexpr core::AxisConfig_t AXIS_CONFIG{
     .output = {.centerUs = 1506, .deadbandUs = 30, .maxOffsetUs = 220},
     .gearRatio = 1.0,
     .reversed = false,
+    .holdBandDeg = 3.0,
 };
 
 /// Closed-loop moves on the bench are always allowed in both directions.
@@ -72,20 +73,23 @@ enum class Mode : uint8_t
   PULSE,   ///< Open loop: a fixed pulse width.
   SWEEP,   ///< Open loop: stepped pulse widths, reporting shaft speed per step.
   GOTO,    ///< Closed loop through core::Axis to an angle.
+  TRACK,   ///< Closed loop through core::Axis to a setpoint moving at a constant rate.
 };
 
 /// The latest command, written by the console task and read by the control loop.
 struct Request_t
 {
-  Mode mode{Mode::STOPPED};               ///< What to do.
-  uint32_t pulseUs{};                     ///< PULSE: pulse width, in µs.
-  double targetDeg{};                     ///< GOTO: target shaft angle, in degrees.
-  int32_t sweepFromUs{};                  ///< SWEEP: first pulse width, in µs.
-  int32_t sweepToUs{};                    ///< SWEEP: last pulse width, in µs.
-  int32_t sweepStepUs{};                  ///< SWEEP: step size, in µs (always positive).
-  uint32_t sweepDwellMs{};                ///< SWEEP: time at each step, in ms.
-  core::PidConfig_t pid{AXIS_CONFIG.pid}; ///< Controller gains.
-  uint32_t serial{};                      ///< Bumped by every command, so the loop sees changes.
+  Mode mode{Mode::STOPPED};                    ///< What to do.
+  uint32_t pulseUs{};                          ///< PULSE: pulse width, in µs.
+  double targetDeg{};                          ///< GOTO: target shaft angle, in degrees.
+  double trackDps{};                           ///< TRACK: setpoint rate, in °/s.
+  int32_t sweepFromUs{};                       ///< SWEEP: first pulse width, in µs.
+  int32_t sweepToUs{};                         ///< SWEEP: last pulse width, in µs.
+  int32_t sweepStepUs{};                       ///< SWEEP: step size, in µs (always positive).
+  uint32_t sweepDwellMs{};                     ///< SWEEP: time at each step, in ms.
+  core::PidConfig_t pid{AXIS_CONFIG.pid};      ///< Controller gains.
+  double holdBandDeg{AXIS_CONFIG.holdBandDeg}; ///< Hold band, in degrees; 0 turns it off.
+  uint32_t serial{}; ///< Bumped by every command, so the loop sees changes.
 };
 
 /// Parse a whole unsigned decimal number.
@@ -158,6 +162,9 @@ private:
                "<from_us> <to_us> <step_us> <dwell_ms>", &Bench::cmdSweep);
     addCommand("goto", "Closed loop: drive the shaft to an angle since power-on.", "<deg>",
                &Bench::cmdGoto);
+    addCommand("track", "Closed loop: move the setpoint from here at a constant rate.", "<dps>",
+               &Bench::cmdTrack);
+    addCommand("hold", "Set the hold band; 0 turns hold off.", "<deg>", &Bench::cmdHold);
     addCommand("gains", "Set PID gains (command per deg, per deg*s, per deg/s).", "<kp> <ki> <kd>",
                &Bench::cmdGains);
     addCommand("stream", "Print CSV rows at a rate; 0 turns it off.", "<hz 0-100>",
@@ -273,6 +280,35 @@ private:
     return 0;
   }
 
+  int cmdTrack(int argc, char** argv)
+  {
+    const std::optional<double> dps{argc == 2 ? parseDouble(argv[1]) : std::nullopt};
+    if (!dps)
+    {
+      std::printf("usage: track <dps>\n");
+      return 1;
+    }
+    update(
+        [&](Request_t& r)
+        {
+          r.mode = Mode::TRACK;
+          r.trackDps = *dps;
+        });
+    return 0;
+  }
+
+  int cmdHold(int argc, char** argv)
+  {
+    const std::optional<double> deg{argc == 2 ? parseDouble(argv[1]) : std::nullopt};
+    if (!deg || *deg < 0.0)
+    {
+      std::printf("usage: hold <deg>, >= 0\n");
+      return 1;
+    }
+    update([&](Request_t& r) { r.holdBandDeg = *deg; });
+    return 0;
+  }
+
   int cmdGains(int argc, char** argv)
   {
     if (argc != 4)
@@ -382,10 +418,12 @@ private:
         lastSerial = request.serial;
         core::AxisConfig_t config{AXIS_CONFIG};
         config.pid = request.pid;
+        config.holdBandDeg = request.holdBandDeg;
         m_axis.apply(config);
         // Stop and reset the controller between commands; the new mode starts clean.
         (void)m_axis.actuate(nowUs, std::nullopt, core::Permit_t{});
         m_sweep = SweepState_t{.stepStartUs = nowUs};
+        m_track.reset();
       }
 
       core::AxisSnapshot_t snap{m_axis.measure(nowUs)};
@@ -408,6 +446,16 @@ private:
         pulseUs = snap.outputUs;
         setpointDeg = request.targetDeg;
         break;
+      case Mode::TRACK:
+        if (!m_track)
+        {
+          m_track = TrackStart_t{.atUs = nowUs, .angleDeg = snap.angleDeg};
+        }
+        setpointDeg = m_track->angleDeg +
+                      (request.trackDps * static_cast<double>(nowUs - m_track->atUs) / 1e6);
+        snap = m_axis.actuate(nowUs, setpointDeg, MOVE);
+        pulseUs = snap.outputUs;
+        break;
       }
 
       ++tick;
@@ -418,6 +466,13 @@ private:
       }
     }
   }
+
+  /// Where the current track began.
+  struct TrackStart_t
+  {
+    uint64_t atUs{};   ///< When the track began.
+    double angleDeg{}; ///< Shaft angle when it began, in degrees.
+  };
 
   /// Progress through the current sweep.
   struct SweepState_t
@@ -517,7 +572,8 @@ private:
   std::atomic<uint32_t> m_dropped{};          ///< Lines dropped since the last report.
   QueueHandle_t m_lines{};                    ///< Lines waiting for the printer.
 
-  SweepState_t m_sweep; ///< Sweep progress; control task only.
+  SweepState_t m_sweep;                ///< Sweep progress; control task only.
+  std::optional<TrackStart_t> m_track; ///< Track start, once set; control task only.
 };
 
 } // namespace

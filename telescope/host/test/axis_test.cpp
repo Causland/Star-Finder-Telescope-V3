@@ -299,3 +299,140 @@ TEST_F(AxisTest, ApplyChangesTheControllerLive)
   // 4° × 0.1 = 0.4 → 30 + 0.4 × 190 = 106 µs above center.
   EXPECT_EQ(m_pwm.calls().back().widthUs, CENTER_US + 106);
 }
+
+namespace
+{
+
+/// CONFIG with a 1° hold band.
+constexpr core::AxisConfig_t HOLD_CONFIG{[]
+                                         {
+                                           core::AxisConfig_t config{CONFIG};
+                                           config.holdBandDeg = 1.0;
+                                           return config;
+                                         }()};
+
+/// Shaft angle that reads as `axisDeg` once the first sample (100° shaft) set the origin.
+///
+/// @param[in] axisDeg the axis angle, in degrees.
+///
+/// @return the shaft angle, in degrees.
+constexpr double shaftFor(double axisDeg)
+{
+  return 100.0 + (CONFIG.gearRatio * axisDeg);
+}
+
+} // namespace
+
+TEST_F(AxisTest, WithinHoldBandStillDrivesUntilTargetIsReached)
+{
+  core::Axis axis{HOLD_CONFIG, m_capture, m_pwm};
+  feedback(shaftFor(0.0));
+  (void)axis.measure(m_nowUs);
+
+  // A small move inside the band still happens: hold waits for the target.
+  (void)axis.actuate(m_nowUs, 0.5, MOVE);
+
+  EXPECT_GT(m_pwm.calls().back().widthUs, CENTER_US);
+}
+
+TEST_F(AxisTest, CrossingTheTargetHolds)
+{
+  core::Axis axis{HOLD_CONFIG, m_capture, m_pwm};
+  feedback(shaftFor(0.0));
+  (void)axis.measure(m_nowUs);
+  (void)axis.actuate(m_nowUs, 0.5, MOVE);
+  tick();
+  feedback(shaftFor(0.6));
+  (void)axis.measure(m_nowUs);
+
+  const core::AxisSnapshot_t snap{axis.actuate(m_nowUs, 0.5, MOVE)};
+
+  EXPECT_EQ(m_pwm.calls().back().widthUs, CENTER_US);
+  EXPECT_EQ(snap.outputUs, CENTER_US);
+}
+
+TEST_F(AxisTest, OnTargetHolds)
+{
+  core::Axis axis{HOLD_CONFIG, m_capture, m_pwm};
+  feedback(shaftFor(0.0));
+  (void)axis.measure(m_nowUs);
+
+  (void)axis.actuate(m_nowUs, 0.0, MOVE);
+
+  EXPECT_EQ(m_pwm.calls().back().widthUs, CENTER_US);
+}
+
+TEST_F(AxisTest, HoldsWhileSetpointStaysWithinBand)
+{
+  core::Axis axis{HOLD_CONFIG, m_capture, m_pwm};
+  feedback(shaftFor(0.0));
+  (void)axis.measure(m_nowUs);
+  (void)axis.actuate(m_nowUs, 0.0, MOVE);
+
+  // A tracking setpoint creeping away, still within 1°.
+  for (const double setpointDeg : {0.3, 0.6, 0.9})
+  {
+    tick();
+    feedback(shaftFor(0.0));
+    (void)axis.measure(m_nowUs);
+    (void)axis.actuate(m_nowUs, setpointDeg, MOVE);
+    EXPECT_EQ(m_pwm.calls().back().widthUs, CENTER_US) << "setpoint " << setpointDeg;
+  }
+}
+
+TEST_F(AxisTest, LeavesHoldOnceErrorExceedsBand)
+{
+  core::Axis axis{HOLD_CONFIG, m_capture, m_pwm};
+  feedback(shaftFor(0.0));
+  (void)axis.measure(m_nowUs);
+  (void)axis.actuate(m_nowUs, 0.0, MOVE);
+  tick();
+  feedback(shaftFor(0.0));
+  (void)axis.measure(m_nowUs);
+
+  (void)axis.actuate(m_nowUs, -1.2, MOVE);
+
+  EXPECT_LT(m_pwm.calls().back().widthUs, CENTER_US);
+}
+
+TEST_F(AxisTest, HoldingDoesNotWindUpTheIntegrator)
+{
+  core::Axis axis{HOLD_CONFIG, m_capture, m_pwm};
+  feedback(shaftFor(0.0));
+  (void)axis.measure(m_nowUs);
+  (void)axis.actuate(m_nowUs, 0.5, MOVE); // drives: the controller now has history
+  tick();
+  feedback(shaftFor(0.6));
+  (void)axis.measure(m_nowUs);
+  (void)axis.actuate(m_nowUs, 0.5, MOVE); // crossed: holds
+  for (int i{}; i < 100; ++i)
+  {
+    tick();
+    feedback(shaftFor(0.6));
+    (void)axis.measure(m_nowUs);
+    (void)axis.actuate(m_nowUs, 0.6 + 0.8, MOVE);
+  }
+  tick();
+  feedback(shaftFor(0.6));
+  (void)axis.measure(m_nowUs);
+
+  (void)axis.actuate(m_nowUs, 0.6 + 1.2, MOVE);
+
+  // Proportional only on leaving: 1.2° × 0.05 = 0.06 → 30 + 0.06 × 190 = 41 µs. Integrating
+  // across the held second would have added about 0.12 (another 23 µs).
+  EXPECT_EQ(m_pwm.calls().back().widthUs, CENTER_US + 41);
+}
+
+TEST_F(AxisTest, StoppingForgetsTheHold)
+{
+  core::Axis axis{HOLD_CONFIG, m_capture, m_pwm};
+  feedback(shaftFor(0.0));
+  (void)axis.measure(m_nowUs);
+  (void)axis.actuate(m_nowUs, 0.0, MOVE);
+  (void)axis.actuate(m_nowUs, std::nullopt, MOVE);
+
+  // A new move inside the band after a stop is carried out, not held.
+  (void)axis.actuate(m_nowUs, 0.5, MOVE);
+
+  EXPECT_GT(m_pwm.calls().back().widthUs, CENTER_US);
+}

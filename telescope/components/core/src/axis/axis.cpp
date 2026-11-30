@@ -3,6 +3,8 @@
 
 #include "core/axis/axis.hpp"
 
+#include <cmath>
+
 namespace core
 {
 
@@ -45,12 +47,22 @@ AxisSnapshot_t Axis::actuate(uint64_t nowUs, std::optional<double> setpointDeg,
   if (!setpointDeg || permit.outputsOff)
   {
     m_pid.reset();
+    m_holding = false;
+    m_lastErrorDeg = std::nullopt;
     m_pwm.stop();
     m_snapshot.outputUs = std::nullopt;
     return m_snapshot;
   }
 
-  const double command{applyPermit(m_pid.update(nowUs, *setpointDeg, m_snapshot.angleDeg), permit)};
+  double command{};
+  if (updateHold(*setpointDeg - m_snapshot.angleDeg))
+  {
+    m_pid.reset();
+  }
+  else
+  {
+    command = applyPermit(m_pid.update(nowUs, *setpointDeg, m_snapshot.angleDeg), permit);
+  }
   const uint32_t widthUs{pulseWidthUs(directionSign() * command, m_config.output)};
 
   m_pwm.setPulseUs(widthUs);
@@ -68,6 +80,28 @@ double Axis::applyPermit(double command, const Permit_t& permit)
   }
   m_pid.reset();
   return 0.0;
+}
+
+/// @details Hold starts only when the target is reached (error zero, or its sign flipped
+/// since the last tick) within the band, so a new move inside the band is still carried
+/// out, and each tracking burst catches up with the setpoint instead of stopping at the
+/// edge of the band.
+bool Axis::updateHold(double errorDeg)
+{
+  const double bandDeg{m_config.holdBandDeg};
+  const bool reached{errorDeg == 0.0 ||
+                     (m_lastErrorDeg && std::signbit(*m_lastErrorDeg) != std::signbit(errorDeg))};
+  m_lastErrorDeg = errorDeg;
+
+  if (bandDeg <= 0.0 || std::abs(errorDeg) > bandDeg)
+  {
+    m_holding = false;
+  }
+  else if (reached)
+  {
+    m_holding = true;
+  }
+  return m_holding;
 }
 
 double Axis::directionSign() const

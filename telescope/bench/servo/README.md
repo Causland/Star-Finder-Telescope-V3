@@ -37,6 +37,8 @@ servo stops and the controller resets between commands. Exit the monitor with `C
 | `pulse <us>` | Open loop: a fixed pulse width |
 | `sweep <from> <to> <step> <dwell_ms>` | Open loop: stepped pulse widths; prints `sweep,<pulse_us>,<speed_dps>,<ok>` per step |
 | `goto <deg>` | Closed loop through `core::Axis` to a shaft angle since power-on |
+| `track <dps>` | Closed loop: setpoint moves from the current angle at a constant rate |
+| `hold <deg>` | Hold band (default `3`); `0` turns hold off |
 | `gains <kp> <ki> <kd>` | PID gains (default `0.01 0 0.0005`) |
 | `stream <hz>` | CSV rows at up to 100 Hz; `0` stops |
 | `status` | CSV header and one row |
@@ -47,7 +49,7 @@ setpoint_deg, pulse_us`. To save a run, copy it from the monitor, or run
 
 ## Checks
 
-Run them in order: check 5 closes the loop, and is only safe once check 1 passes.
+Run them in order: checks 5 and 6 close the loop, and are only safe once check 1 passes.
 
 1. **Direction.** `stream 10`, then `pulse 1600`. The **duty column should fall** and
    `angle_deg` should rise. If the duty rises instead, the inverted map in
@@ -70,11 +72,15 @@ Run them in order: check 5 closes the loop, and is only safe once check 1 passes
    (the turn count is ambiguous after the gap). `stop`.
 5. **Closed loop** (only after check 1). `stream 50`, then `goto 90`, `goto 0`,
    `goto 720`, `goto 0`.
-   - The angle should get within about 2° of the target with little overshoot.
-   - At the target, `pulse_us` keeps flipping between ≈ 1470 and ≈ 1540, and the angle
-     hunts ±2° about every 0.25 s. Gains do not remove this: past its deadband the
-     servo starts at about 45°/s, so every correction overshoots (see Measured).
+   - The angle should stop within the 3° hold band of the target, with `pulse_us` at
+     center (1506) and the shaft still.
+   - With `hold 0`, `pulse_us` keeps flipping between ≈ 1470 and ≈ 1540 instead, and
+     the angle hunts ±2° about every 0.25 s. Gains do not remove this: past its
+     deadband the servo starts at about 45°/s, so every correction overshoots.
    - Keep `ki` at 0. `gains 0.02 0.05 0` winds up into a ±40° oscillation.
+6. **Tracking.** `stream 100`, `track 0.3` (a plausible shaft rate for sidereal
+   tracking through the gears) for 30 s, then `stop`. The shaft should stay still,
+   then catch up in a short burst whenever `setpoint_deg − angle_deg` reaches the band.
 
 ## Measured (2026-11-29, one Feedback 360)
 
@@ -87,6 +93,10 @@ Run them in order: check 5 closes the loop, and is only safe once check 1 passes
 | Speed slope | ≈ 3.5 °/s per µs | — |
 | Max speed | ≈ 680°/s at ±210 µs | max offset 220, max speed 900 |
 | Gains | 0.01 / 0 / 0.0005: 1–4° overshoot on 90° and 720° moves | default |
+| Hunting without hold | ±2° every ≈ 0.25 s, whatever the gains | — |
+| Hold band 3° | Still at the target, final error ≤ 1.5° | default |
+| Tracking 0.3°/s | 0.1 s burst every 10–15 s, error −3.0° to +0.7° | — |
+| Tracking 5°/s | ≈ 1.3 bursts/s, error −3.3° to +1.0° | — |
 
-Closed-loop settling error is limited to ±2° (shaft) by that 45°/s minimum speed, not by
-the gains. Update the axis defaults from this table once the config store exists.
+Update the axis defaults from this table once the config store exists. Angles here are
+shaft degrees; the axis config takes the hold band in axis degrees (÷ gear ratio).

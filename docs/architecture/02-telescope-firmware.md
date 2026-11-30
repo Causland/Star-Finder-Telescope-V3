@@ -147,10 +147,10 @@ Tunable parameters live in **persistent storage on the telescope**, not in the
 firmware image. Tuning therefore never needs an OTA update; OTA is only for software
 changes.
 
-**What's in it:** PID gains per axis, servo calibration (PWM center/deadband,
-feedback duty-cycle range), gear ratios, elevation horizon limit, slew-rate and
-acceleration caps, focus speeds, telemetry rate, camera defaults. Anything a
-module would otherwise hard-code as a tunable belongs here.
+**What's in it:** PID gains and hold band per axis, servo calibration (PWM
+center/deadband, feedback duty-cycle range), gear ratios, elevation horizon limit,
+slew-rate and acceleration caps, focus speeds, telemetry rate, camera defaults.
+Anything a module would otherwise hard-code as a tunable belongs here.
 
 **Parameter table (source of truth).** The firmware defines every parameter once:
 name, type, default, hard bounds, and whether it applies live or after reboot. The

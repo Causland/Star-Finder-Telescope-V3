@@ -28,17 +28,18 @@ Built from three pure parts and a thin shell:
 - Unwrapper: last shaft angle, turn count, last sample time, and `epoch` (how many
   times the turn count was lost since boot).
 - Controller: integrator and previous error.
+- Hold: whether the axis is holding at the setpoint, and the previous tick's error.
 - `ConfigSection`: PID gains, integral limit, and derivative filter time constant,
   gear ratio, direction sign, feedback duty range (calibration) and valid period
   range, PWM center, deadband, and max pulse offset, feedback stale timeout, max
-  shaft speed (servo datasheet, with margin).
+  shaft speed (servo datasheet, with margin), hold band.
   The direction sign makes positive axis angle mean up for elevation (the
   supervisor's horizon rule relies on it) and outward for focus.
 - Gear ratio, direction sign, and duty calibration define the angle reference, so they
   are **reboot-only** keys: changing them live would move the axis angle with no
   `epoch` change. `apply` keeps the values the axis was constructed with.
-- The config store's bounds must guarantee `deadband ≤ max pulse offset ≤ PWM center`
-  and `duty min < duty max`; the axis does not re-check them.
+- The config store's bounds must guarantee `deadband ≤ max pulse offset ≤ PWM center`,
+  `duty min < duty max`, and `hold band ≥ 0`; the axis does not re-check them.
 
 ## Contract
 
@@ -94,6 +95,10 @@ loop, so telemetry reads one per-axis record.
 - A blocked direction in the permit → a command in that direction becomes zero speed
   (center pulse) and the controller is reset, so it does not wind up while held. The
   other direction still works.
+- **Hold band.** Once the error reaches zero or changes sign within the hold band, the
+  axis holds: center pulse, controller reset, until the error grows past the band. A
+  hold band of 0 turns this off. Hold never starts before the target is reached, so a
+  move smaller than the band is still carried out.
 - The pulse never exceeds center ± max pulse offset.
 
 ## Variation points
@@ -119,6 +124,14 @@ loop, so telemetry reads one per-axis record.
   addition; the form is decided when tuning.
 - Output map: speed command in [−1, 1] → center ± deadband ± scaled offset, so small
   commands get past the servo's deadband.
+- Hold band: past its deadband the Feedback 360 starts at about 45°/s at the shaft and
+  cannot go slower (bench, 2026-11-29), so every small correction overshoots: without a
+  hold band the axis hunts about ±2° (shaft) around the target, whatever the gains.
+  Holding once the target is reached stops the hunting. Tracking becomes short bursts,
+  since sidereal rate at the shaft is far below that minimum speed: each burst catches
+  up with the setpoint, then the axis holds until it trails by the band (bench: a 3°
+  shaft band at 0.3°/s gave a 0.1 s burst every 10–15 s, error −3° to +0.7°). Set the
+  band just above the hunting amplitude, in axis degrees (shaft degrees ÷ gear ratio).
 - Gains and limits come from the [config store](config-store.md) through
   `apply(section)` and take effect on the next tick; the reboot-only keys above take
   effect at the next boot.
@@ -138,7 +151,9 @@ fakes:
 - output map: deadband, center, clamp;
 - shell: gear ratio and direction sign; permit off → `stop()`; blocked direction →
   center pulse without integrator windup; Hold keeps unwrapping; `apply` keeps the
-  angle reference.
+  angle reference; hold band: a move inside the band still drives, reaching or
+  crossing the target holds, holds while the setpoint stays within the band, leaves
+  past it, no windup while held, a stop forgets the hold.
 
 **SIL only:** closed-loop behavior against the simulated servo (overshoot, settling)
 for tuning.

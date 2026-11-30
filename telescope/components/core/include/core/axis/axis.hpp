@@ -26,6 +26,11 @@ struct AxisConfig_t
   /// True when a pulse above center moves the axis toward negative angles. Set so that
   /// positive means up for elevation (the horizon rule relies on it) and outward for focus.
   bool reversed{};
+  /// Hold tolerance, in axis degrees; 0 turns hold off. Once the axis reaches or crosses
+  /// the setpoint it sends the center pulse until the error grows past this band. The
+  /// servo cannot move slower than a few tens of °/s at the shaft, so without a hold band
+  /// it hunts around every target.
+  double holdBandDeg{};
 };
 
 /// Published state of one axis.
@@ -79,7 +84,9 @@ public:
   ///
   /// With no setpoint or an "outputs off" permit, the servo is stopped and the
   /// controller reset. A command toward a blocked direction becomes a center pulse,
-  /// and the controller is reset so it does not wind up while held.
+  /// and the controller is reset so it does not wind up while held. Holding at the
+  /// setpoint (see `AxisConfig_t::holdBandDeg`) also gives a center pulse and resets the
+  /// controller.
   ///
   /// @param[in] nowUs the current telescope time, in µs.
   /// @param[in] setpointDeg the shaped setpoint, in degrees, or none.
@@ -98,17 +105,26 @@ private:
   /// @return the command, or 0 if its direction is blocked.
   [[nodiscard]] double applyPermit(double command, const Permit_t& permit);
 
+  /// Update the hold state from this tick's error.
+  ///
+  /// @param[in] errorDeg setpoint minus measured angle, in axis degrees.
+  ///
+  /// @return true when the axis holds at the setpoint this tick.
+  [[nodiscard]] bool updateHold(double errorDeg);
+
   /// +1, or -1 when the axis is reversed.
   ///
   /// @return the sign that turns shaft direction into axis direction, and back.
   [[nodiscard]] double directionSign() const;
 
-  AxisConfig_t m_config;      ///< The axis's configuration section.
-  PulseCapture& m_capture;    ///< The servo's feedback signal.
-  PwmOutput& m_pwm;           ///< The servo's pulse output.
-  ShaftUnwrapper m_unwrapper; ///< Feedback to multi-turn shaft angle.
-  PidController m_pid;        ///< Setpoint and angle to speed command.
-  AxisSnapshot_t m_snapshot;  ///< Current state.
+  AxisConfig_t m_config;                ///< The axis's configuration section.
+  PulseCapture& m_capture;              ///< The servo's feedback signal.
+  PwmOutput& m_pwm;                     ///< The servo's pulse output.
+  ShaftUnwrapper m_unwrapper;           ///< Feedback to multi-turn shaft angle.
+  PidController m_pid;                  ///< Setpoint and angle to speed command.
+  AxisSnapshot_t m_snapshot;            ///< Current state.
+  bool m_holding{};                     ///< True while holding at the setpoint.
+  std::optional<double> m_lastErrorDeg; ///< Previous tick's error, or none since a stop.
 };
 
 } // namespace core
