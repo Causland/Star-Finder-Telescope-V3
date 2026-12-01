@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "core/setpoint/setpoint.hpp"
+
 #include <cstdint>
 
 namespace core
@@ -13,7 +15,7 @@ struct PidConfig_t
 {
   double kP{};                   ///< Proportional gain, command per degree of error.
   double kI{};                   ///< Integral gain, command per degree-second of error.
-  double kD{};                   ///< Derivative gain, command per °/s of measured motion.
+  double kD{};                   ///< Derivative gain, command per °/s of rate error.
   double integralLimit{};        ///< Largest magnitude of the integral term, in command units.
   uint64_t derivativeFilterUs{}; ///< Time constant of the derivative's low-pass filter, in µs.
 };
@@ -22,8 +24,11 @@ struct PidConfig_t
 ///
 /// The output is a speed command in [-1, 1]; positive drives the angle up. The integral
 /// term is clamped to `integralLimit` and does not grow while the output is saturated
-/// in the direction of the error (anti-windup). The derivative acts on the measured
-/// angle, not the error, so a setpoint step gives no kick.
+/// in the direction of the error (anti-windup). The derivative acts on the setpoint's
+/// velocity minus the measured rate, not on the change in error: a setpoint step gives no
+/// kick, and a moving setpoint is not damped.
+///
+/// Feedforward of the setpoint velocity is added by the axis, outside the controller.
 ///
 /// Does not decide whether the axis may move; the axis applies the supervisor's permit.
 class PidController
@@ -45,11 +50,11 @@ public:
   /// the proportional term only.
   ///
   /// @param[in] nowUs the current telescope time, in µs.
-  /// @param[in] setpointDeg the target angle, in degrees.
+  /// @param[in] setpoint the setpoint angle and velocity, in degrees and °/s.
   /// @param[in] measuredDeg the measured angle, in degrees.
   ///
   /// @return the speed command, in [-1, 1].
-  [[nodiscard]] double update(uint64_t nowUs, double setpointDeg, double measuredDeg);
+  [[nodiscard]] double update(uint64_t nowUs, Setpoint_t setpoint, double measuredDeg);
 
   /// Forget all history: integral term, derivative, and the previous measurement.
   void reset();

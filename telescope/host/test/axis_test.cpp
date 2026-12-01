@@ -31,7 +31,11 @@ constexpr core::AxisConfig_t CONFIG{
                  .staleTimeoutUs = 20'000,
                  .maxShaftSpeedDps = 900.0},
     .pid = {.kP = 0.05, .kI = 0.1, .integralLimit = 0.2},
-    .output = {.centerUs = CENTER_US, .deadbandUs = 30, .maxOffsetUs = 220},
+    .output = {.centerUs = CENTER_US,
+               .deadbandUs = 30,
+               .maxOffsetUs = 220,
+               .minSpeedDps = 45.0,
+               .maxSpeedDps = 710.0},
     .gearRatio = 4.0,
     .reversed = false,
 };
@@ -41,6 +45,16 @@ constexpr core::Permit_t MOVE{.outputsOff = false,
                               .allowNegative = true,
                               .maxRateDps = 10.0,
                               .maxAccelDps2 = 10.0};
+
+/// A stationary setpoint.
+///
+/// @param[in] positionDeg the setpoint angle, in degrees.
+///
+/// @return the setpoint, with zero velocity.
+core::Setpoint_t at(double positionDeg)
+{
+  return {.positionDeg = positionDeg, .velocityDps = 0.0};
+}
 
 /// Fakes and a clock for one axis under test.
 class AxisTest : public ::testing::Test
@@ -131,7 +145,7 @@ TEST_F(AxisTest, OutputsOffPermitStopsOutput)
   feedback(100.0);
   (void)axis.measure(m_nowUs);
 
-  (void)axis.actuate(m_nowUs, 4.0, core::Permit_t{});
+  (void)axis.actuate(m_nowUs, at(4.0), core::Permit_t{});
 
   EXPECT_THAT(m_pwm.calls(), ElementsAre(test::PwmCall_t{.kind = test::PwmCall_t::Kind::STOP}));
 }
@@ -142,7 +156,7 @@ TEST_F(AxisTest, DrivesTowardSetpointAbove)
   feedback(100.0);
   (void)axis.measure(m_nowUs);
 
-  const core::AxisSnapshot_t snap{axis.actuate(m_nowUs, 4.0, MOVE)};
+  const core::AxisSnapshot_t snap{axis.actuate(m_nowUs, at(4.0), MOVE)};
 
   // 4° × 0.05 = 0.2 → 30 + 0.2 × 190 = 68 µs above center.
   ASSERT_EQ(m_pwm.calls().size(), 1U);
@@ -158,7 +172,7 @@ TEST_F(AxisTest, DrivesTowardSetpointBelow)
   feedback(100.0);
   (void)axis.measure(m_nowUs);
 
-  (void)axis.actuate(m_nowUs, -4.0, MOVE);
+  (void)axis.actuate(m_nowUs, at(-4.0), MOVE);
 
   EXPECT_EQ(m_pwm.calls().back().widthUs, CENTER_US - 68);
 }
@@ -171,7 +185,7 @@ TEST_F(AxisTest, ReversedAxisDrivesServoTheOtherWay)
   feedback(100.0);
   (void)axis.measure(m_nowUs);
 
-  (void)axis.actuate(m_nowUs, 4.0, MOVE);
+  (void)axis.actuate(m_nowUs, at(4.0), MOVE);
 
   EXPECT_EQ(m_pwm.calls().back().widthUs, CENTER_US - 68);
 }
@@ -184,7 +198,7 @@ TEST_F(AxisTest, BlockedDirectionGivesCenterPulse)
   core::Permit_t permit{MOVE};
   permit.allowPositive = false;
 
-  const core::AxisSnapshot_t snap{axis.actuate(m_nowUs, 4.0, permit)};
+  const core::AxisSnapshot_t snap{axis.actuate(m_nowUs, at(4.0), permit)};
 
   EXPECT_THAT(m_pwm.calls(), ElementsAre(test::PwmCall_t{.kind = test::PwmCall_t::Kind::SET_PULSE,
                                                          .widthUs = CENTER_US}));
@@ -199,7 +213,7 @@ TEST_F(AxisTest, OtherDirectionStillMovesWhenOneIsBlocked)
   core::Permit_t permit{MOVE};
   permit.allowPositive = false;
 
-  (void)axis.actuate(m_nowUs, -4.0, permit);
+  (void)axis.actuate(m_nowUs, at(-4.0), permit);
 
   EXPECT_EQ(m_pwm.calls().back().widthUs, CENTER_US - 68);
 }
@@ -213,14 +227,14 @@ TEST_F(AxisTest, BlockedDirectionDoesNotWindUpTheIntegrator)
   for (int i{}; i < 100; ++i)
   {
     (void)axis.measure(m_nowUs);
-    (void)axis.actuate(m_nowUs, 4.0, permit);
+    (void)axis.actuate(m_nowUs, at(4.0), permit);
     tick();
     feedback(100.0);
   }
 
   // Unblocked and on target: a wound-up integrator would still drive the axis.
   (void)axis.measure(m_nowUs);
-  (void)axis.actuate(m_nowUs, 0.0, MOVE);
+  (void)axis.actuate(m_nowUs, at(0.0), MOVE);
 
   EXPECT_EQ(m_pwm.calls().back().widthUs, CENTER_US);
 }
@@ -232,7 +246,7 @@ TEST_F(AxisTest, StoppingResetsTheController)
   for (int i{}; i < 100; ++i)
   {
     (void)axis.measure(m_nowUs);
-    (void)axis.actuate(m_nowUs, 1.0, MOVE);
+    (void)axis.actuate(m_nowUs, at(1.0), MOVE);
     tick();
     feedback(100.0);
   }
@@ -243,7 +257,7 @@ TEST_F(AxisTest, StoppingResetsTheController)
 
   // On target after a stop: the integral built up before it is gone.
   (void)axis.measure(m_nowUs);
-  (void)axis.actuate(m_nowUs, 0.0, MOVE);
+  (void)axis.actuate(m_nowUs, at(0.0), MOVE);
 
   EXPECT_EQ(m_pwm.calls().back().widthUs, CENTER_US);
 }
@@ -294,7 +308,7 @@ TEST_F(AxisTest, ApplyChangesTheControllerLive)
   changed.pid.kP = 0.1;
   axis.apply(changed);
 
-  (void)axis.actuate(m_nowUs, 4.0, MOVE);
+  (void)axis.actuate(m_nowUs, at(4.0), MOVE);
 
   // 4° × 0.1 = 0.4 → 30 + 0.4 × 190 = 106 µs above center.
   EXPECT_EQ(m_pwm.calls().back().widthUs, CENTER_US + 106);
@@ -330,7 +344,7 @@ TEST_F(AxisTest, WithinHoldBandStillDrivesUntilTargetIsReached)
   (void)axis.measure(m_nowUs);
 
   // A small move inside the band still happens: hold waits for the target.
-  (void)axis.actuate(m_nowUs, 0.5, MOVE);
+  (void)axis.actuate(m_nowUs, at(0.5), MOVE);
 
   EXPECT_GT(m_pwm.calls().back().widthUs, CENTER_US);
 }
@@ -340,12 +354,12 @@ TEST_F(AxisTest, CrossingTheTargetHolds)
   core::Axis axis{HOLD_CONFIG, m_capture, m_pwm};
   feedback(shaftFor(0.0));
   (void)axis.measure(m_nowUs);
-  (void)axis.actuate(m_nowUs, 0.5, MOVE);
+  (void)axis.actuate(m_nowUs, at(0.5), MOVE);
   tick();
   feedback(shaftFor(0.6));
   (void)axis.measure(m_nowUs);
 
-  const core::AxisSnapshot_t snap{axis.actuate(m_nowUs, 0.5, MOVE)};
+  const core::AxisSnapshot_t snap{axis.actuate(m_nowUs, at(0.5), MOVE)};
 
   EXPECT_EQ(m_pwm.calls().back().widthUs, CENTER_US);
   EXPECT_EQ(snap.outputUs, CENTER_US);
@@ -357,7 +371,7 @@ TEST_F(AxisTest, OnTargetHolds)
   feedback(shaftFor(0.0));
   (void)axis.measure(m_nowUs);
 
-  (void)axis.actuate(m_nowUs, 0.0, MOVE);
+  (void)axis.actuate(m_nowUs, at(0.0), MOVE);
 
   EXPECT_EQ(m_pwm.calls().back().widthUs, CENTER_US);
 }
@@ -367,7 +381,7 @@ TEST_F(AxisTest, HoldsWhileSetpointStaysWithinBand)
   core::Axis axis{HOLD_CONFIG, m_capture, m_pwm};
   feedback(shaftFor(0.0));
   (void)axis.measure(m_nowUs);
-  (void)axis.actuate(m_nowUs, 0.0, MOVE);
+  (void)axis.actuate(m_nowUs, at(0.0), MOVE);
 
   // A tracking setpoint creeping away, still within 1°.
   for (const double setpointDeg : {0.3, 0.6, 0.9})
@@ -375,7 +389,7 @@ TEST_F(AxisTest, HoldsWhileSetpointStaysWithinBand)
     tick();
     feedback(shaftFor(0.0));
     (void)axis.measure(m_nowUs);
-    (void)axis.actuate(m_nowUs, setpointDeg, MOVE);
+    (void)axis.actuate(m_nowUs, at(setpointDeg), MOVE);
     EXPECT_EQ(m_pwm.calls().back().widthUs, CENTER_US) << "setpoint " << setpointDeg;
   }
 }
@@ -385,12 +399,12 @@ TEST_F(AxisTest, LeavesHoldOnceErrorExceedsBand)
   core::Axis axis{HOLD_CONFIG, m_capture, m_pwm};
   feedback(shaftFor(0.0));
   (void)axis.measure(m_nowUs);
-  (void)axis.actuate(m_nowUs, 0.0, MOVE);
+  (void)axis.actuate(m_nowUs, at(0.0), MOVE);
   tick();
   feedback(shaftFor(0.0));
   (void)axis.measure(m_nowUs);
 
-  (void)axis.actuate(m_nowUs, -1.2, MOVE);
+  (void)axis.actuate(m_nowUs, at(-1.2), MOVE);
 
   EXPECT_LT(m_pwm.calls().back().widthUs, CENTER_US);
 }
@@ -400,23 +414,23 @@ TEST_F(AxisTest, HoldingDoesNotWindUpTheIntegrator)
   core::Axis axis{HOLD_CONFIG, m_capture, m_pwm};
   feedback(shaftFor(0.0));
   (void)axis.measure(m_nowUs);
-  (void)axis.actuate(m_nowUs, 0.5, MOVE); // drives: the controller now has history
+  (void)axis.actuate(m_nowUs, at(0.5), MOVE); // drives: the controller now has history
   tick();
   feedback(shaftFor(0.6));
   (void)axis.measure(m_nowUs);
-  (void)axis.actuate(m_nowUs, 0.5, MOVE); // crossed: holds
+  (void)axis.actuate(m_nowUs, at(0.5), MOVE); // crossed: holds
   for (int i{}; i < 100; ++i)
   {
     tick();
     feedback(shaftFor(0.6));
     (void)axis.measure(m_nowUs);
-    (void)axis.actuate(m_nowUs, 0.6 + 0.8, MOVE);
+    (void)axis.actuate(m_nowUs, at(0.6 + 0.8), MOVE);
   }
   tick();
   feedback(shaftFor(0.6));
   (void)axis.measure(m_nowUs);
 
-  (void)axis.actuate(m_nowUs, 0.6 + 1.2, MOVE);
+  (void)axis.actuate(m_nowUs, at(0.6 + 1.2), MOVE);
 
   // Proportional only on leaving: 1.2° × 0.05 = 0.06 → 30 + 0.06 × 190 = 41 µs. Integrating
   // across the held second would have added about 0.12 (another 23 µs).
@@ -428,11 +442,74 @@ TEST_F(AxisTest, StoppingForgetsTheHold)
   core::Axis axis{HOLD_CONFIG, m_capture, m_pwm};
   feedback(shaftFor(0.0));
   (void)axis.measure(m_nowUs);
-  (void)axis.actuate(m_nowUs, 0.0, MOVE);
+  (void)axis.actuate(m_nowUs, at(0.0), MOVE);
   (void)axis.actuate(m_nowUs, std::nullopt, MOVE);
 
   // A new move inside the band after a stop is carried out, not held.
-  (void)axis.actuate(m_nowUs, 0.5, MOVE);
+  (void)axis.actuate(m_nowUs, at(0.5), MOVE);
 
   EXPECT_GT(m_pwm.calls().back().widthUs, CENTER_US);
+}
+
+TEST_F(AxisTest, SetpointVelocityIsFedForwardThroughTheSpeedCurve)
+{
+  core::Axis axis{CONFIG, m_capture, m_pwm};
+  feedback(shaftFor(0.0));
+  (void)axis.measure(m_nowUs);
+
+  // No error; 50°/s at the axis is 200°/s at the shaft: (200 − 45) / (710 − 45) = 0.233,
+  // a pulse offset of 30 + 0.233 × 190 = 74 µs.
+  (void)axis.actuate(m_nowUs, core::Setpoint_t{.positionDeg = 0.0, .velocityDps = 50.0}, MOVE);
+
+  EXPECT_EQ(m_pwm.calls().back().widthUs, CENTER_US + 74);
+}
+
+TEST_F(AxisTest, ReversedAxisFeedsForwardBelowCenter)
+{
+  core::AxisConfig_t config{CONFIG};
+  config.reversed = true;
+  core::Axis axis{config, m_capture, m_pwm};
+  feedback(100.0);
+  (void)axis.measure(m_nowUs);
+
+  (void)axis.actuate(m_nowUs, core::Setpoint_t{.positionDeg = 0.0, .velocityDps = 50.0}, MOVE);
+
+  EXPECT_EQ(m_pwm.calls().back().widthUs, CENTER_US - 74);
+}
+
+TEST_F(AxisTest, SetpointSlowerThanTheServoIsNotFedForward)
+{
+  core::Axis axis{CONFIG, m_capture, m_pwm};
+  feedback(shaftFor(0.0));
+  (void)axis.measure(m_nowUs);
+
+  // 10°/s at the axis is 40°/s at the shaft, below the servo's 45°/s minimum.
+  (void)axis.actuate(m_nowUs, core::Setpoint_t{.positionDeg = 0.0, .velocityDps = 10.0}, MOVE);
+
+  EXPECT_EQ(m_pwm.calls().back().widthUs, CENTER_US);
+}
+
+TEST_F(AxisTest, MovingSetpointDoesNotHold)
+{
+  core::Axis axis{HOLD_CONFIG, m_capture, m_pwm};
+  feedback(shaftFor(0.0));
+  (void)axis.measure(m_nowUs);
+
+  // On target, which holds when the setpoint is still, but the setpoint moves.
+  (void)axis.actuate(m_nowUs, core::Setpoint_t{.positionDeg = 0.0, .velocityDps = 50.0}, MOVE);
+
+  EXPECT_EQ(m_pwm.calls().back().widthUs, CENTER_US + 74);
+}
+
+TEST_F(AxisTest, BlockedDirectionBlocksTheFeedforward)
+{
+  core::Axis axis{CONFIG, m_capture, m_pwm};
+  feedback(shaftFor(0.0));
+  (void)axis.measure(m_nowUs);
+  core::Permit_t permit{MOVE};
+  permit.allowPositive = false;
+
+  (void)axis.actuate(m_nowUs, core::Setpoint_t{.positionDeg = 0.0, .velocityDps = 50.0}, permit);
+
+  EXPECT_EQ(m_pwm.calls().back().widthUs, CENTER_US);
 }

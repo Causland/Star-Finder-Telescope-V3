@@ -118,6 +118,20 @@ Default gains and 3° hold band; settle tolerance 3°.
 | `goto -360`, caps 30/60 | Peak 30.0°/s and 60°/s²; never past the target; lands at 12.50 s, `settled,12519` | Trails by 3.2° on average (5.8° max); stops at −361.06° (1.06° overshoot) |
 | `track 5`, caps 90/180 | Starts at the measured angle (no jump); briefly 6.9°/s while closing the gap, then exactly 5.000°/s with no lag; `settled` never set | 1.3 hold-band bursts/s; setpoint − angle −0.8° to +3.3° |
 
-The trailing during moves comes from the axis's low-gain PD controller, not the shaper;
-velocity feedforward from the shaper into the axis would reduce it
-([axis.md](../../../docs/architecture/core/axis.md), Variation points).
+The trailing during moves came from the axis's low-gain PD controller, whose derivative
+also dragged against every move. Velocity feedforward fixed it (below).
+
+### With velocity feedforward (2026-11-30)
+
+Speed curve `minSpeedDps` 45, `maxSpeedDps` 710; derivative on the setpoint velocity minus
+the measured rate. Same runs; the shaped profile is unchanged.
+
+| Run | Shaft trails setpoint (mean / max) | Stop | Before feedforward |
+| --- | --- | --- | --- |
+| `goto 360`, caps 90/180 | 1.2° / 3.0° | 360.37° (0.68° peak overshoot) | 12.1° / 13.1°; 361.06° |
+| `goto -360`, caps 30/60 | 1.9° / 4.7° | −359.66° (no overshoot) | 3.2° / 5.8°; −361.06° |
+| `track 5` | error −1.4° to +3.3°, 11 bursts in 9 s | — | −0.8° to +3.3°, 12 bursts |
+
+30°/s and 5°/s are below the servo's 45°/s minimum, so they get no feedforward; their
+gain comes from the derivative change, and tracking still runs on hold-band bursts.
+`settled` reads 1 on the first tick of `track` (the target has not moved yet).

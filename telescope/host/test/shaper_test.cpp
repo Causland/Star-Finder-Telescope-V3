@@ -29,6 +29,26 @@ constexpr core::Permit_t MOVE{.outputsOff = false,
                               .maxRateDps = RATE_DPS,
                               .maxAccelDps2 = ACCEL_DPS2};
 
+/// The shaped position, or NaN (failing any comparison) when idle.
+///
+/// @param[in] out a shaper output.
+///
+/// @return the position, in degrees.
+double position(const core::ShaperOutput_t& out)
+{
+  return out.setpoint ? out.setpoint->positionDeg : NAN;
+}
+
+/// The shaped velocity, or 0 when idle.
+///
+/// @param[in] out a shaper output.
+///
+/// @return the velocity, in °/s.
+double velocity(const core::ShaperOutput_t& out)
+{
+  return out.setpoint ? out.setpoint->velocityDps : 0.0;
+}
+
 /// A shaper and a clock; the measured angle follows the setpoint unless a test sets it.
 class ShaperTest : public ::testing::Test
 {
@@ -43,9 +63,9 @@ protected:
   {
     const core::ShaperOutput_t out{
         m_shaper.shape(m_nowUs, targetDeg, permit, m_measuredDeg.value_or(m_followDeg))};
-    if (out.setpointDeg)
+    if (out.setpoint)
     {
-      m_followDeg = out.setpointDeg.value_or(NAN);
+      m_followDeg = position(out);
     }
     m_nowUs += TICK_US;
     return out;
@@ -63,10 +83,10 @@ protected:
     core::ShaperOutput_t out{tick(targetDeg)};
     for (int i{1}; i < ticks; ++i)
     {
-      const double previousDps{out.velocityDps};
+      const double previousDps{velocity(out)};
       out = tick(targetDeg);
-      EXPECT_LE(std::abs(out.velocityDps), RATE_DPS + EPS) << "tick " << i;
-      EXPECT_LE(std::abs(out.velocityDps - previousDps), (ACCEL_DPS2 * TICK_SEC) + EPS)
+      EXPECT_LE(std::abs(velocity(out)), RATE_DPS + EPS) << "tick " << i;
+      EXPECT_LE(std::abs(velocity(out) - previousDps), (ACCEL_DPS2 * TICK_SEC) + EPS)
           << "tick " << i;
     }
     return out;
@@ -84,8 +104,8 @@ TEST_F(ShaperTest, NoTargetIsIdle)
 {
   const core::ShaperOutput_t out{tick(std::nullopt)};
 
-  EXPECT_FALSE(out.setpointDeg);
-  EXPECT_EQ(out.velocityDps, 0.0);
+  EXPECT_FALSE(out.setpoint);
+  EXPECT_EQ(velocity(out), 0.0);
   EXPECT_FALSE(out.settled);
 }
 
@@ -95,9 +115,9 @@ TEST_F(ShaperTest, StartsAtTheMeasuredAngleWithZeroVelocity)
 
   const core::ShaperOutput_t out{tick(100.0)};
 
-  ASSERT_TRUE(out.setpointDeg);
-  EXPECT_EQ(out.setpointDeg.value_or(NAN), 30.0);
-  EXPECT_EQ(out.velocityDps, 0.0);
+  ASSERT_TRUE(out.setpoint);
+  EXPECT_EQ(position(out), 30.0);
+  EXPECT_EQ(velocity(out), 0.0);
 }
 
 TEST_F(ShaperTest, GoToStaysWithinCapsAndStopsExactlyOnTheTarget)
@@ -108,19 +128,19 @@ TEST_F(ShaperTest, GoToStaysWithinCapsAndStopsExactlyOnTheTarget)
   int ticks{};
   while ((ticks == 0 || !out.settled) && ticks < 2000)
   {
-    const double previousDps{out.velocityDps};
+    const double previousDps{velocity(out)};
     out = tick(100.0);
     ++ticks;
-    ASSERT_TRUE(out.setpointDeg);
-    EXPECT_LE(out.setpointDeg.value_or(NAN), 100.0) << "overshoot at tick " << ticks;
-    EXPECT_LE(std::abs(out.velocityDps), RATE_DPS + EPS);
-    EXPECT_LE(std::abs(out.velocityDps - previousDps), (ACCEL_DPS2 * TICK_SEC) + EPS);
-    peakDps = std::max(peakDps, out.velocityDps);
+    ASSERT_TRUE(out.setpoint);
+    EXPECT_LE(position(out), 100.0) << "overshoot at tick " << ticks;
+    EXPECT_LE(std::abs(velocity(out)), RATE_DPS + EPS);
+    EXPECT_LE(std::abs(velocity(out) - previousDps), (ACCEL_DPS2 * TICK_SEC) + EPS);
+    peakDps = std::max(peakDps, velocity(out));
   }
 
   EXPECT_TRUE(out.settled);
-  EXPECT_EQ(out.setpointDeg.value_or(NAN), 100.0);
-  EXPECT_EQ(out.velocityDps, 0.0);
+  EXPECT_EQ(position(out), 100.0);
+  EXPECT_EQ(velocity(out), 0.0);
   EXPECT_DOUBLE_EQ(peakDps, RATE_DPS);
   EXPECT_NEAR(ticks * TICK_SEC, 10.5, 0.05);
 }
@@ -130,7 +150,7 @@ TEST_F(ShaperTest, GoToNegativeStopsExactlyOnTheTarget)
   const core::ShaperOutput_t out{runChecked(-7.3, 300)};
 
   EXPECT_TRUE(out.settled);
-  EXPECT_EQ(out.setpointDeg.value_or(NAN), -7.3);
+  EXPECT_EQ(position(out), -7.3);
 }
 
 TEST_F(ShaperTest, ShortGoToNeverReachesTheRateCap)
@@ -140,7 +160,7 @@ TEST_F(ShaperTest, ShortGoToNeverReachesTheRateCap)
   double peakDps{};
   for (int i{}; i < 100; ++i)
   {
-    peakDps = std::max(peakDps, tick(1.0).velocityDps);
+    peakDps = std::max(peakDps, velocity(tick(1.0)));
   }
 
   EXPECT_LT(peakDps, 5.0);
@@ -170,8 +190,8 @@ TEST_F(ShaperTest, TracksAMovingTargetWithNoLag)
     out = tick(targetDeg);
   }
 
-  EXPECT_NEAR(out.setpointDeg.value_or(NAN), targetDeg, 1e-9);
-  EXPECT_NEAR(out.velocityDps, 1.0, 1e-6);
+  EXPECT_NEAR(position(out), targetDeg, 1e-9);
+  EXPECT_NEAR(velocity(out), 1.0, 1e-6);
   EXPECT_FALSE(out.settled);
 }
 
@@ -183,15 +203,15 @@ TEST_F(ShaperTest, BlockedDirectionStopsAtOnce)
   {
     out = tick(100.0);
   }
-  ASSERT_DOUBLE_EQ(out.velocityDps, RATE_DPS);
-  const double heldDeg{out.setpointDeg.value_or(NAN)};
+  ASSERT_DOUBLE_EQ(velocity(out), RATE_DPS);
+  const double heldDeg{position(out)};
 
   core::Permit_t blocked{MOVE};
   blocked.allowPositive = false;
   out = tick(100.0, blocked);
-  EXPECT_EQ(out.velocityDps, 0.0);
-  EXPECT_EQ(out.setpointDeg.value_or(NAN), heldDeg);
-  EXPECT_EQ(tick(100.0, blocked).setpointDeg.value_or(NAN), heldDeg);
+  EXPECT_EQ(velocity(out), 0.0);
+  EXPECT_EQ(position(out), heldDeg);
+  EXPECT_EQ(position(tick(100.0, blocked)), heldDeg);
 }
 
 TEST_F(ShaperTest, UnblockedDirectionStillMoves)
@@ -202,8 +222,8 @@ TEST_F(ShaperTest, UnblockedDirectionStillMoves)
 
   const core::ShaperOutput_t out{tick(-5.0, blocked)};
 
-  EXPECT_LT(out.velocityDps, 0.0);
-  EXPECT_LT(out.setpointDeg.value_or(NAN), 0.0);
+  EXPECT_LT(velocity(out), 0.0);
+  EXPECT_LT(position(out), 0.0);
 }
 
 TEST_F(ShaperTest, ReleasedBlockRejoinsAMovingTargetWithinCaps)
@@ -219,41 +239,40 @@ TEST_F(ShaperTest, ReleasedBlockRejoinsAMovingTargetWithinCaps)
     targetDeg -= 2.0 * TICK_SEC;
     out = tick(targetDeg, horizon);
   }
-  ASSERT_EQ(out.setpointDeg.value_or(NAN), 20.0);
+  ASSERT_EQ(position(out), 20.0);
 
   for (int i{}; i < 300; ++i)
   {
-    const double previousDps{out.velocityDps};
+    const double previousDps{velocity(out)};
     targetDeg -= 2.0 * TICK_SEC;
     out = tick(targetDeg);
-    EXPECT_LE(std::abs(out.velocityDps), RATE_DPS + EPS) << "tick " << i;
-    EXPECT_LE(std::abs(out.velocityDps - previousDps), (ACCEL_DPS2 * TICK_SEC) + EPS)
-        << "tick " << i;
+    EXPECT_LE(std::abs(velocity(out)), RATE_DPS + EPS) << "tick " << i;
+    EXPECT_LE(std::abs(velocity(out) - previousDps), (ACCEL_DPS2 * TICK_SEC) + EPS) << "tick " << i;
   }
-  EXPECT_NEAR(out.setpointDeg.value_or(NAN), targetDeg, 1e-9);
-  EXPECT_NEAR(out.velocityDps, -2.0, 1e-6);
+  EXPECT_NEAR(position(out), targetDeg, 1e-9);
+  EXPECT_NEAR(velocity(out), -2.0, 1e-6);
 }
 
 TEST_F(ShaperTest, OutputsOffGoesIdleAndRestartsFromTheMeasuredAngle)
 {
   (void)runChecked(50.0, 50);
 
-  EXPECT_FALSE(tick(50.0, core::Permit_t{}).setpointDeg);
+  EXPECT_FALSE(tick(50.0, core::Permit_t{}).setpoint);
 
   m_measuredDeg = 42.0; // drifted while unpowered
   const core::ShaperOutput_t out{tick(50.0)};
-  EXPECT_EQ(out.setpointDeg.value_or(NAN), 42.0);
-  EXPECT_EQ(out.velocityDps, 0.0);
+  EXPECT_EQ(position(out), 42.0);
+  EXPECT_EQ(velocity(out), 0.0);
 }
 
 TEST_F(ShaperTest, NoTargetGoesIdleAndRestartsFromTheMeasuredAngle)
 {
   (void)runChecked(50.0, 50);
 
-  EXPECT_FALSE(tick(std::nullopt).setpointDeg);
+  EXPECT_FALSE(tick(std::nullopt).setpoint);
 
   m_measuredDeg = -3.0;
-  EXPECT_EQ(tick(50.0).setpointDeg.value_or(NAN), -3.0);
+  EXPECT_EQ(position(tick(50.0)), -3.0);
 }
 
 TEST_F(ShaperTest, LoweredRateCapTakesEffectAtOnce)
@@ -262,7 +281,7 @@ TEST_F(ShaperTest, LoweredRateCapTakesEffectAtOnce)
 
   core::Permit_t slow{MOVE};
   slow.maxRateDps = 4.0;
-  EXPECT_DOUBLE_EQ(tick(100.0, slow).velocityDps, 4.0);
+  EXPECT_DOUBLE_EQ(velocity(tick(100.0, slow)), 4.0);
 }
 
 TEST_F(ShaperTest, TimeStepIsFromThePreviousCall)
@@ -271,7 +290,7 @@ TEST_F(ShaperTest, TimeStepIsFromThePreviousCall)
   m_nowUs += TICK_US; // 20 ms since the previous call
 
   // 20°/s² for 20 ms.
-  EXPECT_DOUBLE_EQ(tick(100.0).velocityDps, 0.4);
+  EXPECT_DOUBLE_EQ(velocity(tick(100.0)), 0.4);
 }
 
 TEST_F(ShaperTest, ApplyChangesTheSettleTolerance)

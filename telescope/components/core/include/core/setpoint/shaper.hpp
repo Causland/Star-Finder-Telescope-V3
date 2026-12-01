@@ -4,6 +4,7 @@
 #pragma once
 
 #include "core/permit.hpp"
+#include "core/setpoint/setpoint.hpp"
 
 #include <cstdint>
 #include <optional>
@@ -23,8 +24,7 @@ struct ShaperConfig_t
 /// One tick of shaper output.
 struct ShaperOutput_t
 {
-  std::optional<double> setpointDeg; ///< Shaped setpoint, in degrees, or none when idle.
-  double velocityDps{};              ///< Shaped velocity, in °/s; 0 when idle.
+  std::optional<Setpoint_t> setpoint; ///< Shaped position and velocity, or none when idle.
   /// True when the shaped position is at the target and stopped, and the measured angle is
   /// within the settle tolerance of it.
   bool settled{};
@@ -63,7 +63,7 @@ public:
   /// @param[in] permit the supervisor's permit for this axis.
   /// @param[in] measuredDeg this tick's measured axis angle, in degrees.
   ///
-  /// @return the shaped setpoint, velocity, and settled flag.
+  /// @return the shaped setpoint and settled flag.
   [[nodiscard]] ShaperOutput_t shape(uint64_t nowUs, std::optional<double> targetDeg,
                                      const Permit_t& permit, double measuredDeg);
 

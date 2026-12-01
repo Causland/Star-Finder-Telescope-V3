@@ -31,8 +31,9 @@ Built from three pure parts and a thin shell:
 - Hold: whether the axis is holding at the setpoint, and the previous tick's error.
 - `ConfigSection`: PID gains, integral limit, and derivative filter time constant,
   gear ratio, direction sign, feedback duty range (calibration) and valid period
-  range, PWM center, deadband, and max pulse offset, feedback stale timeout, max
-  shaft speed (servo datasheet, with margin), hold band.
+  range, PWM center, deadband, and max pulse offset, servo speed curve (shaft speed just
+  past the deadband and at max offset, measured on the bench), feedback stale timeout,
+  max shaft speed (servo datasheet, with margin), hold band.
   The direction sign makes positive axis angle mean up for elevation (the
   supervisor's horizon rule relies on it) and outward for focus.
 - Gear ratio, direction sign, and duty calibration define the angle reference, so they
@@ -47,14 +48,15 @@ Built from three pure parts and a thin shell:
 
 - `measure(now) → AxisSnapshot_t` in step 2: unwraps the newest sample → angle and
   `feedbackOk`, so the supervisor and shapers see this tick's measurement.
-- `actuate(now, setpoint | none, permit) → AxisSnapshot_t` in step 7; writes
+- `actuate(now, Setpoint_t {position, velocity} | none, permit) → AxisSnapshot_t` in
+  step 7; writes
   `PwmOutput` in step 8.
 
 **Inputs:**
 
 | Input | Source |
 | --- | --- |
-| Shaped setpoint or none | [shaper](setpoint-sources.md) |
+| Shaped setpoint (position and velocity) or none | [shaper](setpoint-sources.md) |
 | `Permit_t` | [supervisor](safety-supervisor.md) |
 | Feedback sample | `PulseCapture` |
 | `now` | control loop |
@@ -98,15 +100,17 @@ loop, so telemetry reads one per-axis record.
 - **Hold band.** Once the error reaches zero or changes sign within the hold band, the
   axis holds: center pulse, controller reset, until the error grows past the band. A
   hold band of 0 turns this off. Hold never starts before the target is reached, so a
-  move smaller than the band is still carried out.
+  move smaller than the band is still carried out. Hold only applies while the setpoint
+  moves slower than the servo's minimum speed (no feedforward): with feedforward the
+  error sits near zero during a move, and holding would stutter it.
 - The pulse never exceeds center ± max pulse offset.
 
 ## Variation points
 
 - **Feedback sensor.** Another encoder changes the unwrapper only; the axis angle
   contract stays.
-- **Controller.** PID today; adding velocity feedforward from the shaper, or another
-  control law, changes the controller part only.
+- **Controller.** Velocity feedforward plus PID today; another control law changes the
+  controller part only.
 - **Actuator.** A stepper or a different servo changes the output map and
   `PwmOutput` implementation.
 
@@ -119,9 +123,20 @@ loop, so telemetry reads one per-axis record.
   wrap; it moves the turn count by one. Axis angle = direction sign × (turns × 360° + shaft
   angle) / gear ratio, relative to power-on. The controller works in axis degrees; the
   direction sign is applied again when its command becomes a pulse.
-- Controller: proposed PID on angle error with integrator clamping (anti-windup) and
-  derivative on measurement. Velocity feedforward from the shaper is a likely early
-  addition; the form is decided when tuning.
+- Controller: velocity feedforward plus PID on angle error, with integrator clamping
+  (anti-windup).
+  - Feedforward: the setpoint velocity × gear ratio is a wanted shaft speed, turned into
+    a speed command through the servo's speed curve, the inverse of the output map:
+    command = (|speed| − min speed) / (max speed − min speed). The bench servo's speed
+    rises linearly from ≈ 45°/s just past the deadband to ≈ 710°/s at max offset, so this
+    is right at every speed, where a single gain would be right at one speed only.
+    Below the minimum speed it is 0: the servo cannot turn that slowly, and the hold
+    band's bursts track instead.
+  - Derivative: on the setpoint velocity minus the filtered measured rate. A setpoint
+    step gives no kick, and a moving setpoint is not damped (derivative on measurement
+    alone dragged against every move: −kD × 90°/s at cruise).
+  - Without feedforward the bench shaft trailed the setpoint by ≈ 12° at 90°/s and ≈ 3°
+    at 30°/s (shaft); the PID corrects only what the speed curve misses.
 - Output map: speed command in [−1, 1] → center ± deadband ± scaled offset, so small
   commands get past the servo's deadband.
 - Hold band: past its deadband the Feedback 360 starts at about 45°/s at the shaft and
@@ -149,7 +164,14 @@ fakes:
   is a normal wrap;
 - controller: step response sign and saturation, anti-windup, reset on none;
 - output map: deadband, center, clamp;
-- shell: gear ratio and direction sign; permit off → `stop()`; blocked direction →
+- output map inverse (speed command): zero at or below the minimum speed and without a
+  speed curve, linear along it, full command past the maximum, NaN → 0;
+- controller derivative: none when moving with the setpoint, pushes toward the setpoint
+  velocity;
+- shell: feedforward through the speed curve with the gear ratio and direction sign;
+  none below the servo's minimum speed; a moving setpoint never holds; a blocked
+  direction blocks it;
+  gear ratio and direction sign; permit off → `stop()`; blocked direction →
   center pulse without integrator windup; Hold keeps unwrapping; `apply` keeps the
   angle reference; hold band: a move inside the band still drives, reaching or
   crossing the target holds, holds while the setpoint stays within the band, leaves

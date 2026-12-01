@@ -25,4 +25,17 @@ uint32_t pulseWidthUs(double command, const OutputMapConfig_t& config)
   return command > 0.0 ? config.centerUs + offset : config.centerUs - offset;
 }
 
+double speedCommand(double shaftDps, const OutputMapConfig_t& config)
+{
+  const double span{config.maxSpeedDps - config.minSpeedDps};
+  const double speed{std::abs(shaftDps)};
+  // Written so NaN also takes this branch.
+  if (!(span > 0.0) || !(speed > config.minSpeedDps))
+  {
+    return 0.0;
+  }
+  const double magnitude{std::min((speed - config.minSpeedDps) / span, 1.0)};
+  return shaftDps > 0.0 ? magnitude : -magnitude;
+}
+
 } // namespace core

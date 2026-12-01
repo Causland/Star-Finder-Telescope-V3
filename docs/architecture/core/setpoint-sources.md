@@ -40,7 +40,7 @@ None of them decides the mode or reads hardware.
   the measured angle here); `target() → focus | none`. None once settled.
   `clear()` on entering Fault or Updating (supervisor `clearFocus`).
 - Shaper: `shape(now, target | none, permit, measured) → ShaperOutput_t` (shaped
-  setpoint or none, shaped velocity, `settled`); `apply(config)`.
+  setpoint `Setpoint_t {position, velocity}` or none, and `settled`); `apply(config)`.
 
 **Inputs:**
 
@@ -55,7 +55,7 @@ None of them decides the mode or reads hardware.
 
 | Output | Consumer |
 | --- | --- |
-| Shaped setpoint, or none | [axis](axis.md) |
+| Shaped setpoint (`Setpoint_t`: position and velocity), or none | [axis](axis.md), which feeds the velocity forward |
 | `settled` per axis | supervisor (trajectory end), manual and focus control (go-to done) |
 | `IntentResult` | dispatcher |
 

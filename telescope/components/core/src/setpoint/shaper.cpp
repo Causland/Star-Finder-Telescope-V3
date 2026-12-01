@@ -68,7 +68,8 @@ ShaperOutput_t Shaper::shape(uint64_t nowUs, std::optional<double> targetDeg,
 
   const bool settled{m_positionDeg == *targetDeg && m_velocityDps == 0.0 &&
                      std::abs(measuredDeg - *targetDeg) <= m_config.settleToleranceDeg};
-  return {.setpointDeg = m_positionDeg, .velocityDps = m_velocityDps, .settled = settled};
+  return {.setpoint = Setpoint_t{.positionDeg = m_positionDeg, .velocityDps = m_velocityDps},
+          .settled = settled};
 }
 
 /// @details

@@ -9,6 +9,7 @@
 #include "core/hw/pulse_capture.hpp"
 #include "core/hw/pwm_output.hpp"
 #include "core/permit.hpp"
+#include "core/setpoint/setpoint.hpp"
 
 #include <cstdint>
 #include <optional>
@@ -29,7 +30,8 @@ struct AxisConfig_t
   /// Hold tolerance, in axis degrees; 0 turns hold off. Once the axis reaches or crosses
   /// the setpoint it sends the center pulse until the error grows past this band. The
   /// servo cannot move slower than a few tens of °/s at the shaft, so without a hold band
-  /// it hunts around every target.
+  /// it hunts around every target. Hold only starts while the setpoint moves slower than
+  /// the servo's minimum speed (`output.minSpeedDps`), so it never stutters a move.
   double holdBandDeg{};
 };
 
@@ -82,6 +84,9 @@ public:
   /// Drive the servo toward the setpoint within the permit. Call once per tick, after
   /// measure.
   ///
+  /// The command is the setpoint velocity fed forward through the servo's speed curve
+  /// (`OutputMapConfig_t::minSpeedDps`, `maxSpeedDps`), plus the controller's correction.
+  ///
   /// With no setpoint or an "outputs off" permit, the servo is stopped and the
   /// controller reset. A command toward a blocked direction becomes a center pulse,
   /// and the controller is reset so it does not wind up while held. Holding at the
@@ -89,11 +94,12 @@ public:
   /// controller.
   ///
   /// @param[in] nowUs the current telescope time, in µs.
-  /// @param[in] setpointDeg the shaped setpoint, in degrees, or none.
+  /// @param[in] setpoint the shaped setpoint, in degrees and °/s, or none.
   /// @param[in] permit the supervisor's permit for this axis.
   ///
   /// @return the axis state with this tick's setpoint and output.
-  AxisSnapshot_t actuate(uint64_t nowUs, std::optional<double> setpointDeg, const Permit_t& permit);
+  AxisSnapshot_t actuate(uint64_t nowUs, std::optional<Setpoint_t> setpoint,
+                         const Permit_t& permit);
 
 private:
   /// Zero a command toward a direction the permit blocks, resetting the controller so it
@@ -108,9 +114,11 @@ private:
   /// Update the hold state from this tick's error.
   ///
   /// @param[in] errorDeg setpoint minus measured angle, in axis degrees.
+  /// @param[in] slow true when the setpoint moves slower than the servo's minimum speed;
+  ///            hold is only allowed then.
   ///
   /// @return true when the axis holds at the setpoint this tick.
-  [[nodiscard]] bool updateHold(double errorDeg);
+  [[nodiscard]] bool updateHold(double errorDeg, bool slow);
 
   /// +1, or -1 when the axis is reversed.
   ///

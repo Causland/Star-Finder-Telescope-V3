@@ -51,8 +51,13 @@ constexpr core::AxisConfig_t AXIS_CONFIG{
                  .staleTimeoutUs = 20'000,
                  .maxShaftSpeedDps = 900.0},
     .pid = {.kP = 0.01, .kD = 0.0005, .integralLimit = 0.2, .derivativeFilterUs = 20'000},
-    // Center and deadband measured on the bench servo: no motion from 1478 to 1534 µs.
-    .output = {.centerUs = 1506, .deadbandUs = 30, .maxOffsetUs = 220},
+    // Measured on the bench servo: no motion from 1478 to 1534 µs; ≈ 45°/s just past the
+    // deadband, rising ≈ 3.5°/s per µs (≈ 710°/s at the 220 µs offset).
+    .output = {.centerUs = 1506,
+               .deadbandUs = 30,
+               .maxOffsetUs = 220,
+               .minSpeedDps = 45.0,
+               .maxSpeedDps = 710.0},
     .gearRatio = 1.0,
     .reversed = false,
     .holdBandDeg = 3.0,
@@ -490,7 +495,7 @@ private:
         break;
       case Mode::GOTO:
         shaped = m_shaper.shape(nowUs, request.targetDeg, permit, snap.angleDeg);
-        snap = m_axis.actuate(nowUs, shaped.setpointDeg, permit);
+        snap = m_axis.actuate(nowUs, shaped.setpoint, permit);
         pulseUs = snap.outputUs;
         break;
       case Mode::TRACK:
@@ -503,7 +508,7 @@ private:
             m_track->angleDeg +
             (request.trackDps * static_cast<double>(nowUs - m_track->atUs) / 1e6)};
         shaped = m_shaper.shape(nowUs, targetDeg, permit, snap.angleDeg);
-        snap = m_axis.actuate(nowUs, shaped.setpointDeg, permit);
+        snap = m_axis.actuate(nowUs, shaped.setpoint, permit);
         pulseUs = snap.outputUs;
         break;
       }
@@ -604,9 +609,9 @@ private:
     const double duty{period > 0 ? static_cast<double>(high) / period : 0.0};
     std::array<char, 16> setpoint{};
     std::array<char, 16> pulse{};
-    if (shaped.setpointDeg)
+    if (shaped.setpoint)
     {
-      std::snprintf(setpoint.data(), setpoint.size(), "%.2f", *shaped.setpointDeg);
+      std::snprintf(setpoint.data(), setpoint.size(), "%.2f", shaped.setpoint->positionDeg);
     }
     if (pulseUs)
     {
@@ -615,8 +620,8 @@ private:
     post("%llu,%u,%u,%.4f,%.2f,%d,%u,%s,%s,%.2f,%d\n",
          static_cast<unsigned long long>(nowUs / 1000), static_cast<unsigned>(high),
          static_cast<unsigned>(period), duty, snap.angleDeg, snap.feedbackOk ? 1 : 0,
-         static_cast<unsigned>(snap.epoch), setpoint.data(), pulse.data(), shaped.velocityDps,
-         shaped.settled ? 1 : 0);
+         static_cast<unsigned>(snap.epoch), setpoint.data(), pulse.data(),
+         shaped.setpoint ? shaped.setpoint->velocityDps : 0.0, shaped.settled ? 1 : 0);
   }
 
   esp32::McpwmPwmOutput& m_pwm;         ///< The servo's control line.

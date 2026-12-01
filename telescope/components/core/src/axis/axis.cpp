@@ -3,6 +3,7 @@
 
 #include "core/axis/axis.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 namespace core
@@ -38,13 +39,15 @@ AxisSnapshot_t Axis::measure(uint64_t nowUs)
 }
 
 /// @details The controller works in axis degrees and axis directions; the direction sign
-/// is applied again when the command becomes a servo pulse.
-AxisSnapshot_t Axis::actuate(uint64_t nowUs, std::optional<double> setpointDeg,
+/// is applied again when the command becomes a servo pulse. The setpoint velocity is fed
+/// forward at the shaft (× gear ratio), where the servo's speed curve applies; below the
+/// servo's minimum speed the feedforward is 0 and the hold band takes over.
+AxisSnapshot_t Axis::actuate(uint64_t nowUs, std::optional<Setpoint_t> setpoint,
                              const Permit_t& permit)
 {
-  m_snapshot.setpointDeg = setpointDeg;
+  m_snapshot.setpointDeg = setpoint ? std::optional<double>{setpoint->positionDeg} : std::nullopt;
 
-  if (!setpointDeg || permit.outputsOff)
+  if (!setpoint || permit.outputsOff)
   {
     m_pid.reset();
     m_holding = false;
@@ -54,14 +57,17 @@ AxisSnapshot_t Axis::actuate(uint64_t nowUs, std::optional<double> setpointDeg,
     return m_snapshot;
   }
 
+  const double feedforward{
+      speedCommand(setpoint->velocityDps * m_config.gearRatio, m_config.output)};
   double command{};
-  if (updateHold(*setpointDeg - m_snapshot.angleDeg))
+  if (updateHold(setpoint->positionDeg - m_snapshot.angleDeg, feedforward == 0.0))
   {
     m_pid.reset();
   }
   else
   {
-    command = applyPermit(m_pid.update(nowUs, *setpointDeg, m_snapshot.angleDeg), permit);
+    const double correction{m_pid.update(nowUs, *setpoint, m_snapshot.angleDeg)};
+    command = applyPermit(std::clamp(feedforward + correction, -1.0, 1.0), permit);
   }
   const uint32_t widthUs{pulseWidthUs(directionSign() * command, m_config.output)};
 
@@ -85,15 +91,16 @@ double Axis::applyPermit(double command, const Permit_t& permit)
 /// @details Hold starts only when the target is reached (error zero, or its sign flipped
 /// since the last tick) within the band, so a new move inside the band is still carried
 /// out, and each tracking burst catches up with the setpoint instead of stopping at the
-/// edge of the band.
-bool Axis::updateHold(double errorDeg)
+/// edge of the band. A setpoint moving faster than the servo's slowest speed never holds:
+/// with feedforward the error sits near zero while moving, and holding would stutter.
+bool Axis::updateHold(double errorDeg, bool slow)
 {
   const double bandDeg{m_config.holdBandDeg};
   const bool reached{errorDeg == 0.0 ||
                      (m_lastErrorDeg && std::signbit(*m_lastErrorDeg) != std::signbit(errorDeg))};
   m_lastErrorDeg = errorDeg;
 
-  if (bandDeg <= 0.0 || std::abs(errorDeg) > bandDeg)
+  if (!slow || bandDeg <= 0.0 || std::abs(errorDeg) > bandDeg)
   {
     m_holding = false;
   }
