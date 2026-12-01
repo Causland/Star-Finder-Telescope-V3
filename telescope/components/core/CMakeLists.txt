@@ -11,6 +11,7 @@ set(core_srcs
   src/axis/output_map.cpp
   src/axis/pid_controller.cpp
   src/axis/shaft_unwrapper.cpp
+  src/setpoint/shaper.cpp
   src/supervisor/safety_supervisor.cpp)
 
 if(ESP_PLATFORM)

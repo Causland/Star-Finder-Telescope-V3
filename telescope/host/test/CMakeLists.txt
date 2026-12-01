@@ -18,7 +18,8 @@ add_executable(core_tests
   pid_controller_test.cpp
   proto_test.cpp
   safety_supervisor_test.cpp
-  shaft_unwrapper_test.cpp)
+  shaft_unwrapper_test.cpp
+  shaper_test.cpp)
 target_include_directories(core_tests PRIVATE .)
 target_link_libraries(core_tests PRIVATE core GTest::gmock_main)
 target_compile_options(core_tests PRIVATE -Wall -Wextra -Werror)

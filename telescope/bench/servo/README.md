@@ -1,7 +1,7 @@
 # Servo Bench
 
 A standalone ESP-IDF app that drives one Parallax Feedback 360 through the firmware's
-real drivers (`McpwmPwmOutput`, `McpwmPulseCapture`) and `core::Axis`. Use it to check
+real drivers (`McpwmPwmOutput`, `McpwmPulseCapture`), `core::Shaper`, and `core::Axis`. Use it to check
 the servo assumptions in [axis.md](../../../docs/architecture/core/axis.md) before the
 telescope is assembled. It is not part of the firmware image.
 
@@ -29,22 +29,24 @@ idf.py -B build build flash monitor
 ```
 
 Type `help` at the `bench>` prompt. Every command replaces the previous one, and the
-servo stops and the controller resets between commands. Exit the monitor with `Ctrl+]`.
+servo stops and the controller and shaper reset between commands. Exit the monitor with `Ctrl+]`.
 
 | Command | Does |
 | --- | --- |
 | `stop` | No pulses (servo unpowered) |
 | `pulse <us>` | Open loop: a fixed pulse width |
 | `sweep <from> <to> <step> <dwell_ms>` | Open loop: stepped pulse widths; prints `sweep,<pulse_us>,<speed_dps>,<ok>` per step |
-| `goto <deg>` | Closed loop through `core::Axis` to a shaft angle since power-on |
-| `track <dps>` | Closed loop: setpoint moves from the current angle at a constant rate |
+| `goto <deg>` | Closed loop through `core::Shaper` and `core::Axis` to a shaft angle since power-on; prints `settled,<ms>` once settled |
+| `track <dps>` | Closed loop: the target moves from the current angle at a constant rate, through the shaper |
 | `hold <deg>` | Hold band (default `3`); `0` turns hold off |
+| `caps <dps> <dps2>` | Shaper rate and acceleration caps (default `90 180`); a running `goto`/`track` restarts from the current angle with them |
 | `gains <kp> <ki> <kd>` | PID gains (default `0.01 0 0.0005`) |
 | `stream <hz>` | CSV rows at up to 100 Hz; `0` stops |
 | `status` | CSV header and one row |
 
 CSV columns: `t_ms, high_us, period_us, duty, angle_deg, feedback_ok, epoch,
-setpoint_deg, pulse_us`. To save a run, copy it from the monitor, or run
+setpoint_deg, pulse_us, shaped_dps, settled`. `setpoint_deg` is the shaped setpoint;
+`settled` uses a 3° tolerance (the default hold band). To save a run, copy it from the monitor, or run
 `idf.py monitor | tee run.csv` and filter lines that start with a digit.
 
 ## Checks
@@ -81,6 +83,11 @@ Run them in order: checks 5 and 6 close the loop, and are only safe once check 1
 6. **Tracking.** `stream 100`, `track 0.3` (a plausible shaft rate for sidereal
    tracking through the gears) for 30 s, then `stop`. The shaft should stay still,
    then catch up in a short burst whenever `setpoint_deg − angle_deg` reaches the band.
+7. **Shaper.** `stream 50`, then `goto 360`. `setpoint_deg` should ramp: `shaped_dps`
+   rises by 3.6 per row (180°/s² at 50 rows/s) to 90, holds, and ramps down, landing on
+   360 with `shaped_dps` 0. Expect `settled,<ms>` at about 4.5 s (360/90 + 90/180) plus
+   however long the angle takes to come within 3°. Note how far `angle_deg` trails
+   `setpoint_deg` at 90°/s. Then `caps 30 60`, `goto 0`: same shape, slower, about 12.5 s.
 
 ## Measured (2026-11-29, one Feedback 360)
 
@@ -100,3 +107,17 @@ Run them in order: checks 5 and 6 close the loop, and are only safe once check 1
 
 Update the axis defaults from this table once the config store exists. Angles here are
 shaft degrees; the axis config takes the hold band in axis degrees (÷ gear ratio).
+
+## Measured: shaper (2026-11-30, same servo, check 7)
+
+Default gains and 3° hold band; settle tolerance 3°.
+
+| Run | Shaped profile | Real shaft |
+| --- | --- | --- |
+| `goto 360`, caps 90/180 | Peak 90.0°/s and 180°/s²; never past the target; lands at 4.48 s, `settled,4519` | Trails the setpoint by 12.1° on average (13.1° max) while cruising; stops at 361.06° (1.37° peak overshoot), pulse at center |
+| `goto -360`, caps 30/60 | Peak 30.0°/s and 60°/s²; never past the target; lands at 12.50 s, `settled,12519` | Trails by 3.2° on average (5.8° max); stops at −361.06° (1.06° overshoot) |
+| `track 5`, caps 90/180 | Starts at the measured angle (no jump); briefly 6.9°/s while closing the gap, then exactly 5.000°/s with no lag; `settled` never set | 1.3 hold-band bursts/s; setpoint − angle −0.8° to +3.3° |
+
+The trailing during moves comes from the axis's low-gain PD controller, not the shaper;
+velocity feedforward from the shaper into the axis would reduce it
+([axis.md](../../../docs/architecture/core/axis.md), Variation points).

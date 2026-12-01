@@ -1,9 +1,11 @@
 /// @file
-/// Servo bench: drives one Feedback 360 through the real drivers and core::Axis, takes
-/// commands on the serial console, and prints CSV. See ../README.md for the checks.
+/// Servo bench: drives one Feedback 360 through the real drivers, core::Shaper, and
+/// core::Axis, takes commands on the serial console, and prints CSV. See ../README.md for the
+/// checks.
 
 #include "core/axis/axis.hpp"
 #include "core/permit.hpp"
+#include "core/setpoint/shaper.hpp"
 #include "esp32/mcpwm_pulse_capture.hpp"
 #include "esp32/mcpwm_pwm_output.hpp"
 
@@ -56,12 +58,29 @@ constexpr core::AxisConfig_t AXIS_CONFIG{
     .holdBandDeg = 3.0,
 };
 
-/// Closed-loop moves on the bench are always allowed in both directions.
-constexpr core::Permit_t MOVE{.outputsOff = false,
-                              .allowPositive = true,
-                              .allowNegative = true,
-                              .maxRateDps = 0.0,
-                              .maxAccelDps2 = 0.0};
+/// Settle tolerance for the shaper, in shaft degrees: the default hold band.
+constexpr core::ShaperConfig_t SHAPER_CONFIG{.settleToleranceDeg = 3.0};
+
+/// Default shaper rate cap at the shaft, in °/s; well inside the servo's top speed.
+constexpr double DEFAULT_RATE_DPS{90.0};
+
+/// Default shaper acceleration cap at the shaft, in °/s².
+constexpr double DEFAULT_ACCEL_DPS2{180.0};
+
+/// Closed-loop moves on the bench are always allowed in both directions, within the caps.
+///
+/// @param[in] rateDps the rate cap, in °/s.
+/// @param[in] accelDps2 the acceleration cap, in °/s².
+///
+/// @return the permit.
+constexpr core::Permit_t movePermit(double rateDps, double accelDps2)
+{
+  return {.outputsOff = false,
+          .allowPositive = true,
+          .allowNegative = true,
+          .maxRateDps = rateDps,
+          .maxAccelDps2 = accelDps2};
+}
 
 /// One printed line.
 using Line = std::array<char, 128>;
@@ -72,8 +91,8 @@ enum class Mode : uint8_t
   STOPPED, ///< No pulses.
   PULSE,   ///< Open loop: a fixed pulse width.
   SWEEP,   ///< Open loop: stepped pulse widths, reporting shaft speed per step.
-  GOTO,    ///< Closed loop through core::Axis to an angle.
-  TRACK,   ///< Closed loop through core::Axis to a setpoint moving at a constant rate.
+  GOTO,    ///< Closed loop through core::Shaper and core::Axis to an angle.
+  TRACK,   ///< Closed loop through core::Shaper and core::Axis to a target moving at a rate.
 };
 
 /// The latest command, written by the console task and read by the control loop.
@@ -89,6 +108,8 @@ struct Request_t
   uint32_t sweepDwellMs{};                     ///< SWEEP: time at each step, in ms.
   core::PidConfig_t pid{AXIS_CONFIG.pid};      ///< Controller gains.
   double holdBandDeg{AXIS_CONFIG.holdBandDeg}; ///< Hold band, in degrees; 0 turns it off.
+  double rateDps{DEFAULT_RATE_DPS};            ///< Shaper rate cap, in °/s.
+  double accelDps2{DEFAULT_ACCEL_DPS2};        ///< Shaper acceleration cap, in °/s².
   uint32_t serial{}; ///< Bumped by every command, so the loop sees changes.
 };
 
@@ -165,6 +186,8 @@ private:
     addCommand("track", "Closed loop: move the setpoint from here at a constant rate.", "<dps>",
                &Bench::cmdTrack);
     addCommand("hold", "Set the hold band; 0 turns hold off.", "<deg>", &Bench::cmdHold);
+    addCommand("caps", "Set the shaper's rate and acceleration caps.", "<dps> <dps2>",
+               &Bench::cmdCaps);
     addCommand("gains", "Set PID gains (command per deg, per deg*s, per deg/s).", "<kp> <ki> <kd>",
                &Bench::cmdGains);
     addCommand("stream", "Print CSV rows at a rate; 0 turns it off.", "<hz 0-100>",
@@ -309,6 +332,24 @@ private:
     return 0;
   }
 
+  int cmdCaps(int argc, char** argv)
+  {
+    const std::optional<double> rate{argc == 3 ? parseDouble(argv[1]) : std::nullopt};
+    const std::optional<double> accel{argc == 3 ? parseDouble(argv[2]) : std::nullopt};
+    if (!rate || !accel || *rate <= 0.0 || *accel <= 0.0)
+    {
+      std::printf("usage: caps <dps> <dps2>, both > 0\n");
+      return 1;
+    }
+    update(
+        [&](Request_t& r)
+        {
+          r.rateDps = *rate;
+          r.accelDps2 = *accel;
+        });
+    return 0;
+  }
+
   int cmdGains(int argc, char** argv)
   {
     if (argc != 4)
@@ -360,7 +401,8 @@ private:
   // --- Output (any task) ---
 
   static constexpr const char* CSV_HEADER{
-      "t_ms,high_us,period_us,duty,angle_deg,feedback_ok,epoch,setpoint_deg,pulse_us\n"};
+      "t_ms,high_us,period_us,duty,angle_deg,feedback_ok,epoch,setpoint_deg,pulse_us,"
+      "shaped_dps,settled\n"};
 
   /// Format a line and queue it for the printer; drops it if the queue is full, so the
   /// control loop never waits on the UART.
@@ -420,15 +462,20 @@ private:
         config.pid = request.pid;
         config.holdBandDeg = request.holdBandDeg;
         m_axis.apply(config);
-        // Stop and reset the controller between commands; the new mode starts clean.
+        // Stop and reset the controller and shaper between commands; the new mode starts
+        // clean, and the shaper restarts from the measured angle.
         (void)m_axis.actuate(nowUs, std::nullopt, core::Permit_t{});
+        (void)m_shaper.shape(nowUs, std::nullopt, core::Permit_t{}, 0.0);
         m_sweep = SweepState_t{.stepStartUs = nowUs};
         m_track.reset();
+        m_commandUs = nowUs;
+        m_settledReported = false;
       }
 
       core::AxisSnapshot_t snap{m_axis.measure(nowUs)};
+      const core::Permit_t permit{movePermit(request.rateDps, request.accelDps2)};
       std::optional<uint32_t> pulseUs{};
-      std::optional<double> setpointDeg{};
+      core::ShaperOutput_t shaped{};
       switch (request.mode)
       {
       case Mode::STOPPED:
@@ -442,27 +489,37 @@ private:
         pulseUs = sweepStep(nowUs, snap, request);
         break;
       case Mode::GOTO:
-        snap = m_axis.actuate(nowUs, request.targetDeg, MOVE);
+        shaped = m_shaper.shape(nowUs, request.targetDeg, permit, snap.angleDeg);
+        snap = m_axis.actuate(nowUs, shaped.setpointDeg, permit);
         pulseUs = snap.outputUs;
-        setpointDeg = request.targetDeg;
         break;
       case Mode::TRACK:
+      {
         if (!m_track)
         {
           m_track = TrackStart_t{.atUs = nowUs, .angleDeg = snap.angleDeg};
         }
-        setpointDeg = m_track->angleDeg +
-                      (request.trackDps * static_cast<double>(nowUs - m_track->atUs) / 1e6);
-        snap = m_axis.actuate(nowUs, setpointDeg, MOVE);
+        const double targetDeg{
+            m_track->angleDeg +
+            (request.trackDps * static_cast<double>(nowUs - m_track->atUs) / 1e6)};
+        shaped = m_shaper.shape(nowUs, targetDeg, permit, snap.angleDeg);
+        snap = m_axis.actuate(nowUs, shaped.setpointDeg, permit);
         pulseUs = snap.outputUs;
         break;
+      }
+      }
+
+      if (shaped.settled && !m_settledReported)
+      {
+        m_settledReported = true;
+        post("settled,%llu\n", static_cast<unsigned long long>((nowUs - m_commandUs) / 1000));
       }
 
       ++tick;
       const uint32_t every{m_streamEveryTicks.load()};
       if ((every > 0 && tick % every == 0) || m_statusRequested.exchange(false))
       {
-        postRow(nowUs, snap, setpointDeg, pulseUs);
+        postRow(nowUs, snap, shaped, pulseUs);
       }
     }
   }
@@ -538,7 +595,7 @@ private:
   }
 
   /// Queue one CSV row.
-  void postRow(uint64_t nowUs, const core::AxisSnapshot_t& snap, std::optional<double> setpointDeg,
+  void postRow(uint64_t nowUs, const core::AxisSnapshot_t& snap, const core::ShaperOutput_t& shaped,
                std::optional<uint32_t> pulseUs)
   {
     const std::optional<core::PulseSample_t> sample{m_capture.latest()};
@@ -547,22 +604,25 @@ private:
     const double duty{period > 0 ? static_cast<double>(high) / period : 0.0};
     std::array<char, 16> setpoint{};
     std::array<char, 16> pulse{};
-    if (setpointDeg)
+    if (shaped.setpointDeg)
     {
-      std::snprintf(setpoint.data(), setpoint.size(), "%.2f", *setpointDeg);
+      std::snprintf(setpoint.data(), setpoint.size(), "%.2f", *shaped.setpointDeg);
     }
     if (pulseUs)
     {
       std::snprintf(pulse.data(), pulse.size(), "%u", static_cast<unsigned>(*pulseUs));
     }
-    post("%llu,%u,%u,%.4f,%.2f,%d,%u,%s,%s\n", static_cast<unsigned long long>(nowUs / 1000),
-         static_cast<unsigned>(high), static_cast<unsigned>(period), duty, snap.angleDeg,
-         snap.feedbackOk ? 1 : 0, static_cast<unsigned>(snap.epoch), setpoint.data(), pulse.data());
+    post("%llu,%u,%u,%.4f,%.2f,%d,%u,%s,%s,%.2f,%d\n",
+         static_cast<unsigned long long>(nowUs / 1000), static_cast<unsigned>(high),
+         static_cast<unsigned>(period), duty, snap.angleDeg, snap.feedbackOk ? 1 : 0,
+         static_cast<unsigned>(snap.epoch), setpoint.data(), pulse.data(), shaped.velocityDps,
+         shaped.settled ? 1 : 0);
   }
 
-  esp32::McpwmPwmOutput& m_pwm;        ///< The servo's control line.
-  esp32::McpwmPulseCapture& m_capture; ///< The servo's feedback line.
-  core::Axis m_axis;                   ///< The axis under test; control task only.
+  esp32::McpwmPwmOutput& m_pwm;         ///< The servo's control line.
+  esp32::McpwmPulseCapture& m_capture;  ///< The servo's feedback line.
+  core::Axis m_axis;                    ///< The axis under test; control task only.
+  core::Shaper m_shaper{SHAPER_CONFIG}; ///< Shapes goto/track targets; control task only.
 
   std::mutex m_mutex;  ///< Guards m_request.
   Request_t m_request; ///< Latest command.
@@ -574,6 +634,8 @@ private:
 
   SweepState_t m_sweep;                ///< Sweep progress; control task only.
   std::optional<TrackStart_t> m_track; ///< Track start, once set; control task only.
+  uint64_t m_commandUs{};              ///< When the current command began; control task only.
+  bool m_settledReported{};            ///< "settled" printed for this command; control task only.
 };
 
 } // namespace

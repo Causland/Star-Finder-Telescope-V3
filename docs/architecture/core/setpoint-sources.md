@@ -23,8 +23,10 @@ None of them decides the mode or reads hardware.
 
 - Manual control: current manual target (rate or go-to), or none.
 - Focus control: current focus target, or none.
-- Shaper, per axis: shaped position and velocity, or "idle" when its target is none.
-- `ConfigSection`: go-to settle tolerance per axis, focus default speed.
+- Shaper, per axis: shaped position and velocity, or "idle" when its target is none;
+  the previous tick's target and `now`.
+- `ConfigSection`: go-to settle tolerance per axis (`ShaperConfig_t`; at or above that
+  axis's hold band, which is as close as the servo settles), focus default speed.
 
 ## Contract
 
@@ -37,8 +39,8 @@ None of them decides the mode or reads hardware.
 - Focus control: `set(target, measured) → IntentResult` (a jog is resolved against
   the measured angle here); `target() → focus | none`. None once settled.
   `clear()` on entering Fault or Updating (supervisor `clearFocus`).
-- Shaper: `shape(now, target | none, permit, measured) → setpoint | none` and a
-  `settled` flag.
+- Shaper: `shape(now, target | none, permit, measured) → ShaperOutput_t` (shaped
+  setpoint or none, shaped velocity, `settled`); `apply(config)`.
 
 **Inputs:**
 
@@ -73,12 +75,15 @@ and `settled`.
 - **Horizon during a trajectory:** the elevation shaper holds while
   `allowNegative` is false; when the permit clears, it moves toward the executor's
   current setpoint within the caps. There is no catch-up burst beyond `maxRate`.
-- A target of none makes the shaper idle and its output none.
+- A target of none, or an "outputs off" permit, makes the shaper idle and its output
+  none. It restarts from the measured angle when both are back, since an unpowered axis
+  may have drifted.
 - Manual and focus targets never survive Fault or Updating: manual control is cleared
   on leaving Manual, focus control on entering Fault or Updating. After `ClearFault` or
   a failed OTA, nothing moves until a new command.
-- `settled` means: the target is a fixed position, the shaped position equals it, and
-  the measured angle is within the settle tolerance.
+- `settled` means: the shaped position equals the target with zero shaped velocity
+  (so the target is not moving), and the measured angle is within the settle
+  tolerance.
 
 ## Variation points
 
@@ -96,14 +101,28 @@ and `settled`.
 - For a go-to the shaper decelerates to stop at the target (trapezoidal profile).
   For a moving target (trajectory, manual rate) it tracks the target with the same
   caps.
+- Each tick the wanted velocity is the target's velocity (its change since the previous
+  tick) plus the braking speed: the fastest speed, relative to the target, that still
+  stops on it at `maxAccel`, solved for the discrete step
+  (v²/2a + v·dt/2 = distance). It is capped at `maxRate`, then limited to a change of
+  `maxAccel`·dt. When a step would reach the target and the landing speed is within
+  the acceleration limit, the position lands exactly on it. A fixed target is reached
+  with no overshoot, and a moving one is tracked with no lag (a pure braking curve
+  would lag by v²/2a: 0.05° at 1°/s and 10°/s²).
 - Manual rate commands have no deadman timer on board: link loss already ends Manual
   ([supervisor](safety-supervisor.md)).
 
 ## Testing
 
-**Unit:** pure tests with scripted `now` and permits:
+**Unit:** pure tests with scripted `now` and permits (shaper:
+`host/test/shaper_test.cpp`):
 
-- rate and acceleration caps hold for large steps in the target;
+- rate and acceleration caps hold for large steps in the target; a go-to lands
+  exactly on the target with no overshoot, in the trapezoidal time; a short go-to
+  peaks below the rate cap;
+- a moving target is tracked with no lag; a lowered rate cap applies at once; the time
+  step comes from the previous call;
+- "outputs off" goes idle;
 - blocked direction stops at once; unblocked direction still moves;
 - idle → active starts at the measured angle (simulated drift in Hold);
 - horizon block then release: elevation rejoins the moving target within caps;
@@ -114,4 +133,6 @@ and `settled`.
 **SIL only:** manual moves and focus jogs into a limit switch from the ground station
 ([06](../06-testing-and-simulation.md)).
 
-**Bench only:** nothing.
+**Bench only:** the servo bench's `goto` and `track` run through the shaper
+(`telescope/bench/servo/README.md`, check 7): how far the real axis trails the shaped
+setpoint at the rate cap, and how long `settled` takes with the hold band.
