@@ -16,7 +16,8 @@ never depends on the ground station's mount model.
 
 - `Mode`: `Hold`, `Manual`, `Trajectory`, `Fault`, `Updating`. Boots in `Hold`.
 - `FaultReason` while in `Fault` (first cause wins; later causes are not recorded
-  over it).
+  over it, except that a refused `ClearFault` re-latches it to the cause active then,
+  so telemetry shows what still blocks clearing).
 - Timers: how long the IMU has been implausible.
 - Horizon latch (for hysteresis).
 - Its `ConfigSection`: horizon limit and hysteresis band, slew-rate and acceleration
@@ -27,7 +28,13 @@ never depends on the ground station's mount model.
 
 **Step:** `step(now, SupervisorInputs_t) → SupervisorOutputs_t`, called once per tick by
 the [control loop](control-loop.md) (step 3), after inputs are read. Mode requests and
-gate checks drained in step 1 are decided here, with this tick's inputs.
+gate checks drained in step 1 are decided here, with this tick's inputs. Within a step:
+
+1. Find the active fault condition. In Hold, Manual, or Trajectory, one enters Fault.
+2. Automatic transitions: link loss, OTA failure, trajectory end.
+3. Requests, in queue order, each against the mode the previous one left. A request in
+   the same tick as a new fault is decided in Fault (refused).
+4. Permits, from the final mode.
 
 **Inputs** (`SupervisorInputs_t`):
 
@@ -45,7 +52,9 @@ gate checks drained in step 1 are decided here, with this tick's inputs.
 
 Mode-request intents: `StartTrajectory`, `AbortTrajectory`, `EnterManual`,
 `StopManual`, `ClearFault`, `BeginUpdate`. Gate checks (answered without changing
-mode): `ConfigSave`, focus moves. When an intent also has a second owner (manual
+mode): `ConfigSave`, focus moves. Both kinds reach the supervisor as a
+`SupervisorRequest`; at most `MAX_REQUESTS_PER_STEP` (8, the intent-queue capacity) per
+step. When an intent also has a second owner (manual
 control, focus control, config store, OTA), the supervisor's acceptance is passed to
 the control loop, which calls that owner in step 4; see
 [control loop](control-loop.md).
@@ -59,7 +68,7 @@ the control loop, which calls that owner in step 4; see
 | `permits[az, el, focus]` (`Permit_t`) | [setpoint sources](setpoint-sources.md) (shaper), [axis](axis.md) |
 | `flags`: `horizonLimited` | telemetry |
 | `clearTrajectory`, `clearFocus` (on the transitions listed below) | control loop → executor, focus control |
-| `IntentResult` per drained intent | command dispatcher, as the response |
+| `RequestResult` per request, in queue order: accepted, or a `RejectReason` | control loop → second owner, or the command dispatcher as the response |
 
 **Snapshot:** `mode`, `faultReason`, `flags`, permits.
 
@@ -82,16 +91,22 @@ Sign convention: positive elevation is up (away from the horizon).
 | Trajectory | `LinkState` not `Connected` | — | Trajectory (continues to buffer end) | — |
 | Hold | `BeginUpdate` | — | Updating | — |
 | Manual, Trajectory, Fault | `BeginUpdate` | never | — | `stop motion first` / `clear fault first` |
-| Updating | OTA failed or link lost | — | Hold | — |
+| Updating | OTA failed or `LinkState` not `Connected` | — | Hold | — |
 | Hold, Manual, Trajectory | fault condition (below) | — | Fault | — |
-| Fault | `ClearFault` | no fault condition active now | Hold | the active `FaultReason` |
+| Fault | `ClearFault` | no fault condition active now | Hold | `fault active` (`faultReason` re-latched to the active cause) |
 | any but Updating | `ClearFault` | not in Fault | unchanged | `not in fault` |
 
 A successful OTA ends in a reboot, not a transition. Leaving Trajectory (any cause)
 and entering Fault or Updating clear the trajectory buffer; entering Fault or Updating
 also clears the focus target, so nothing moves again without a new command. Intents not listed for a mode
 (e.g. `AbortTrajectory` in Hold) are rejected with `not in <mode>`. Fault conditions
-are not evaluated in Updating (outputs are already off).
+are not evaluated in Updating (outputs are already off). `ClearFault` in Updating gets
+`not in <mode>`.
+
+Refusal reasons are a core `RejectReason` enum mirroring the supervisor's subset of the
+wire enum in `proto/command.proto`; the command dispatcher maps one to the other.
+`not in <mode>`, `in <mode>`, and `updating` are all `WRONG_MODE`; the others map by name
+(`trajectory empty` → `TRAJECTORY_EMPTY`, `fault active` → `FAULT_ACTIVE`, ...).
 
 **Gates** (no mode change):
 
@@ -116,7 +131,7 @@ are not evaluated in Updating (outputs are already off).
   limit plus the hysteresis band, so IMU noise at the limit does not toggle it.
   While the IMU is not `plausible`, the rule is applied as if at the limit (downward
   elevation blocked at once); the implausible timeout only decides when this becomes
-  a Fault. Azimuth is unaffected.
+  a Fault, and `horizonLimited` is set too. Azimuth is unaffected.
 - "Outputs off" is a permit with both directions false and an `off` marker; the
   [axis](axis.md) calls `PwmOutput::stop()`.
 
@@ -131,8 +146,10 @@ are not evaluated in Updating (outputs are already off).
   margin for that (Methodology, D32); the elevation limit switches protect the
   mechanism regardless.
 - `maxRate` / `maxAccel` never exceed the compiled-in hard bounds (the config
-  store rejects any config that would).
-- **Fault conditions** (any one is a fault, which stops the whole telescope):
+  store rejects any config that would, so the supervisor does not clamp them again).
+- **Fault conditions** (any one is a fault, which stops the whole telescope). When
+  several start in the same tick, the first in this order is latched (axes in the order
+  az, el, focus):
   - `feedbackOk == false` on any axis (`FeedbackLost{axis}`);
   - IMU `plausible == false` for longer than the timeout (`ImuImplausible`);
   - both limit switches of one axis active at once (`LimitSwitchStuck{axis}`).
@@ -166,7 +183,7 @@ are not evaluated in Updating (outputs are already off).
 - Transition table and permit table are written as data-like code (a `switch` on
   mode with one case per row), so code review can compare them to this document.
 - Fault reason is latched on entry; `ClearFault` re-evaluates the conditions in the
-  same step.
+  same step, and re-latches the reason to the active cause if it is refused.
 - Horizon margin (D32): the configured limit = the lowest tube elevation wanted +
   an allowance for base tilt (azimuth motion can lower the tube by up to the tilt) +
   stopping distance (IMU filter lag and coast at max elevation rate). Azimuth is
@@ -177,16 +194,24 @@ are not evaluated in Updating (outputs are already off).
 
 ## Testing
 
-**Unit:** table-driven tests: one row per transition and per gate above, asserting
-mode, `IntentResult`, and permits. Further cases:
+**Unit** (`host/test/safety_supervisor_test.cpp`): a table-driven test with one row per
+mode and request (40 rows: the transition and gate tables plus `not in <mode>` for every
+request not listed), asserting mode, `RequestResult`, and clear flags. Further cases:
 
-- each fault condition from each mode, and the fault reason latched;
-- `ClearFault` with the cause still active → stays in Fault, rejected with the reason;
+- each fault condition from each of Hold, Manual, Trajectory, and the fault reason
+  latched; none in Updating; the latch order when several start at once;
+- `ClearFault` with the cause still active → stays in Fault, refused `fault active`, and
+  the reason re-latched to the active cause; with no cause → Hold in the same step;
+- requests decided in queue order, and a request in the tick a fault starts refused;
+- permits per mode, and the switch gate on elevation and focus;
 - IMU implausible just below / just above the timeout (scripted `now`); downward
   elevation blocked from the first implausible tick;
 - horizon: elevation permit blocks negative motion at the limit, stays blocked inside
   the hysteresis band, clears above it; azimuth permit unchanged;
 - trajectory end by settling and by settle timeout (unreachable last point);
+- link loss: Manual → Hold (`Silent` or `Disconnected`), Trajectory continues to its
+  end, Updating → Hold; OTA failure → Hold;
+- `apply`: new caps and horizon limit on the next step, mode kept;
 - clear flags on leaving Trajectory and entering Fault/Updating;
 - `ConfigSave` refused in Hold while a focus target is active.
 

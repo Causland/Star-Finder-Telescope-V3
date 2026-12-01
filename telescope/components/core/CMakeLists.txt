@@ -10,7 +10,8 @@ set(core_srcs
   src/axis/axis.cpp
   src/axis/output_map.cpp
   src/axis/pid_controller.cpp
-  src/axis/shaft_unwrapper.cpp)
+  src/axis/shaft_unwrapper.cpp
+  src/supervisor/safety_supervisor.cpp)
 
 if(ESP_PLATFORM)
   idf_component_register(SRCS ${core_srcs} INCLUDE_DIRS ${core_include_dirs} REQUIRES proto)

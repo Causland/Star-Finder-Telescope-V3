@@ -122,7 +122,8 @@ answers `rejected{busy}` at once.
 - Composition by value: components are members, constructed by the composition root
   with references to their hardware interfaces.
 - Queue capacity is a compile-time constant sized for one burst of commands from the
-  ground station.
+  ground station: 8 (`MAX_REQUESTS_PER_STEP`, the most requests the supervisor decides
+  in one step).
 - Proposed: the scheduler checks tick overrun (tick took longer than the period) and
   reports it with `noteOverrun()`; the control loop counts overruns in its snapshot
   for telemetry. Whether an overrun should be a fault is open until real timings are
