@@ -1,0 +1,490 @@
+/// @file
+/// ControlLoop runs one tick in a fixed order over every hardware fake with a scripted now.
+
+#include "core/axis/axis.hpp"
+#include "core/axis_id.hpp"
+#include "core/control/control_loop.hpp"
+#include "core/link_state.hpp"
+#include "core/reject_reason.hpp"
+#include "core/setpoint/focus_control.hpp"
+#include "core/setpoint/manual_control.hpp"
+#include "core/supervisor/safety_supervisor.hpp"
+#include "core/trajectory/trajectory_executor.hpp"
+#include "fakes/fake_digital_input.hpp"
+#include "fakes/fake_pulse_capture.hpp"
+#include "fakes/fake_pwm_output.hpp"
+#include "feedback_360_sample.hpp"
+
+#include <gtest/gtest.h>
+
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <initializer_list>
+#include <optional>
+#include <span>
+#include <tuple>
+#include <variant>
+#include <vector>
+
+using core::AxisId;
+using core::Mode;
+using core::RejectReason;
+
+namespace
+{
+
+constexpr uint64_t TICK_US{10'000};
+constexpr std::size_t AZ{core::index(AxisId::AZ)};
+constexpr std::size_t EL{core::index(AxisId::EL)};
+constexpr std::size_t FOCUS{core::index(AxisId::FOCUS)};
+
+constexpr core::AxisConfig_t AXIS_CONFIG{
+    .feedback = {.dutyMin = test::FEEDBACK_DUTY_MIN,
+                 .dutyMax = test::FEEDBACK_DUTY_MAX,
+                 .periodMinUs = 1000,
+                 .periodMaxUs = 1200,
+                 .staleTimeoutUs = 20'000,
+                 .maxShaftSpeedDps = 900.0},
+    .pid = {.kP = 0.05, .integralLimit = 0.2},
+    .output = {.centerUs = 1500,
+               .deadbandUs = 30,
+               .maxOffsetUs = 220,
+               .minSpeedDps = 45.0,
+               .maxSpeedDps = 710.0},
+    .gearRatio = 1.0,
+    .reversed = false,
+};
+
+constexpr core::ShaperConfig_t SHAPER_CONFIG{.settleToleranceDeg = 1.0};
+
+constexpr core::ControlLoopConfig_t CONFIG{
+    .supervisor = {.horizonLimitDeg = 10.0,
+                   .horizonHysteresisDeg = 2.0,
+                   .caps = {{{.maxRateDps = 20.0, .maxAccelDps2 = 40.0},
+                             {.maxRateDps = 20.0, .maxAccelDps2 = 40.0},
+                             {.maxRateDps = 20.0, .maxAccelDps2 = 40.0}}},
+                   .imuImplausibleTimeoutUs = 500'000,
+                   .settleTimeoutUs = 2'000'000},
+    .axes = {AXIS_CONFIG, AXIS_CONFIG, AXIS_CONFIG},
+    .shapers = {SHAPER_CONFIG, SHAPER_CONFIG, SHAPER_CONFIG},
+};
+
+/// Inputs from outside the tick: link up, IMU plausible, tube well above the horizon.
+constexpr core::TickInputs_t INPUTS{.link = core::LinkState::CONNECTED,
+                                    .otaFailed = false,
+                                    .tubeElevationDeg = 45.0,
+                                    .imuPlausible = true};
+
+/// A trajectory point.
+///
+/// @param[in] tUs the point's time, in µs.
+/// @param[in] azDeg the azimuth angle, in degrees.
+/// @param[in] elDeg the elevation angle, in degrees.
+///
+/// @return the point.
+core::TrajectoryPoint_t pt(uint64_t tUs, double azDeg, double elDeg = 0.0)
+{
+  return {.tUs = tUs, .azDeg = azDeg, .elDeg = elDeg};
+}
+
+/// A control loop over fakes, with an ideal plant: each tick, an axis's feedback reads
+/// its previous shaped position, as if the servo followed it exactly.
+class ControlLoopTest : public ::testing::Test
+{
+protected:
+  /// Queue an intent; fails the test if the queue is full.
+  ///
+  /// @param[in] body the intent.
+  /// @param[in] tag the tag its result comes back under.
+  void submit(const core::IntentBody& body, uint32_t tag = 0)
+  {
+    ASSERT_TRUE(m_loop.submit({.tag = tag, .body = body}));
+  }
+
+  /// Queue a trajectory append.
+  ///
+  /// @param[in] points the batch; at most `MAX_APPEND_POINTS`.
+  /// @param[in] id the trajectory id.
+  void append(std::initializer_list<core::TrajectoryPoint_t> points, uint32_t id = 7)
+  {
+    core::TrajectoryAppendIntent_t intent{.id = id, .points = {}, .count = points.size()};
+    std::size_t i{};
+    for (const core::TrajectoryPoint_t& point : points)
+    {
+      intent.points.at(i) = point;
+      ++i;
+    }
+    submit(intent);
+  }
+
+  /// Feed each axis's sample, run one tick, and advance the clock.
+  ///
+  /// @return this tick's intent results.
+  std::vector<core::IntentResult_t> tick()
+  {
+    for (std::size_t a{}; a < core::AXIS_COUNT; ++a)
+    {
+      if (!m_feedbackLost.at(a))
+      {
+        const double shaftDeg{std::fmod(std::fmod(m_plantDeg.at(a), 360.0) + 360.0, 360.0)};
+        m_captures.at(a).setSample(test::feedback360Sample(shaftDeg, m_nowUs));
+      }
+    }
+    const std::span<const core::IntentResult_t> results{m_loop.tick(m_nowUs, m_inputs)};
+    for (std::size_t a{}; a < core::AXIS_COUNT; ++a)
+    {
+      const std::optional<core::Setpoint_t>& setpoint{snapshot().shaped.at(a).setpoint};
+      if (setpoint)
+      {
+        m_plantDeg.at(a) = setpoint->positionDeg;
+      }
+    }
+    m_lastNowUs = m_nowUs;
+    m_nowUs += TICK_US;
+    return {results.begin(), results.end()};
+  }
+
+  /// Run ticks.
+  ///
+  /// @param[in] count how many.
+  void ticks(int count)
+  {
+    for (int i{}; i < count; ++i)
+    {
+      std::ignore = tick();
+    }
+  }
+
+  /// Run one tick and return its single result, failing if there is not exactly one.
+  ///
+  /// @return the refusal reason, or none when accepted.
+  std::optional<RejectReason> tickOne()
+  {
+    const std::vector<core::IntentResult_t> results{tick()};
+    EXPECT_EQ(results.size(), 1U);
+    if (results.size() != 1 || results.front().result)
+    {
+      return std::nullopt;
+    }
+    return results.front().result.error();
+  }
+
+  /// The last snapshot set.
+  ///
+  /// @return the snapshots.
+  [[nodiscard]] const core::ControlSnapshot_t& snapshot() const { return m_loop.snapshot(); }
+
+  /// The mode after the last tick.
+  ///
+  /// @return the mode.
+  [[nodiscard]] Mode mode() const { return snapshot().supervisor.mode; }
+
+  /// The last PWM call on an axis.
+  ///
+  /// @param[in] axis the axis's index.
+  ///
+  /// @return the call, or a default `SET_PULSE` of 0 µs when there was none.
+  [[nodiscard]] test::PwmCall_t lastPwm(std::size_t axis) const
+  {
+    const std::vector<test::PwmCall_t>& calls{m_pwms.at(axis).calls()};
+    return calls.empty() ? test::PwmCall_t{} : calls.back();
+  }
+
+  /// Stop feeding new samples to an axis, so its feedback goes stale.
+  ///
+  /// @param[in] axis the axis's index.
+  void loseFeedback(std::size_t axis)
+  {
+    m_feedbackLost.at(axis) = true;
+    m_captures.at(axis).setSample(std::nullopt);
+  }
+
+  std::array<test::FakePulseCapture, core::AXIS_COUNT> m_captures; ///< Per-axis feedback.
+  std::array<test::FakePwmOutput, core::AXIS_COUNT> m_pwms;        ///< Per-axis output.
+  test::FakeDigitalInput m_elLow;                                  ///< El low switch.
+  test::FakeDigitalInput m_elHigh;                                 ///< El high switch.
+  test::FakeDigitalInput m_focusLow;                               ///< Focus low switch.
+  test::FakeDigitalInput m_focusHigh;                              ///< Focus high switch.
+  core::ControlLoop m_loop{CONFIG,
+                           {.az = {.capture = m_captures.at(AZ), .pwm = m_pwms.at(AZ)},
+                            .el = {.capture = m_captures.at(EL), .pwm = m_pwms.at(EL)},
+                            .focus = {.capture = m_captures.at(FOCUS), .pwm = m_pwms.at(FOCUS)},
+                            .elLow = m_elLow,
+                            .elHigh = m_elHigh,
+                            .focusLow = m_focusLow,
+                            .focusHigh = m_focusHigh}}; ///< The control loop under test.
+  core::TickInputs_t m_inputs{INPUTS};                  ///< Inputs for the next tick.
+  std::array<double, core::AXIS_COUNT> m_plantDeg{};    ///< Plant shaft angle per axis.
+  std::array<bool, core::AXIS_COUNT> m_feedbackLost{};  ///< Axes with no new samples.
+  uint64_t m_nowUs{1'000'000};                          ///< Time of the next tick, in µs.
+  uint64_t m_lastNowUs{};                               ///< Time of the last tick, in µs.
+};
+
+// --- Tick order and results ---
+
+TEST_F(ControlLoopTest, IntentIsDecidedAndVisibleInTheSameTick)
+{
+  submit(core::ManualMoveIntent_t{.target = core::AzEl_t{.azDeg = 5.0, .elDeg = 0.0}}, 42);
+  const std::vector<core::IntentResult_t> results{tick()};
+  ASSERT_EQ(results.size(), 1U);
+  EXPECT_EQ(results.front().tag, 42U);
+  EXPECT_TRUE(results.front().result.has_value());
+  EXPECT_EQ(results.front().nowUs, m_lastNowUs);
+  EXPECT_EQ(snapshot().nowUs, m_lastNowUs);
+  EXPECT_EQ(mode(), Mode::MANUAL);
+  EXPECT_TRUE(snapshot().manual);
+}
+
+TEST_F(ControlLoopTest, EveryIntentGetsOneResultInQueueOrder)
+{
+  submit(core::StopManualIntent_t{}, 1);
+  append({pt(2'000'000, 1.0)});
+  submit(core::ClearFaultIntent_t{}, 3);
+  const std::vector<core::IntentResult_t> results{tick()};
+  ASSERT_EQ(results.size(), 3U);
+  EXPECT_EQ(results.at(0).tag, 1U);
+  EXPECT_EQ(results.at(0).result, std::unexpected{RejectReason::WRONG_MODE});
+  EXPECT_TRUE(results.at(1).result.has_value());
+  EXPECT_EQ(results.at(2).result, std::unexpected{RejectReason::NOT_IN_FAULT});
+  // Drained: the next tick has no results.
+  EXPECT_TRUE(tick().empty());
+}
+
+TEST_F(ControlLoopTest, FullQueueIsBusy)
+{
+  for (std::size_t i{}; i < core::INTENT_QUEUE_CAPACITY; ++i)
+  {
+    submit(core::StopManualIntent_t{});
+  }
+  EXPECT_FALSE(m_loop.submit({.tag = 0, .body = core::StopManualIntent_t{}}));
+  EXPECT_EQ(tick().size(), core::INTENT_QUEUE_CAPACITY);
+  EXPECT_TRUE(m_loop.submit({.tag = 0, .body = core::StopManualIntent_t{}}));
+}
+
+TEST_F(ControlLoopTest, OverrunsAreCounted)
+{
+  m_loop.noteOverrun();
+  m_loop.noteOverrun();
+  ticks(1);
+  EXPECT_EQ(snapshot().overruns, 2U);
+}
+
+// --- Faults ---
+
+TEST_F(ControlLoopTest, LostFeedbackFaultsAndStopsInTheSameTick)
+{
+  submit(core::ManualMoveIntent_t{.target = core::AzElRate_t{.azDps = 10.0, .elDps = 0.0}});
+  ticks(20);
+  ASSERT_EQ(mode(), Mode::MANUAL);
+  ASSERT_EQ(lastPwm(AZ).kind, test::PwmCall_t::Kind::SET_PULSE);
+
+  loseFeedback(AZ);
+  ticks(1);
+  EXPECT_EQ(mode(), Mode::FAULT);
+  EXPECT_EQ(lastPwm(AZ).kind, test::PwmCall_t::Kind::STOP);
+  EXPECT_EQ(lastPwm(EL).kind, test::PwmCall_t::Kind::STOP);
+  EXPECT_FALSE(snapshot().manual);
+}
+
+TEST_F(ControlLoopTest, FaultClearsTheTrajectoryAndFocusTarget)
+{
+  append({pt(5'000'000, 1.0)});
+  submit(core::FocusIntent_t{.move = {.kind = core::FocusMoveKind::GO_TO, .deg = 90.0}});
+  ticks(2);
+  ASSERT_EQ(snapshot().trajectory.buffered, 1U);
+  ASSERT_TRUE(snapshot().focusTargetDeg);
+
+  loseFeedback(EL);
+  ticks(1);
+  EXPECT_EQ(mode(), Mode::FAULT);
+  EXPECT_EQ(snapshot().trajectory.buffered, 0U);
+  EXPECT_FALSE(snapshot().focusTargetDeg);
+  EXPECT_EQ(lastPwm(FOCUS).kind, test::PwmCall_t::Kind::STOP);
+}
+
+TEST_F(ControlLoopTest, ClearFaultIsDecidedWithThisTicksFeedback)
+{
+  loseFeedback(AZ);
+  ticks(1);
+  ASSERT_EQ(mode(), Mode::FAULT);
+  m_feedbackLost.at(AZ) = false;
+  ticks(3);
+
+  // Feedback lost again in the same tick as ClearFault: still active.
+  loseFeedback(AZ);
+  submit(core::ClearFaultIntent_t{});
+  EXPECT_EQ(tickOne(), RejectReason::FAULT_ACTIVE);
+
+  m_feedbackLost.at(AZ) = false;
+  ticks(3);
+  submit(core::ClearFaultIntent_t{});
+  EXPECT_EQ(tickOne(), std::nullopt);
+  EXPECT_EQ(mode(), Mode::HOLD);
+  // Nothing moves after the fault until a new command.
+  EXPECT_EQ(lastPwm(FOCUS).kind, test::PwmCall_t::Kind::STOP);
+}
+
+// --- Two-owner sequencing ---
+
+TEST_F(ControlLoopTest, RefusedFocusMoveInFaultLeavesNoTargetForLater)
+{
+  loseFeedback(AZ);
+  ticks(1);
+  ASSERT_EQ(mode(), Mode::FAULT);
+  submit(core::FocusIntent_t{.move = {.kind = core::FocusMoveKind::GO_TO, .deg = 90.0}});
+  EXPECT_EQ(tickOne(), RejectReason::WRONG_MODE);
+  EXPECT_FALSE(snapshot().focusTargetDeg);
+}
+
+TEST_F(ControlLoopTest, RefusedManualMoveNeverReachesManualControl)
+{
+  append({pt(5'000'000, 1.0)});
+  submit(core::StartTrajectoryIntent_t{});
+  ticks(1);
+  ASSERT_EQ(mode(), Mode::TRAJECTORY);
+
+  submit(core::ManualMoveIntent_t{.target = core::AzElRate_t{.azDps = 1.0, .elDps = 0.0}});
+  EXPECT_EQ(tickOne(), RejectReason::ABORT_TRAJECTORY_FIRST);
+  EXPECT_FALSE(snapshot().manual);
+  EXPECT_EQ(mode(), Mode::TRAJECTORY);
+}
+
+TEST_F(ControlLoopTest, AppendAndStartInOneBurstStart)
+{
+  append({pt(5'000'000, 1.0)});
+  submit(core::StartTrajectoryIntent_t{});
+  const std::vector<core::IntentResult_t> results{tick()};
+  ASSERT_EQ(results.size(), 2U);
+  EXPECT_TRUE(results.at(0).result.has_value());
+  EXPECT_TRUE(results.at(1).result.has_value());
+  EXPECT_EQ(mode(), Mode::TRAJECTORY);
+}
+
+TEST_F(ControlLoopTest, StartWithAnEmptyBufferIsRefused)
+{
+  submit(core::StartTrajectoryIntent_t{});
+  EXPECT_EQ(tickOne(), RejectReason::TRAJECTORY_EMPTY);
+}
+
+TEST_F(ControlLoopTest, FocusJogResolvesAgainstThisTicksFocusAngle)
+{
+  m_plantDeg.at(FOCUS) = 0.0;
+  ticks(1);
+  submit(core::FocusIntent_t{.move = {.kind = core::FocusMoveKind::JOG, .deg = 30.0}});
+  ticks(1);
+  EXPECT_NEAR(snapshot().focusTargetDeg.value_or(NAN), 30.0, 0.5);
+}
+
+// --- Setpoint sources per mode ---
+
+TEST_F(ControlLoopTest, HoldStopsAzElOutputs)
+{
+  ticks(3);
+  EXPECT_EQ(mode(), Mode::HOLD);
+  EXPECT_EQ(lastPwm(AZ).kind, test::PwmCall_t::Kind::STOP);
+  EXPECT_EQ(lastPwm(EL).kind, test::PwmCall_t::Kind::STOP);
+  EXPECT_FALSE(snapshot().shaped.at(AZ).setpoint);
+}
+
+TEST_F(ControlLoopTest, FocusMovesInHoldAndEndsSettled)
+{
+  submit(core::FocusIntent_t{.move = {.kind = core::FocusMoveKind::GO_TO, .deg = 10.0}});
+  ticks(1);
+  EXPECT_EQ(mode(), Mode::HOLD);
+  EXPECT_TRUE(snapshot().shaped.at(FOCUS).setpoint);
+  ticks(200);
+  EXPECT_FALSE(snapshot().focusTargetDeg);
+  EXPECT_NEAR(m_plantDeg.at(FOCUS), 10.0, 1e-9);
+  EXPECT_EQ(lastPwm(FOCUS).kind, test::PwmCall_t::Kind::STOP);
+}
+
+TEST_F(ControlLoopTest, ManualRateMovesThenStopReturnsToHold)
+{
+  submit(core::ManualMoveIntent_t{.target = core::AzElRate_t{.azDps = 10.0, .elDps = 0.0}});
+  ticks(100);
+  const std::optional<core::Setpoint_t>& setpoint{snapshot().shaped.at(AZ).setpoint};
+  EXPECT_NEAR(setpoint ? setpoint->velocityDps : NAN, 10.0, 1e-9);
+  EXPECT_GT(m_plantDeg.at(AZ), 5.0);
+
+  submit(core::StopManualIntent_t{});
+  ticks(1);
+  EXPECT_EQ(mode(), Mode::HOLD);
+  EXPECT_FALSE(snapshot().manual);
+  EXPECT_EQ(lastPwm(AZ).kind, test::PwmCall_t::Kind::STOP);
+}
+
+TEST_F(ControlLoopTest, ManualGoToSettlesAndStaysInManual)
+{
+  submit(core::ManualMoveIntent_t{.target = core::AzEl_t{.azDeg = 4.0, .elDeg = 2.0}});
+  ticks(200);
+  EXPECT_EQ(mode(), Mode::MANUAL);
+  EXPECT_FALSE(snapshot().manual);
+  EXPECT_NEAR(m_plantDeg.at(AZ), 4.0, 1e-9);
+  EXPECT_NEAR(m_plantDeg.at(EL), 2.0, 1e-9);
+  EXPECT_EQ(lastPwm(AZ).kind, test::PwmCall_t::Kind::STOP);
+}
+
+// --- End to end ---
+
+TEST_F(ControlLoopTest, TrajectoryRunsThroughTheBufferAndEndsInHold)
+{
+  const uint64_t t0{m_nowUs + 500'000};
+  // Slew to 2°, then track at 2 °/s for 2 s.
+  append({pt(t0, 2.0, 1.0), pt(t0 + 1'000'000, 4.0, 2.0), pt(t0 + 2'000'000, 6.0, 3.0)});
+  submit(core::StartTrajectoryIntent_t{});
+  ticks(1);
+  ASSERT_EQ(mode(), Mode::TRAJECTORY);
+
+  // Mid-trajectory the setpoint follows the points.
+  while (m_nowUs < t0 + 1'500'000)
+  {
+    ticks(1);
+  }
+  ASSERT_EQ(mode(), Mode::TRAJECTORY);
+  EXPECT_NEAR(m_plantDeg.at(AZ), 5.0, 0.05);
+  EXPECT_NEAR(m_plantDeg.at(EL), 2.5, 0.05);
+
+  // Past the last point and settled: Hold, buffer cleared, outputs off.
+  ticks(100);
+  EXPECT_EQ(mode(), Mode::HOLD);
+  EXPECT_EQ(snapshot().trajectory.buffered, 0U);
+  EXPECT_NEAR(m_plantDeg.at(AZ), 6.0, 1e-9);
+  EXPECT_EQ(lastPwm(AZ).kind, test::PwmCall_t::Kind::STOP);
+}
+
+TEST_F(ControlLoopTest, AbortTrajectoryReturnsToHoldAndClearsTheBuffer)
+{
+  append({pt(5'000'000, 1.0)});
+  submit(core::StartTrajectoryIntent_t{});
+  ticks(10);
+  submit(core::AbortTrajectoryIntent_t{});
+  EXPECT_EQ(tickOne(), std::nullopt);
+  EXPECT_EQ(mode(), Mode::HOLD);
+  EXPECT_EQ(snapshot().trajectory.buffered, 0U);
+  EXPECT_EQ(lastPwm(AZ).kind, test::PwmCall_t::Kind::STOP);
+}
+
+TEST_F(ControlLoopTest, LimitSwitchBlocksItsDirection)
+{
+  m_elHigh.setActive(true);
+  submit(core::ManualMoveIntent_t{.target = core::AzElRate_t{.azDps = 0.0, .elDps = 5.0}});
+  ticks(50);
+  EXPECT_EQ(mode(), Mode::MANUAL);
+  EXPECT_TRUE(snapshot().axes.at(EL).limitHigh);
+  EXPECT_FALSE(snapshot().axes.at(EL).limitLow);
+  EXPECT_NEAR(m_plantDeg.at(EL), 0.0, 1e-9);
+}
+
+TEST_F(ControlLoopTest, LinkLossEndsManual)
+{
+  submit(core::ManualMoveIntent_t{.target = core::AzElRate_t{.azDps = 5.0, .elDps = 0.0}});
+  ticks(10);
+  m_inputs.link = core::LinkState::DISCONNECTED;
+  ticks(1);
+  EXPECT_EQ(mode(), Mode::HOLD);
+  EXPECT_FALSE(snapshot().manual);
+}
+
+} // namespace

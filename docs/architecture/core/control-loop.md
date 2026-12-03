@@ -80,6 +80,35 @@ Order within a tick:
 **Enqueue:** `submit(Intent) → accepted | busy`. Full queue → `busy`; the dispatcher
 answers `rejected{busy}` at once.
 
+**Results:** each `Intent_t` carries a `tag` chosen by the dispatcher. `tick` returns
+one `IntentResult_t {tag, result, now}` per drained intent, in queue order, valid
+until the next tick; this list is the reply slots.
+
+### Implementation status
+
+`core::ControlLoop` (`core/control/control_loop.hpp`) implements the tick for the
+components built so far. Intents: `TrajectoryAppend`, `StartTrajectory`,
+`AbortTrajectory`, `ManualMove` (rate or go-to), `StopManual`, `Focus`, `ClearFault`.
+Not yet: `ConfigSet`, `ConfigReset`, `ConfigSave` (config store), and `OtaBegin`
+(OTA). Until the [IMU](imu.md) component exists, tube elevation and plausibility come
+in with the link and OTA snapshots as `TickInputs_t`, the per-tick inputs from outside
+the tick.
+
+Details the steps above leave open:
+
+- The `settled` flags that the supervisor, manual control, and focus control read are
+  the previous tick's shaper outputs. Shaping runs later in the tick (step 6), so
+  those are the latest values when they decide.
+- Manual control is cleared whenever the mode after step 3 is not Manual. That covers
+  every way of leaving Manual (stop, link loss, fault, ...) with one rule.
+- A manual rate integrates from each axis's previous shaped position, or from this
+  tick's measured angle while that shaper is idle.
+- Steps 7 and 8 are one call: `Axis::actuate` runs the controller and writes the
+  pulse or `stop()`.
+- The control loop holds the intent queue (8 intents of up to 32 points each) and the
+  trajectory buffer, about 15 KB (measured on the host). On the ESP32 it is a static object, not on a task
+  stack.
+
 ### What it requires of the scheduler
 
 - `tick(now)` is called at a fixed rate with bounded jitter.
@@ -132,7 +161,8 @@ answers `rejected{busy}` at once.
 ## Testing
 
 **Unit:** the whole control loop runs in a unit test with every hardware fake and a
-scripted `now`, so a full tick is deterministic:
+scripted `now`, so a full tick is deterministic (`host/test/control_loop_test.cpp`,
+with an ideal plant: each axis's feedback reads its previous shaped position):
 
 - tick order: an intent queued before tick N is visible in tick N's snapshots and
   its result carries tick N's `now`;
@@ -141,7 +171,9 @@ scripted `now`, so a full tick is deterministic:
   control; accepted `OtaBegin` calls OTA `start` in the same tick and its result is
   the response; `ClearFault` is decided with the same tick's inputs;
 - `ConfigSet` → `apply(section)` reaches the changed components before the
-  supervisor step of the same tick;
+  supervisor step of the same tick (not yet: no config store);
+- a refused focus move in Fault leaves no target to move after `ClearFault`;
+- a limit switch blocks its direction and appears in the axis snapshot;
 - clear flags: trajectory end and Fault clear the buffer; Fault clears the focus
   target;
 - queue overflow returns `busy`;
