@@ -156,7 +156,7 @@ std::optional<std::size_t> CommandServer::receive(std::span<std::byte> buffer)
 void CommandServer::queue(std::span<const std::byte> bytes)
 {
   assert(!sending() && bytes.size() <= m_out.size());
-  const std::size_t count{bytes.size()};
+  const std::size_t count{std::min(bytes.size(), m_out.size())};
   std::copy_n(bytes.begin(), count, m_out.begin());
   m_outLength = count;
   m_outSent = 0;
