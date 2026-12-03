@@ -11,6 +11,8 @@ set(core_srcs
   src/axis/output_map.cpp
   src/axis/pid_controller.cpp
   src/axis/shaft_unwrapper.cpp
+  src/setpoint/focus_control.cpp
+  src/setpoint/manual_control.cpp
   src/setpoint/shaper.cpp
   src/supervisor/safety_supervisor.cpp
   src/trajectory/trajectory_executor.cpp)

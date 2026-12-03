@@ -26,19 +26,28 @@ None of them decides the mode or reads hardware.
 - Shaper, per axis: shaped position and velocity, or "idle" when its target is none;
   the previous tick's target and `now`.
 - `ConfigSection`: go-to settle tolerance per axis (`ShaperConfig_t`; at or above that
-  axis's hold band, which is as close as the servo settles), focus default speed.
+  axis's hold band, which is as close as the servo settles). Focus speed comes from
+  the supervisor's focus caps in its permit, like every other axis.
 
 ## Contract
 
 **Operations:**
 
-- Manual control: `set(target)` on an accepted `EnterManual`; `clear()` on
-  `StopManual` or on leaving Manual; `target(now, shaped) → {az, el} | none`. A rate
-  target integrates from the current shaped position. A go-to returns none once its
-  shaper reports settled, so the outputs stop and the mode stays Manual.
-- Focus control: `set(target, measured) → IntentResult` (a jog is resolved against
-  the measured angle here); `target() → focus | none`. None once settled.
-  `clear()` on entering Fault or Updating (supervisor `clearFocus`).
+- Manual control: `set(target)` (rate or go-to) on an accepted `EnterManual`;
+  `clear()` on `StopManual` or on leaving Manual;
+  `target(now, position, settled) → {az, el} | none`. `position` is each axis's
+  previous shaped position, or its measured angle while that shaper is idle;
+  `settled` is the previous tick's az and el shapers both settled. A rate target is
+  `position + rate·dt` (dt since the previous call, 0 on the first), so it stays one
+  tick ahead of the axis and never runs away while a direction is blocked. A go-to
+  returns none once settled, so the outputs stop and the mode stays Manual.
+- Focus control: `set(move, measured)` (a jog is resolved against the measured angle
+  here, once); `target(settled) → focus | none`. None once settled. `clear()` on
+  entering Fault or Updating (supervisor `clearFocus`). It has no refusal of its own:
+  the supervisor's focus-move gate is the only check, so the response is always `ok`
+  after the gate.
+- Go-to completion (manual and focus) ignores the `settled` flag on the first call
+  after `set`, because that flag describes the previous target.
 - Shaper: `shape(now, target | none, permit, measured) → ShaperOutput_t` (shaped
   setpoint `Setpoint_t {position, velocity}` or none, and `settled`); `apply(config)`.
 
@@ -126,9 +135,14 @@ and `settled`.
 - blocked direction stops at once; unblocked direction still moves;
 - idle → active starts at the measured angle (simulated drift in Hold);
 - horizon block then release: elevation rejoins the moving target within caps;
-- go-to settles and reports `settled`; manual and focus go-to then return none;
-- jog resolves to measured + delta;
-- focus `clear()` leaves no target (no motion after Fault → Hold).
+- go-to settles and reports `settled`; manual and focus go-to then return none; a
+  stale `settled` from the previous move is ignored on the first tick
+  (`host/test/manual_control_test.cpp`, `focus_control_test.cpp`);
+- manual rate: starts at the position, stays one tick ahead; with a real shaper it
+  reaches the rate within the acceleration cap, and a blocked direction leaves no
+  catch-up burst when it clears;
+- jog resolves to measured + delta, once;
+- manual and focus `clear()` leave no target (no motion after Fault → Hold).
 
 **SIL only:** manual moves and focus jogs into a limit switch from the ground station
 ([06](../06-testing-and-simulation.md)).

@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "core/az_el.hpp"
 #include "core/reject_reason.hpp"
 
 #include <array>
@@ -21,13 +22,6 @@ inline constexpr std::size_t TRAJECTORY_CAPACITY{256};
 struct TrajectoryPoint_t
 {
   uint64_t tUs{}; ///< Telescope time of the point, in µs.
-  double azDeg{}; ///< Azimuth axis angle, in multi-turn degrees.
-  double elDeg{}; ///< Elevation axis angle, in degrees.
-};
-
-/// An az/el axis target.
-struct AzEl_t
-{
   double azDeg{}; ///< Azimuth axis angle, in multi-turn degrees.
   double elDeg{}; ///< Elevation axis angle, in degrees.
 };
