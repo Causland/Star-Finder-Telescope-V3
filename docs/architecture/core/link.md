@@ -6,7 +6,7 @@ Part of the [application core](00-overview.md).
 
 Carries bytes between the telescope and the ground station
 ([04](../04-communication.md)) and judges whether the ground station is still there.
-Three parts:
+Four parts:
 
 - **Framing** (pure): splits a TCP byte stream into length-prefixed protobuf messages
   and encodes outgoing ones. Shared by the command, capture, and OTA channels.
@@ -14,6 +14,9 @@ Three parts:
   `LinkState`.
 - **Socket shell** (thin): owns the listening and connected sockets, the UDP sender,
   and the learned ground station address. No decisions beyond "move bytes".
+- **Network loop** (portable, `runtime`): one pass moves frames from the socket shell
+  through framing to the [command dispatcher](command-dispatcher.md), sends the
+  responses back, and steps the link monitor.
 
 It does not interpret messages (the [command dispatcher](command-dispatcher.md)
 does) or decide what link loss means (the [supervisor](safety-supervisor.md) does).
@@ -22,6 +25,8 @@ does) or decide what link loss means (the [supervisor](safety-supervisor.md) doe
 
 - Framing: partial-frame buffer per TCP connection.
 - Link monitor: connection state, time of the last command received.
+- Network loop: whether the current connection has sent `Hello`, and which connection
+  sent the request in flight.
 - Socket shell: sockets, ground station address (D23).
 - `ConfigSection`: command silence timeout, ports.
 
@@ -58,6 +63,32 @@ connections have been accepted.
   streams (telemetry, logs, live view) there. No client → UDP streams are not sent.
 - Never blocks the caller: reads and writes are non-blocking; a full send buffer on
   UDP drops the datagram and counts it.
+
+**Network loop:** `step(now, results) → intent or none`, run repeatedly on one task;
+`busy(now)` when the returned intent could not be handed to the control loop;
+`snapshot()`. One pass, in order:
+
+1. Complete each tick result through the dispatcher. Its response is sent only if the
+   connection that sent the request is still the current one; after a drop or a
+   replacement the response is discarded (the dispatcher is still completed, so the next
+   connection's requests can be taken).
+2. Accept a pending connection: it replaces the current one, and its frame buffer and
+   Hello state start empty.
+3. Send pending output.
+4. While a client is connected, no output is pending, and no request is in flight, take
+   the next frame (receiving more bytes when none is buffered). A frame error or a frame
+   nanopb cannot decode closes the connection. Otherwise the dispatcher answers it at
+   once (sent, then the next frame), or turns it into an intent, which ends the pass.
+5. Step the link monitor with this pass's events.
+
+- **Hello first:** every connection, including one that replaces another, must start with
+  `Hello`. Anything else before it is answered `rejected{hello_first}` and the connection
+  stays open; the refusal still counts as command activity. A later `Hello` is answered
+  again. `Hello` does not reset telescope state.
+- **One request in flight:** responses carry no request id and are matched by order, so
+  no frame is taken while a request is in flight or a response is still being sent; TCP
+  back-pressures the client.
+- **Silence timeout:** 3 s (`LINK_SILENCE_TIMEOUT_US`), on port 8000 (`COMMAND_PORT`).
 
 **Inputs / outputs:**
 
@@ -102,10 +133,15 @@ connections have been accepted.
 - framing: single message, many messages in one read, a message split byte by byte,
   oversize length, malformed varint;
 - link monitor: each state change with scripted `now` and events, including a
-  replacement connection.
+  replacement connection;
+- network loop (host, real sockets on `localhost`, real dispatcher): Hello-first per
+  connection, queued requests answered with the tick's time, pipelined requests
+  answered in order, `busy`, frame and decode errors closing the connection, a partial
+  frame discarded on reconnect, a result for a replaced connection not sent, link state
+  and counters.
 
-**SIL only:** the socket shell: real sockets on `localhost` between `ground-core` and
-`telescope-sim`, including link drop and reconnect
+**SIL only:** the socket shell and network loop against the real ground station:
+`ground-core` and `telescope-sim` on `localhost`, including link drop and reconnect
 ([06](../06-testing-and-simulation.md)).
 
 **Bench only:** nothing in this component. Wi-Fi range and AP behavior are platform
