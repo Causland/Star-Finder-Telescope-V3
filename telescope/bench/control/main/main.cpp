@@ -2,7 +2,8 @@
 /// Control-loop bench: runs core::ControlLoop at 100 Hz on the ESP32. Azimuth is a real
 /// Feedback 360 through the firmware's drivers; elevation and focus are virtual servos, so
 /// the supervisor sees healthy feedback on every axis. Commands on the serial console become
-/// intents; results, mode changes, and CSV rows are printed. See ../README.md.
+/// intents; results, mode changes, and CSV rows are printed. It runs on the shared runtime
+/// (esp32::Runtime), so the Wi-Fi command link serves it too. See ../README.md.
 
 #include "bench/bench.hpp"
 #include "bench/console.hpp"
@@ -10,6 +11,7 @@
 #include "core/axis/axis.hpp"
 #include "core/axis_id.hpp"
 #include "core/control/control_loop.hpp"
+#include "core/dispatch/command_dispatcher.hpp"
 #include "core/hw/digital_input.hpp"
 #include "core/hw/pulse_capture.hpp"
 #include "core/hw/pwm_output.hpp"
@@ -21,10 +23,11 @@
 #include "core/trajectory/trajectory_executor.hpp"
 #include "esp32/mcpwm_pulse_capture.hpp"
 #include "esp32/mcpwm_pwm_output.hpp"
+#include "esp32/runtime.hpp"
+#include "esp32/wifi_ap.hpp"
+#include "runtime/control_runner.hpp"
 
-#include <freertos/FreeRTOS.h>
-#include <freertos/queue.h>
-#include <freertos/task.h>
+#include <esp_app_desc.h>
 
 #include <algorithm>
 #include <array>
@@ -36,13 +39,11 @@
 #include <cstring>
 #include <optional>
 #include <span>
-#include <type_traits>
 
 namespace
 {
 
 using bench::AXIS_CONFIG;
-using bench::LOOP_PERIOD;
 using bench::nowUs;
 using bench::parseDouble;
 using bench::parseU32;
@@ -72,9 +73,6 @@ constexpr uint64_t TRAJECTORY_LEAD_US{2'000'000};
 /// Trajectory id the bench uses: a later `track` while one runs splices into it (D26).
 constexpr uint32_t TRAJECTORY_ID{1};
 
-/// Console-to-control intents waiting; holds a full 250-point upload plus its start.
-constexpr UBaseType_t INTENT_FIFO_DEPTH{16};
-
 /// Most points in one `track`, leaving room in the buffer for a splice anchor and the
 /// point kept before it.
 constexpr std::size_t MAX_TRACK_POINTS{core::TRAJECTORY_CAPACITY - 6};
@@ -83,8 +81,14 @@ using core::AZ;
 using core::EL;
 using core::FOCUS;
 
-// Intents cross between tasks through a FreeRTOS queue, which copies bytes.
-static_assert(std::is_trivially_copyable_v<core::Intent_t>);
+/// How the console sets the link state the supervisor sees.
+enum class LinkMode : uint8_t
+{
+  AUTO,   ///< Follow the real command link.
+  UP,     ///< Force connected.
+  SILENT, ///< Force silent.
+  DOWN,   ///< Force disconnected.
+};
 
 /// A servo simulated in software: pulses move a shaft along the bench servo's speed
 /// curve, and the feedback reports that shaft as a Feedback 360 would.
@@ -240,9 +244,10 @@ constexpr const char* CSV_HEADER{
     "t_ms,mode,az_deg,az_sp,az_dps,az_pulse,az_ok,el_deg,el_sp,focus_deg,focus_sp,"
     "buffered,to_end_ms,tick_us\n"};
 
-/// The bench: drivers, virtual servos, the control loop on a 100 Hz task, a printer, and
-/// console commands.
-class Bench
+/// The bench: drivers, virtual servos, the control loop on the shared runtime (which also
+/// serves the Wi-Fi command link), a printer, and console commands. Its hooks add the
+/// console's inputs and print every tick's results.
+class Bench final : public esp32::ControlHooks
 {
 public:
   explicit Bench(const bench::ServoDrivers& drivers)
@@ -253,18 +258,66 @@ public:
                 .elLow = m_open,
                 .elHigh = m_open,
                 .focusLow = m_open,
-                .focusHigh = m_open}}
+                .focusHigh = m_open}},
+        m_dispatcher{esp_app_get_description()->version}, m_runtime{m_loop, *this, m_dispatcher}
   {
   }
 
-  /// Start the printer and control tasks and the console. Returns once they run.
+  /// Start the printer, Wi-Fi, the runtime's tasks, and the console. Returns once they run.
   void start()
   {
-    m_intents = xQueueCreate(INTENT_FIFO_DEPTH, sizeof(core::Intent_t));
-    configASSERT(m_intents);
     m_printer.start();
-    xTaskCreatePinnedToCore(&Bench::controlTask, "control", 8192, this, 10, nullptr, 1);
+    esp32::startWifiAp();
+    m_runtime.start();
     startConsole();
+  }
+
+  // --- Hooks (control task) ---
+
+  core::TickInputs_t inputs(uint64_t atUs, core::LinkState link) override
+  {
+    m_tickStartUs = atUs;
+    switch (m_linkMode.load())
+    {
+    case LinkMode::AUTO:
+      break;
+    case LinkMode::UP:
+      link = core::LinkState::CONNECTED;
+      break;
+    case LinkMode::SILENT:
+      link = core::LinkState::SILENT;
+      break;
+    case LinkMode::DOWN:
+      link = core::LinkState::DISCONNECTED;
+      break;
+    }
+    return {.link = link,
+            .otaFailed = false,
+            .tubeElevationDeg = m_tubeDeg.load(),
+            .imuPlausible = m_imuOk.load()};
+  }
+
+  void ticked(const core::ControlSnapshot_t& snap,
+              std::span<const core::IntentResult_t> results) override
+  {
+    for (const core::IntentResult_t& result : results)
+    {
+      m_printer.post("result,%u,%s\n", static_cast<unsigned>(result.tag),
+                     result.result ? "ok" : reasonName(result.result.error()));
+    }
+    if (snap.supervisor.mode != m_lastMode || snap.supervisor.faultReason != m_lastFault)
+    {
+      m_lastMode = snap.supervisor.mode;
+      m_lastFault = snap.supervisor.faultReason;
+      m_printer.post("mode,%s,%s\n", modeName(m_lastMode), faultName(m_lastFault));
+    }
+    m_azDeg.store(positionDeg(snap, AZ));
+    m_elDeg.store(positionDeg(snap, EL));
+
+    if (m_printer.rowDue())
+    {
+      postRow(snap, static_cast<uint32_t>(nowUs() - m_tickStartUs));
+    }
   }
 
 private:
@@ -292,25 +345,27 @@ private:
     console.add(*this, "tube", "Set the tube elevation the IMU would report (horizon at 10).",
                 "<deg>", &Bench::cmdTube);
     console.add(*this, "imu", "Make the IMU plausible or not.", "ok|bad", &Bench::cmdImu);
-    console.add(*this, "link", "Set the link state the supervisor sees.", "up|silent|down",
-                &Bench::cmdLink);
+    console.add(*this, "link",
+                "Set the link state the supervisor sees: follow the real link, or force one.",
+                "auto|up|silent|down", &Bench::cmdLink);
     m_printer.addCommands(console);
     console.start();
   }
 
-  /// Hand an intent to the control task under a new tag, and print the tag.
+  /// Hand an intent to the runtime under a new local tag, and print the tag.
   ///
-  /// @return accepted, or `BUSY` if the FIFO stayed full.
+  /// @return accepted, or `BUSY` if the runtime's queue is full.
   core::RequestResult send(const core::IntentBody& body, const char* what)
   {
-    m_scratch = {.tag = ++m_nextTag, .body = body};
-    if (xQueueSend(m_intents, &m_scratch, pdMS_TO_TICKS(100)) != pdTRUE)
+    const core::Intent_t intent{.tag = runtime::LOCAL_TAG_BASE + ++m_nextTag, .body = body};
+    const core::RequestResult result{m_runtime.submit(intent)};
+    if (!result)
     {
       std::printf("busy: %s not sent\n", what);
-      return std::unexpected{core::RejectReason::BUSY};
+      return result;
     }
-    std::printf("sent,%u,%s\n", static_cast<unsigned>(m_scratch.tag), what);
-    return {};
+    std::printf("sent,%u,%s\n", static_cast<unsigned>(intent.tag), what);
+    return result;
   }
 
   int cmdGoto(int argc, char** argv)
@@ -470,83 +525,33 @@ private:
 
   int cmdLink(int argc, char** argv)
   {
-    std::optional<core::LinkState> state{};
-    if (argc == 2 && std::strcmp(argv[1], "up") == 0)
+    std::optional<LinkMode> mode{};
+    if (argc == 2 && std::strcmp(argv[1], "auto") == 0)
     {
-      state = core::LinkState::CONNECTED;
+      mode = LinkMode::AUTO;
+    }
+    else if (argc == 2 && std::strcmp(argv[1], "up") == 0)
+    {
+      mode = LinkMode::UP;
     }
     else if (argc == 2 && std::strcmp(argv[1], "silent") == 0)
     {
-      state = core::LinkState::SILENT;
+      mode = LinkMode::SILENT;
     }
     else if (argc == 2 && std::strcmp(argv[1], "down") == 0)
     {
-      state = core::LinkState::DISCONNECTED;
+      mode = LinkMode::DOWN;
     }
-    if (!state)
+    if (!mode)
     {
-      std::printf("usage: link up|silent|down\n");
+      std::printf("usage: link auto|up|silent|down\n");
       return 1;
     }
-    m_link.store(*state);
+    m_linkMode.store(*mode);
     return 0;
   }
 
-  // --- Output (any task) ---
-
-  // --- Control (control task only; the only code that touches m_loop) ---
-
-  static void controlTask(void* context) { static_cast<Bench*>(context)->controlLoop(); }
-
-  void controlLoop()
-  {
-    TickType_t wake{xTaskGetTickCount()};
-    for (;;)
-    {
-      if (xTaskDelayUntil(&wake, LOOP_PERIOD) == pdFALSE)
-      {
-        m_loop.noteOverrun();
-      }
-      const uint64_t now{nowUs()};
-
-      // Move waiting intents into the loop's queue; one that does not fit waits a tick.
-      while (m_holding || xQueueReceive(m_intents, &m_pending, 0) == pdTRUE)
-      {
-        m_holding = !m_loop.submit(m_pending);
-        if (m_holding)
-        {
-          break;
-        }
-      }
-
-      const core::TickInputs_t inputs{.link = m_link.load(),
-                                      .otaFailed = false,
-                                      .tubeElevationDeg = m_tubeDeg.load(),
-                                      .imuPlausible = m_imuOk.load()};
-      const std::span<const core::IntentResult_t> results{m_loop.tick(now, inputs)};
-      const auto tickUs{static_cast<uint32_t>(nowUs() - now)};
-      const core::ControlSnapshot_t& snap{m_loop.snapshot()};
-
-      for (const core::IntentResult_t& result : results)
-      {
-        m_printer.post("result,%u,%s\n", static_cast<unsigned>(result.tag),
-                       result.result ? "ok" : reasonName(result.result.error()));
-      }
-      if (snap.supervisor.mode != m_lastMode || snap.supervisor.faultReason != m_lastFault)
-      {
-        m_lastMode = snap.supervisor.mode;
-        m_lastFault = snap.supervisor.faultReason;
-        m_printer.post("mode,%s,%s\n", modeName(m_lastMode), faultName(m_lastFault));
-      }
-      m_azDeg.store(positionDeg(snap, AZ));
-      m_elDeg.store(positionDeg(snap, EL));
-
-      if (m_printer.rowDue())
-      {
-        postRow(snap, tickUs);
-      }
-    }
-  }
+  // --- Control (control task only) ---
 
   /// An axis's position for the next command: the shaped position while moving, else the
   /// measured angle.
@@ -591,20 +596,19 @@ private:
   VirtualServo m_focusServo{AXIS_CONFIG.output}; ///< Simulated focus servo.
   OpenSwitch m_open;                             ///< Every limit switch.
   core::ControlLoop m_loop;                      ///< The control loop; control task only.
+  core::CommandDispatcher m_dispatcher;          ///< Network requests; network task only.
+  esp32::Runtime m_runtime;                      ///< Control and network tasks.
 
-  QueueHandle_t m_intents{};               ///< Intents from the console to the control task.
-  core::Intent_t m_scratch;                ///< Console task's intent being sent.
-  uint32_t m_nextTag{};                    ///< Last tag used; console task only.
-  core::Intent_t m_pending;                ///< Control task's intent being moved into the loop.
-  bool m_holding{};                        ///< `m_pending` did not fit the loop's queue yet.
-  core::Mode m_lastMode{core::Mode::HOLD}; ///< Last mode printed.
-  std::optional<core::FaultReason_t> m_lastFault; ///< Last fault printed.
+  uint32_t m_nextTag{};                    ///< Last local tag offset used; console task only.
+  uint64_t m_tickStartUs{};                ///< Start of the current tick; control task only.
+  core::Mode m_lastMode{core::Mode::HOLD}; ///< Last mode printed; control task only.
+  std::optional<core::FaultReason_t> m_lastFault; ///< Last fault printed; control task only.
 
-  std::atomic<core::LinkState> m_link{core::LinkState::CONNECTED}; ///< Link the supervisor sees.
-  std::atomic<double> m_tubeDeg{45.0}; ///< Tube elevation the IMU reports, in degrees.
-  std::atomic<bool> m_imuOk{true};     ///< IMU plausible.
-  std::atomic<double> m_azDeg{};       ///< Az position for new commands.
-  std::atomic<double> m_elDeg{};       ///< El position for new commands.
+  std::atomic<LinkMode> m_linkMode{LinkMode::AUTO}; ///< Link override from the console.
+  std::atomic<double> m_tubeDeg{45.0};              ///< Tube elevation the IMU reports, in degrees.
+  std::atomic<bool> m_imuOk{true};                  ///< IMU plausible.
+  std::atomic<double> m_azDeg{};                    ///< Az position for new commands.
+  std::atomic<double> m_elDeg{};                    ///< El position for new commands.
 
   bench::CsvPrinter m_printer{CSV_HEADER}; ///< Output.
 };

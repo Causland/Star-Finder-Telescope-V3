@@ -7,6 +7,10 @@ and reports it as Feedback 360 duty. Without them the supervisor would see no fe
 on those axes and fault at once. Limit switches read open; link state, tube elevation,
 and IMU plausibility are console settings. It is not part of the firmware image.
 
+It runs on the same runtime as the firmware (`esp32::Runtime`): the control loop on
+core 1, the Wi-Fi access point and TCP command link on core 0. The serial console and
+a network client therefore drive the same loop.
+
 Use it to check that the tick runs commands, modes, trajectories, and faults on real
 hardware, at the real rate, with the real servo's response.
 
@@ -17,14 +21,23 @@ As the [servo bench](../servo/README.md#wiring): control (white) on GPIO 18, fee
 
 ## Build and run
 
+Prerequisite: `telescope/sdkconfig.local` with the Wi-Fi credentials, as for the firmware
+(see [../../README.md](../../README.md)); the build fails without it.
+
 From this directory, in an ESP-IDF shell:
 
 ```bash
 idf.py -B build build flash monitor
 ```
 
-Commands are intents: each prints `sent,<tag>,<what>`, and the tick that decides it
-prints `result,<tag>,ok` or `result,<tag>,<reason>`. Mode changes print
+To drive it over Wi-Fi, join the bench's access point and, from `telescope/`, run
+`python3 tools/link_client.py --motion`. The matching `result,<tag>,...` lines print on
+the console; network requests use tags below 0x80000000.
+
+Console commands are intents: each prints `sent,<tag>,<what>`, with tags from 0x80000001
+up (local tags, never sent to the network), and the tick that decides it prints
+`result,<tag>,ok` or `result,<tag>,<reason>`. `sent` is `busy` if the runtime's intent
+queue is full. Mode changes print
 `mode,<mode>,<fault cause>`. Angles are shaft degrees (gear ratio 1). Caps: az 90°/s
 and 180°/s², el and focus 30°/s and 60°/s².
 
@@ -40,7 +53,7 @@ and 180°/s², el and focus 30°/s and 60°/s².
 | `focus <deg>`, `jog <deg>` | Focus go-to or jog (virtual axis) |
 | `tube <deg>` | Tube elevation the IMU reports (default 45; horizon at 10, release at 12) |
 | `imu ok\|bad` | IMU plausibility; `bad` for over 0.5 s faults |
-| `link up\|silent\|down` | Link state the supervisor sees |
+| `link auto\|up\|silent\|down` | Link state the supervisor sees: `auto` (default) follows the real Wi-Fi link, the rest override it. With no client, `auto` means disconnected, so Manual drops to Hold; use `link up` for console-only runs |
 | `stream <hz>`, `status` | CSV rows |
 
 CSV columns: `t_ms, mode, az_deg, az_sp, az_dps, az_pulse, az_ok, el_deg, el_sp,
@@ -67,12 +80,15 @@ focus_deg, focus_sp, buffered, to_end_ms, tick_us`. `*_sp` is the shaped setpoin
 6. **Feedback fault.** `rate 30`, then pull the yellow wire: `mode,fault,feedback_lost_az`
    in the same row the angle stops updating, and pulses stop. `clear` while it is out →
    `fault_active`; reconnect, `clear` → `mode,hold`.
-7. **Link loss.** `rate 30`, `link down`: `mode,hold`. `link up`.
+7. **Link loss.** `link up`, `rate 30`, `link down`: `mode,hold`. `link up`. With no client, `link auto` gives the same `hold`.
 8. **Horizon.** `rate 0 -10` (el down), `tube 9`: `el_sp` stops moving down at once
    while az is free; `tube 13` releases it.
 9. **Focus.** `focus 90`, `jog -45`: the virtual focus axis moves in Hold and settles.
 
 ## Measured (2026-12-03, one Feedback 360 on az; el and focus virtual)
+
+These results predate the shared runtime: the bench then ran its own control task, and
+`link` defaulted to up. Rerun the checks (with `link up`) before relying on them.
 
 | Check | Result |
 | --- | --- |
