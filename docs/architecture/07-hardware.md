@@ -15,6 +15,17 @@ software architecture assumes.
 | Camera | ArduCAM (OV2640) | SPI (data/FIFO) + I2C (sensor regs) | Live view, stills |
 | Controller | ESP32 | — | Firmware, Wi-Fi access point |
 
+Provisional pins in `telescope/main/main.cpp` (all three servos on MCPWM group 0, one
+shared capture timer; switches wired to ground, internal pull-up):
+
+| Signal | GPIO |
+| --- | --- |
+| Azimuth control / feedback | 18 / 19 |
+| Elevation control / feedback | 25 / 26 |
+| Focus control / feedback | 27 / 13 |
+| Elevation limit low / high | 32 / 33 |
+| Focus limit low / high | 4 / 5 |
+
 Assumptions the software relies on:
 
 - Gear ratio of each axis is known and fixed (set in the telescope config).

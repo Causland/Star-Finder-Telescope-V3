@@ -143,6 +143,18 @@ Edits to `sdkconfig.defaults` do not reach an existing build: the generated
 `sdkconfig.local` (see Setup) is read after `sdkconfig.defaults` and holds only the Wi-Fi
 credentials.
 
+## Test client
+
+`tools/link_client.py` checks the command link against a running telescope. Join the
+telescope's Wi-Fi (the SSID and password set in `sdkconfig.local`), then:
+
+```sh
+python3 tools/link_client.py [--host 192.168.4.1] [--port 8000] [--motion]
+```
+
+It needs `protoc` and the Python `protobuf` package, and exits non-zero on the first
+failed check. `--motion` adds manual-move and trajectory checks, for the control bench.
+
 ## Editor setup (clangd)
 
 `.clangd` points clangd at the right compile database for each directory:

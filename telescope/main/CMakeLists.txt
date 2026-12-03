@@ -3,7 +3,9 @@ idf_component_register(SRCS main.cpp
                        PRIV_REQUIRES
                          # ESP-IDF
                          esp_app_format
+                         esp_driver_mcpwm
                          log
                          # Project
                          core
-                         platform_esp32)
+                         platform_esp32
+                         runtime)

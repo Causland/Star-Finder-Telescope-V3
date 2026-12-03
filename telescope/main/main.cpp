@@ -1,18 +1,178 @@
 /// @file
 /// ESP32 entry point and composition root.
 
-#include "core/core.hpp"
+#include "core/axis/axis.hpp"
+#include "core/control/control_loop.hpp"
+#include "core/dispatch/command_dispatcher.hpp"
+#include "core/link_state.hpp"
+#include "core/supervisor/safety_supervisor.hpp"
+#include "esp32/gpio_digital_input.hpp"
+#include "esp32/mcpwm_pulse_capture.hpp"
+#include "esp32/mcpwm_pwm_output.hpp"
+#include "esp32/runtime.hpp"
+#include "esp32/wifi_ap.hpp"
 
+#include <driver/mcpwm_cap.h>
 #include <esp_app_desc.h>
+#include <esp_check.h>
 #include <esp_log.h>
+
+#include <cstdint>
+#include <span>
 
 namespace
 {
 constexpr const char* TAG = "main";
+
+/// Provisional wiring; docs/architecture/07-hardware.md lists it.
+namespace pins
+{
+constexpr int AZ_CONTROL{18};
+constexpr int AZ_FEEDBACK{19};
+constexpr int EL_CONTROL{25};
+constexpr int EL_FEEDBACK{26};
+constexpr int FOCUS_CONTROL{27};
+constexpr int FOCUS_FEEDBACK{13};
+constexpr int EL_LOW_SWITCH{32};
+constexpr int EL_HIGH_SWITCH{33};
+constexpr int FOCUS_LOW_SWITCH{4};
+constexpr int FOCUS_HIGH_SWITCH{5};
+} // namespace pins
+
+/// MCPWM group shared by every axis.
+constexpr int MCPWM_GROUP{0};
+
+// Provisional configuration: the servo bench calibration on every axis (gear ratio 1). The
+// config store's defaults replace these.
+
+/// Every axis: the bench servo (see bench/common/include/bench/bench.hpp).
+constexpr core::AxisConfig_t AXIS_CONFIG{
+    .feedback = {.dutyMin = 0.029,
+                 .dutyMax = 0.971,
+                 .periodMinUs = 950,
+                 .periodMaxUs = 1250,
+                 .staleTimeoutUs = 20'000,
+                 .maxShaftSpeedDps = 900.0},
+    .pid = {.kP = 0.01, .kD = 0.0005, .integralLimit = 0.2, .derivativeFilterUs = 20'000},
+    .output = {.centerUs = 1506,
+               .deadbandUs = 30,
+               .maxOffsetUs = 220,
+               .minSpeedDps = 45.0,
+               .maxSpeedDps = 710.0},
+    .gearRatio = 1.0,
+    .reversed = false,
+    .holdBandDeg = 3.0,
+};
+
+/// Shaper settle tolerance: the hold band.
+constexpr core::ShaperConfig_t SHAPER_CONFIG{.settleToleranceDeg = AXIS_CONFIG.holdBandDeg};
+
+/// Control loop configuration (bench values, provisional).
+constexpr core::ControlLoopConfig_t CONFIG{
+    .supervisor = {.horizonLimitDeg = 10.0,
+                   .horizonHysteresisDeg = 2.0,
+                   .caps = {{{.maxRateDps = 90.0, .maxAccelDps2 = 180.0},
+                             {.maxRateDps = 30.0, .maxAccelDps2 = 60.0},
+                             {.maxRateDps = 30.0, .maxAccelDps2 = 60.0}}},
+                   .imuImplausibleTimeoutUs = 500'000,
+                   .settleTimeoutUs = 5'000'000},
+    .axes = {AXIS_CONFIG, AXIS_CONFIG, AXIS_CONFIG},
+    .shapers = {SHAPER_CONFIG, SHAPER_CONFIG, SHAPER_CONFIG},
+};
+
+/// Name of a mode, for logging.
+const char* modeName(core::Mode mode)
+{
+  switch (mode)
+  {
+  case core::Mode::HOLD:
+    return "hold";
+  case core::Mode::MANUAL:
+    return "manual";
+  case core::Mode::TRAJECTORY:
+    return "trajectory";
+  case core::Mode::FAULT:
+    return "fault";
+  case core::Mode::UPDATING:
+    return "updating";
+  }
+  return "unknown";
+}
+
+/// The application's per-tick hooks: no IMU or OTA yet, and mode changes are logged.
+class MainHooks final : public esp32::ControlHooks
+{
+public:
+  core::TickInputs_t inputs(uint64_t /*nowUs*/, core::LinkState link) override
+  {
+    return {.link = link, .otaFailed = false, .tubeElevationDeg = 0.0, .imuPlausible = false};
+  }
+
+  void ticked(const core::ControlSnapshot_t& snapshot,
+              std::span<const core::IntentResult_t> /*results*/) override
+  {
+    if (snapshot.supervisor.mode != m_lastMode)
+    {
+      m_lastMode = snapshot.supervisor.mode;
+      ESP_LOGI(TAG, "mode %s", modeName(m_lastMode));
+    }
+  }
+
+private:
+  core::Mode m_lastMode{core::Mode::HOLD}; ///< Last mode logged; control task only.
+};
 } // namespace
 
 /// ESP-IDF application entry point, called once the scheduler is running.
+// NOLINTBEGIN(misc-const-correctness): ESP_ERROR_CHECK declares a non-const local.
 extern "C" void app_main()
 {
-  ESP_LOGI(TAG, "Telescope firmware %s", esp_app_get_description()->version);
+  const char* version = esp_app_get_description()->version;
+  ESP_LOGI(TAG, "Telescope firmware %s", version);
+
+  static esp32::McpwmPwmOutput azPwm{pins::AZ_CONTROL, MCPWM_GROUP};
+  static esp32::McpwmPwmOutput elPwm{pins::EL_CONTROL, MCPWM_GROUP};
+  static esp32::McpwmPwmOutput focusPwm{pins::FOCUS_CONTROL, MCPWM_GROUP};
+  ESP_ERROR_CHECK(azPwm.init());
+  ESP_ERROR_CHECK(elPwm.init());
+  ESP_ERROR_CHECK(focusPwm.init());
+
+  mcpwm_cap_timer_handle_t captureTimer{};
+  mcpwm_capture_timer_config_t timerConfig{};
+  timerConfig.group_id = MCPWM_GROUP;
+  timerConfig.clk_src = MCPWM_CAPTURE_CLK_SRC_DEFAULT;
+  ESP_ERROR_CHECK(mcpwm_new_capture_timer(&timerConfig, &captureTimer));
+  static esp32::McpwmPulseCapture azCapture{pins::AZ_FEEDBACK, captureTimer};
+  static esp32::McpwmPulseCapture elCapture{pins::EL_FEEDBACK, captureTimer};
+  static esp32::McpwmPulseCapture focusCapture{pins::FOCUS_FEEDBACK, captureTimer};
+  ESP_ERROR_CHECK(azCapture.init());
+  ESP_ERROR_CHECK(elCapture.init());
+  ESP_ERROR_CHECK(focusCapture.init());
+  ESP_ERROR_CHECK(mcpwm_capture_timer_enable(captureTimer));
+  ESP_ERROR_CHECK(mcpwm_capture_timer_start(captureTimer));
+
+  static esp32::GpioDigitalInput elLow{pins::EL_LOW_SWITCH};
+  static esp32::GpioDigitalInput elHigh{pins::EL_HIGH_SWITCH};
+  static esp32::GpioDigitalInput focusLow{pins::FOCUS_LOW_SWITCH};
+  static esp32::GpioDigitalInput focusHigh{pins::FOCUS_HIGH_SWITCH};
+  ESP_ERROR_CHECK(elLow.init());
+  ESP_ERROR_CHECK(elHigh.init());
+  ESP_ERROR_CHECK(focusLow.init());
+  ESP_ERROR_CHECK(focusHigh.init());
+
+  static core::ControlLoop loop{CONFIG,
+                                {.az = {.capture = azCapture, .pwm = azPwm},
+                                 .el = {.capture = elCapture, .pwm = elPwm},
+                                 .focus = {.capture = focusCapture, .pwm = focusPwm},
+                                 .elLow = elLow,
+                                 .elHigh = elHigh,
+                                 .focusLow = focusLow,
+                                 .focusHigh = focusHigh}};
+  static MainHooks hooks;
+  static core::CommandDispatcher dispatcher{version};
+  static esp32::Runtime runtime{loop, hooks, dispatcher};
+
+  esp32::startWifiAp();
+  runtime.start();
 }
+// NOLINTEND(misc-const-correctness)
