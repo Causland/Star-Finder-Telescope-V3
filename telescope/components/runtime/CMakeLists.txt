@@ -5,7 +5,7 @@
 #   - by ESP-IDF (idf.py) as a regular component;
 #   - by the host project (host/CMakeLists.txt) as a plain static library.
 set(runtime_include_dirs include)
-set(runtime_srcs src/command_server.cpp src/network_loop.cpp)
+set(runtime_srcs src/command_server.cpp src/control_runner.cpp src/network_loop.cpp)
 
 if(ESP_PLATFORM)
   idf_component_register(SRCS ${runtime_srcs} INCLUDE_DIRS ${runtime_include_dirs} REQUIRES core lwip)
