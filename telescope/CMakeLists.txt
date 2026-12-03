@@ -5,6 +5,13 @@
 # The following lines of boilerplate have to be in this exact order for ESP-IDF.
 cmake_minimum_required(VERSION 3.22)
 
+# Wi-Fi credentials live in the gitignored sdkconfig.local (see README.md). It is added only
+# when present, so a build without it reaches the password check in wifi_ap.cpp.
+set(SDKCONFIG_DEFAULTS "sdkconfig.defaults")
+if(EXISTS ${CMAKE_CURRENT_LIST_DIR}/sdkconfig.local)
+  set(SDKCONFIG_DEFAULTS "sdkconfig.defaults;sdkconfig.local")
+endif()
+
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 # Build only main and the components it requires (directly or transitively).
 idf_build_set_property(MINIMAL_BUILD ON)

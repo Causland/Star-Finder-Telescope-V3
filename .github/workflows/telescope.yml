@@ -104,6 +104,14 @@ jobs:
         run: |
           cmake -S host -B build/host -G Ninja
           cmake --build build/host
+      # The firmware build needs sdkconfig.local (gitignored, see telescope/README.md). These
+      # are placeholders so CI can compile: NOT a credential, and never flashed to a telescope.
+      - name: Write placeholder Wi-Fi settings
+        run: |
+          cat > sdkconfig.local <<'EOF'
+          CONFIG_TELESCOPE_WIFI_SSID="StarFinder-CI"
+          CONFIG_TELESCOPE_WIFI_PASSWORD="ci-placeholder-not-a-credential"
+          EOF
       # ESP-IDF is activated only inside this step: activation puts Espressif's clang-tidy
       # first on PATH, which cannot analyse the host build (see tools/clang-tidy.sh).
       - name: Build firmware

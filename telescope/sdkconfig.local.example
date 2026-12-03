@@ -1,0 +1,6 @@
+# Wi-Fi credentials of the telescope's access point. Copy this file to sdkconfig.local
+# (gitignored, never commit it) and replace SET-ME with a password of 8 to 63 characters;
+# until then the build fails. Then run `idf.py fullclean`: an existing build/esp32/sdkconfig
+# keeps the old values.
+CONFIG_TELESCOPE_WIFI_SSID="StarFinder"
+CONFIG_TELESCOPE_WIFI_PASSWORD="SET-ME"

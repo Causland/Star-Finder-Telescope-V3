@@ -197,37 +197,40 @@ unsafe.
 **Same code in simulation:** `platform_esp32` implements `SettingsStore` with NVS;
 `host/sim` implements it with a plain file, which a scenario can pre-populate.
 
-## Execution model (open)
+## Execution model
 
-How the modules are scheduled is deliberately undecided and is future
-architecture work. Candidates:
+**Chosen: one loop per core** (D14). The ESP32 has two cores, and network work stays
+away from the control loop's core:
 
-- a single thread running a round-robin schedule of non-blocking module steps;
-- the same, expressed with C++ coroutines;
-- a small set of threads (V2's approach), only if a module genuinely needs it.
+- **Core 0, the network task:** the network loop. It accepts the ground station's
+  connection, turns command frames into intents through the dispatcher, sends responses,
+  and keeps the link state. Wi-Fi and the TCP/IP stack also run on this core (ESP-IDF's
+  default).
+- **Core 1, the control task:** the control loop's fixed-rate tick (axes, trajectory
+  executor, safety).
 
-Whatever is chosen must satisfy:
+Three hand-offs connect them:
+
+- a queue of intents to the control task (network requests, and local commands such as
+  the bench console's);
+- a queue of results back to the network task, carrying only the results of network
+  requests;
+- the link state, an atomic value the control task reads into each tick's inputs.
+
+The loops themselves (`runtime`: socket shell, network loop, control runner) are
+portable; the tasks, queues, and core pinning are a platform concern (`platform_esp32`).
+Where camera transfer and OTA run is decided when they are built, within the constraints
+below.
+
+Constraints that any change to this model must keep:
 
 - the control loop (axes + trajectory executor + safety) runs at a fixed rate with
   bounded jitter;
 - slow work (camera transfer, OTA, network I/O) never stalls the control loop;
-- the same scheduling code runs on ESP32 and in `telescope-sim`;
+- the same loop code runs on ESP32 and in `telescope-sim`; on Linux the simulator ignores
+  core pinning;
 - flash writes (`ConfigSave`, OTA) stall flash-resident code on both cores, so they
   only happen when the axes are stopped (enforced by the modes above).
-
-**Dual core.** The ESP32 has two cores, and the design should use them. Candidate
-splits:
-
-- core 0: Wi-Fi stack and networking (where ESP-IDF runs Wi-Fi by default), plus
-  camera transfer; core 1: control loop and everything else;
-- core 0: networking only; core 1: everything else, camera included.
-
-The aim is the same either way: keep network and bulk transfer work away from the
-control loop's core. Using both cores means at least one FreeRTOS task per core, so
-whichever candidate is chosen, "single thread" really means one loop per core, and
-setpoints and state cross between cores through a defined handoff (e.g. a queue or a
-double-buffered snapshot). Core pinning is a platform concern (`platform_esp32`); on Linux
-the simulator ignores it.
 
 ## Project layout
 

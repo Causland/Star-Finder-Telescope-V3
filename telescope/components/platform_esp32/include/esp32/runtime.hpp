@@ -1,0 +1,124 @@
+/// @file
+/// The ESP32 execution model: the network loop on core 0 and the control loop on core 1.
+
+#pragma once
+
+#include "core/control/control_loop.hpp"
+#include "core/dispatch/command_dispatcher.hpp"
+#include "core/link_state.hpp"
+#include "core/reject_reason.hpp"
+#include "runtime/command_server.hpp"
+#include "runtime/control_runner.hpp"
+#include "runtime/network_loop.hpp"
+
+#include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
+
+#include <atomic>
+#include <cstdint>
+#include <optional>
+#include <span>
+
+namespace esp32
+{
+
+/// What the application adds to each control tick. Both methods run on the control task.
+class ControlHooks
+{
+public:
+  ControlHooks() = default;
+  ControlHooks(const ControlHooks&) = delete;
+  ControlHooks& operator=(const ControlHooks&) = delete;
+  ControlHooks(ControlHooks&&) = delete;
+  ControlHooks& operator=(ControlHooks&&) = delete;
+
+  /// Gather this tick's inputs from outside the tick.
+  ///
+  /// @param[in] nowUs the tick's time, in µs.
+  /// @param[in] link the command link's state after the network task's latest pass.
+  ///
+  /// @return the tick's inputs.
+  virtual core::TickInputs_t inputs(uint64_t nowUs, core::LinkState link) = 0;
+
+  /// Observe a finished tick.
+  ///
+  /// @param[in] snapshot the snapshot the tick published.
+  /// @param[in] results the tick's results, local and network alike.
+  virtual void ticked(const core::ControlSnapshot_t& snapshot,
+                      std::span<const core::IntentResult_t> results) = 0;
+
+protected:
+  ~ControlHooks() = default;
+};
+
+/// Runs the command link and the control loop as one FreeRTOS task per core.
+///
+/// The network task (core 0) runs `runtime::NetworkLoop`; the control task (core 1) runs the
+/// control loop at 100 Hz through `runtime::ControlRunner`. Intents cross to the control task
+/// in one queue, results of network requests cross back in another, and the link state is an
+/// atomic the control task reads each tick. It holds the socket buffers, so give it static
+/// storage.
+class Runtime
+{
+public:
+  /// Describe the runtime; nothing runs until `start`.
+  ///
+  /// @param[in] loop the control loop; used only by the control task from `start` on.
+  /// @param[in] hooks the application's tick hooks.
+  /// @param[in] dispatcher the request handler; used only by the network task.
+  ///
+  /// All three must outlive the runtime.
+  Runtime(core::ControlLoop& loop, ControlHooks& hooks, core::CommandDispatcher& dispatcher);
+  Runtime(const Runtime&) = delete;
+  Runtime& operator=(const Runtime&) = delete;
+  Runtime(Runtime&&) = delete;
+  Runtime& operator=(Runtime&&) = delete;
+  ~Runtime() = default;
+
+  /// Create the queues, listen on `runtime::COMMAND_PORT`, and start both tasks. Call once,
+  /// after `startWifiAp`; aborts on any error. The runtime then runs forever.
+  void start();
+
+  /// Queue a local intent for the control task. Callable from any task once `start` has
+  /// returned; never blocks.
+  ///
+  /// @param[in] intent the intent; its tag must be at least `runtime::LOCAL_TAG_BASE`, so its
+  ///            result is not sent to the network task.
+  ///
+  /// @return accepted when queued; `BUSY` when the queue is full.
+  [[nodiscard]] core::RequestResult submit(const core::Intent_t& intent);
+
+private:
+  /// FreeRTOS entry point of the network task.
+  ///
+  /// @param[in] context the runtime.
+  static void networkTask(void* context);
+
+  /// FreeRTOS entry point of the control task.
+  ///
+  /// @param[in] context the runtime.
+  static void controlTask(void* context);
+
+  /// The network task's loop; never returns.
+  [[noreturn]] void runNetwork();
+
+  /// The control task's loop; never returns.
+  [[noreturn]] void runControl();
+
+  /// Take the next waiting intent, without blocking.
+  ///
+  /// @return the intent, or none.
+  std::optional<core::Intent_t> nextIntent();
+
+  core::ControlLoop& m_loop;             ///< The control loop; control task only.
+  ControlHooks& m_hooks;                 ///< Tick hooks; control task only.
+  core::CommandDispatcher& m_dispatcher; ///< Request handling; network task only.
+  runtime::CommandServer m_server;       ///< Socket shell; network task only.
+  runtime::NetworkLoop m_network;        ///< The command link; network task only.
+  runtime::ControlRunner m_runner;       ///< Feeds intents to the loop; control task only.
+  QueueHandle_t m_intents{};             ///< Intents to the control task.
+  QueueHandle_t m_results{};             ///< Results of network requests to the network task.
+  std::atomic<core::LinkState> m_link{core::LinkState::DISCONNECTED}; ///< Latest link state.
+};
+
+} // namespace esp32

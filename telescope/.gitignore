@@ -9,6 +9,7 @@ managed_components/
 
 # Credentials never belong in the repository
 **/*secrets.h
+sdkconfig.local
 
 # Editor and language-server state
 .vscode/

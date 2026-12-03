@@ -1,0 +1,228 @@
+/// @file
+/// The ESP32 execution model: the network loop on core 0 and the control loop on core 1.
+
+#include "esp32/runtime.hpp"
+
+#include <esp_log.h>
+#include <esp_timer.h>
+#include <freertos/task.h>
+
+#include <array>
+#include <cstddef>
+#include <cstdlib>
+#include <cstring>
+#include <expected>
+#include <type_traits>
+
+namespace esp32
+{
+
+namespace
+{
+
+/// Log tag for the runtime.
+constexpr const char* TAG{"runtime"};
+
+/// Control loop period: 100 Hz.
+constexpr TickType_t CONTROL_PERIOD{pdMS_TO_TICKS(10)};
+
+/// Longest the network task blocks in one pass, in ms: bounds how late the link monitor and
+/// output flushing run when nothing arrives.
+constexpr int NETWORK_WAIT_MS{10};
+
+/// Intents waiting for the control task: room for a burst of trajectory uploads from a local
+/// console (one network request is in flight at a time).
+constexpr UBaseType_t INTENT_QUEUE_DEPTH{16};
+
+/// Results waiting for the network task. One network request is in flight at a time, so one
+/// slot is used; the rest is margin.
+constexpr UBaseType_t RESULT_QUEUE_DEPTH{4};
+
+constexpr BaseType_t CONTROL_CORE{1};       ///< Control task's core.
+constexpr UBaseType_t CONTROL_PRIORITY{10}; ///< Control task's priority.
+constexpr uint32_t CONTROL_STACK{8192};     ///< Control task's stack, in bytes.
+constexpr BaseType_t NETWORK_CORE{0};       ///< Network task's core, beside Wi-Fi and TCP/IP.
+constexpr UBaseType_t NETWORK_PRIORITY{5};  ///< Network task's priority, below Wi-Fi and TCP/IP.
+constexpr uint32_t NETWORK_STACK{12288};    ///< Network task's stack, in bytes: holds a decoded
+                                            ///< request and an encoded response.
+
+/// A result as it crosses the results queue. FreeRTOS queues copy bytes, and
+/// `core::IntentResult_t` holds a `std::expected`, which is not trivially copyable.
+struct QueuedResult_t
+{
+  uint32_t tag{};                                      ///< The intent's tag.
+  bool accepted{};                                     ///< The intent was accepted.
+  core::RejectReason reason{core::RejectReason::BUSY}; ///< Refusal reason, if not accepted.
+  uint64_t nowUs{};                                    ///< The deciding tick's time, in µs.
+};
+
+// FreeRTOS queues copy bytes.
+static_assert(std::is_trivially_copyable_v<core::Intent_t>);
+static_assert(std::is_trivially_copyable_v<QueuedResult_t>);
+
+/// @param[in] result a tick's result.
+/// @return the result in queue form.
+QueuedResult_t toQueued(const core::IntentResult_t& result)
+{
+  return {.tag = result.tag,
+          .accepted = result.result.has_value(),
+          .reason = result.result ? core::RejectReason::BUSY : result.result.error(),
+          .nowUs = result.nowUs};
+}
+
+/// @param[in] queued a result in queue form.
+/// @return the tick's result.
+core::IntentResult_t fromQueued(const QueuedResult_t& queued)
+{
+  core::IntentResult_t result{.tag = queued.tag, .result = {}, .nowUs = queued.nowUs};
+  if (!queued.accepted)
+  {
+    result.result = std::unexpected{queued.reason};
+  }
+  return result;
+}
+
+/// The telescope clock.
+///
+/// @return µs since boot.
+uint64_t nowUs()
+{
+  return static_cast<uint64_t>(esp_timer_get_time());
+}
+
+} // namespace
+
+Runtime::Runtime(core::ControlLoop& loop, ControlHooks& hooks, core::CommandDispatcher& dispatcher)
+    : m_loop{loop}, m_hooks{hooks}, m_dispatcher{dispatcher}, m_network{m_server, dispatcher},
+      m_runner{loop}
+{
+}
+
+void Runtime::start()
+{
+  m_intents = xQueueCreate(INTENT_QUEUE_DEPTH, sizeof(core::Intent_t));
+  m_results = xQueueCreate(RESULT_QUEUE_DEPTH, sizeof(QueuedResult_t));
+  if (m_intents == nullptr || m_results == nullptr)
+  {
+    ESP_LOGE(TAG, "cannot create the runtime queues");
+    std::abort();
+  }
+
+  if (const std::expected<void, int> listening{m_server.listen(runtime::COMMAND_PORT)}; !listening)
+  {
+    ESP_LOGE(TAG, "listen on port %u: %s", static_cast<unsigned>(runtime::COMMAND_PORT),
+             std::strerror(listening.error()));
+    std::abort();
+  }
+
+  const BaseType_t network{xTaskCreatePinnedToCore(&Runtime::networkTask, "network", NETWORK_STACK,
+                                                   this, NETWORK_PRIORITY, nullptr, NETWORK_CORE)};
+  const BaseType_t control{xTaskCreatePinnedToCore(&Runtime::controlTask, "control", CONTROL_STACK,
+                                                   this, CONTROL_PRIORITY, nullptr, CONTROL_CORE)};
+  if (network != pdPASS || control != pdPASS)
+  {
+    ESP_LOGE(TAG, "cannot create the runtime tasks");
+    std::abort();
+  }
+  ESP_LOGI(TAG, "listening on port %u", static_cast<unsigned>(runtime::COMMAND_PORT));
+}
+
+core::RequestResult Runtime::submit(const core::Intent_t& intent)
+{
+  if (xQueueSend(m_intents, &intent, 0) != pdTRUE)
+  {
+    return std::unexpected{core::RejectReason::BUSY};
+  }
+  return {};
+}
+
+void Runtime::networkTask(void* context)
+{
+  static_cast<Runtime*>(context)->runNetwork();
+}
+
+void Runtime::controlTask(void* context)
+{
+  static_cast<Runtime*>(context)->runControl();
+}
+
+/// @details While a request is in flight or a response is still going out, the pass waits on
+/// the results queue rather than the socket, so the result is answered as soon as it arrives;
+/// otherwise it waits on the socket and then collects any results without blocking. Either
+/// wait ends within `NETWORK_WAIT_MS`, so the task never spins.
+void Runtime::runNetwork()
+{
+  std::array<core::IntentResult_t, RESULT_QUEUE_DEPTH> results{};
+  QueuedResult_t queued{};
+  for (;;)
+  {
+    std::size_t count{};
+    if (m_dispatcher.inFlight() || m_server.sending())
+    {
+      if (xQueueReceive(m_results, &queued, pdMS_TO_TICKS(NETWORK_WAIT_MS)) == pdTRUE)
+      {
+        results.at(count) = fromQueued(queued);
+        ++count;
+      }
+    }
+    else
+    {
+      m_server.wait(NETWORK_WAIT_MS);
+    }
+    while (count < results.size() && xQueueReceive(m_results, &queued, 0) == pdTRUE)
+    {
+      results.at(count) = fromQueued(queued);
+      ++count;
+    }
+
+    const uint64_t now{nowUs()};
+    if (const std::optional<core::Intent_t> intent{
+            m_network.step(now, std::span{results}.first(count))})
+    {
+      if (xQueueSend(m_intents, &*intent, 0) != pdTRUE)
+      {
+        m_network.busy(now);
+      }
+    }
+    m_link.store(m_network.snapshot().state);
+  }
+}
+
+/// @details A result that does not fit the results queue is dropped. That cannot happen: one
+/// network request is in flight at a time, and local results never go to the queue.
+void Runtime::runControl()
+{
+  TickType_t wake{xTaskGetTickCount()};
+  for (;;)
+  {
+    if (xTaskDelayUntil(&wake, CONTROL_PERIOD) == pdFALSE)
+    {
+      m_loop.noteOverrun();
+    }
+    const uint64_t now{nowUs()};
+    const core::TickInputs_t inputs{m_hooks.inputs(now, m_link.load())};
+    const std::span<const core::IntentResult_t> results{
+        m_runner.tick(now, inputs, [this] { return nextIntent(); })};
+    for (const core::IntentResult_t& result : results)
+    {
+      if (runtime::isNetworkTag(result.tag))
+      {
+        const QueuedResult_t queued{toQueued(result)};
+        (void)xQueueSend(m_results, &queued, 0);
+      }
+    }
+    m_hooks.ticked(m_loop.snapshot(), results);
+  }
+}
+
+std::optional<core::Intent_t> Runtime::nextIntent()
+{
+  core::Intent_t intent;
+  if (xQueueReceive(m_intents, &intent, 0) != pdTRUE)
+  {
+    return std::nullopt;
+  }
+  return intent;
+}
+
+} // namespace esp32

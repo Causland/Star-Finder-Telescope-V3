@@ -113,17 +113,21 @@ review; change freely.
 - Manual focus now; autofocus later on the ground station using camera sharpness.
   Positional focus commands mean autofocus needs no firmware change.
 
-### D14. Firmware layering — Proposed; execution model — Open
+### D14. Firmware layering — Proposed; execution model — Decided
 
 - Portable `core` + hardware interfaces + per-platform implementations; composition
   root in `main`. Replaces V2's global task registry.
-- Scheduling (single-thread round robin, C++ coroutines, or a few threads) is left
-  open as future architecture work. Constraints are recorded in 02.
-- Use both ESP32 cores: networking (and possibly camera transfer) on one, control
-  loop and the rest on the other. Exact split is open.
-- Constraint recorded after design review: two cores means at least one FreeRTOS
-  task per core, so any candidate needs a defined cross-core handoff of setpoints and
-  state; "single thread" means one loop per core.
+- **Execution model, chosen:** one loop per core. Core 0 runs the network task (the
+  network loop, beside Wi-Fi and TCP/IP); core 1 runs the control task (the fixed-rate
+  control tick). Intents cross to core 1 in one queue, results of network
+  requests cross back in another, and the link state is an atomic the control task reads
+  each tick. Details and constraints in 02.
+- **Considered:** a single thread running a round-robin schedule of non-blocking steps;
+  the same with C++ coroutines; a small set of threads per module (V2's approach). Two
+  cores need at least one FreeRTOS task each anyway, so "single thread" became one loop
+  per core with a defined handoff.
+- The loops are portable (`runtime`); tasks, queues, and pinning live in `platform_esp32`,
+  so the simulator runs the same loops without them.
 
 ### D15. Persistent JSON config on the telescope — Decided
 

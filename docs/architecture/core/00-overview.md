@@ -8,8 +8,9 @@ is expected to change, and how each part is tested. They stop short of class and
 method definitions; signatures appear only as sketches for the
 [hardware interfaces](hardware-interfaces.md).
 
-The execution model (threads, round robin, coroutines, core split) stays **open**
-(D14). Every contract here holds under any of the candidates.
+The execution model is one loop per core (D14,
+[02](../02-telescope-firmware.md#execution-model)), but no contract here depends on it:
+each holds under any scheduling.
 
 ## Components
 

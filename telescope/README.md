@@ -48,6 +48,22 @@ target on-device Unity tests. Unit tests here run on the host, so they live in `
 
 ## Setup
 
+### Required: Wi-Fi credentials
+
+The telescope opens its own WPA2 Wi-Fi network for the ground station. Its name and
+password come from `sdkconfig.local`, which is gitignored and must never be committed:
+
+```bash
+cp sdkconfig.local.example sdkconfig.local
+# Edit sdkconfig.local: set CONFIG_TELESCOPE_WIFI_PASSWORD (8 to 63 characters)
+idf.py fullclean
+```
+
+Without it, or with a password shorter than 8 characters, every ESP-IDF build (firmware
+and benches) stops with a message naming `sdkconfig.local`. After creating or changing it,
+run `idf.py fullclean` (and in each bench directory you build): an existing
+`build/esp32/sdkconfig` keeps the old values.
+
 ### ESP-IDF (Ubuntu / WSL)
 
 ESP-IDF v6 installs through the ESP-IDF Installation Manager (EIM):
@@ -123,6 +139,9 @@ save-defconfig` also works, but it rewrites the file and drops the comments.
 Edits to `sdkconfig.defaults` do not reach an existing build: the generated
 `sdkconfig` already holds a value for every option and wins. After editing, run
 `idf.py fullclean` (or delete `build/esp32/sdkconfig`) before building.
+
+`sdkconfig.local` (see Setup) is read after `sdkconfig.defaults` and holds only the Wi-Fi
+credentials.
 
 ## Editor setup (clangd)
 

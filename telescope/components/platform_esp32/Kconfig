@@ -1,0 +1,18 @@
+menu "Star Finder telescope"
+
+    config TELESCOPE_WIFI_SSID
+        string "Wi-Fi access point SSID"
+        default "StarFinder"
+        help
+            Name of the Wi-Fi network the telescope opens for the ground station
+            (1 to 32 characters).
+
+    config TELESCOPE_WIFI_PASSWORD
+        string "Wi-Fi access point password"
+        default ""
+        help
+            WPA2 password of the telescope's Wi-Fi network (8 to 63 characters).
+            Set it in telescope/sdkconfig.local, which is gitignored; never commit it.
+            The build fails while it is shorter than 8 characters.
+
+endmenu

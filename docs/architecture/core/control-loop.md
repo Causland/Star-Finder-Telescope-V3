@@ -10,8 +10,8 @@ consistent set of snapshots. It is the only place that knows the order of a tick
 
 It does not decide anything itself (the [safety supervisor](safety-supervisor.md)
 decides), and it does not schedule itself: whatever runs the tick (thread, loop,
-coroutine) is outside it. The execution model stays open
-([02](../02-telescope-firmware.md#execution-model-open), D14).
+coroutine) is outside it. On the ESP32 the control task runs it
+([02](../02-telescope-firmware.md#execution-model), D14).
 
 ## Owned state
 

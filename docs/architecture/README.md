@@ -14,7 +14,7 @@ built.
 | Doc | Covers |
 | --- | --- |
 | [01-system-overview.md](01-system-overview.md) | The three parts, who owns what, end-to-end flow |
-| [02-telescope-firmware.md](02-telescope-firmware.md) | ESP32 firmware: layers, modules, safety, execution model (open) |
+| [02-telescope-firmware.md](02-telescope-firmware.md) | ESP32 firmware: layers, modules, safety, execution model |
 | [core/00-overview.md](core/00-overview.md) | Firmware application core: component contracts, control tick, command dispatch, modes, testability |
 | [03-ground-station.md](03-ground-station.md) | Rust desktop app: crates, modules, Skyfield via PyO3 |
 | [04-communication.md](04-communication.md) | Wi-Fi link, channels, protobuf, message families |
