@@ -11,20 +11,6 @@ namespace
 {
 /// The refusal for a request not allowed in the current mode.
 const std::unexpected<RejectReason> WRONG_MODE{RejectReason::WRONG_MODE};
-
-/// A permit that lets an axis move both ways within its caps.
-///
-/// @param[in] caps the axis's caps.
-///
-/// @return the permit.
-Permit_t movePermit(const AxisCaps_t& caps)
-{
-  return {.outputsOff = false,
-          .allowPositive = true,
-          .allowNegative = true,
-          .maxRateDps = caps.maxRateDps,
-          .maxAccelDps2 = caps.maxAccelDps2};
-}
 } // namespace
 
 SafetySupervisor::SafetySupervisor(const SupervisorConfig_t& config) : m_config{config} {}
@@ -43,7 +29,7 @@ void SafetySupervisor::apply(const SupervisorConfig_t& config)
 /// 3. Requests, in queue order, each against the mode left by the one before. A request
 ///    in the same tick as a new fault is therefore decided in Fault.
 /// 4. Permits from the final mode.
-SupervisorOutputs_t SafetySupervisor::step(uint64_t nowUs, const SupervisorInputs_t& inputs)
+SupervisorOutputs_t SafetySupervisor::step(uint64_t nowUs, const SupervisorInputs& inputs)
 {
   assert(inputs.requests.size() <= MAX_REQUESTS_PER_STEP); // bounded by the intent queue
 
@@ -51,8 +37,7 @@ SupervisorOutputs_t SafetySupervisor::step(uint64_t nowUs, const SupervisorInput
 
   updateImu(nowUs, inputs);
   const std::optional<FaultReason_t> fault{activeFault(nowUs, inputs)};
-  const bool canFault{m_mode == Mode::HOLD || m_mode == Mode::MANUAL || m_mode == Mode::TRAJECTORY};
-  if (fault && canFault)
+  if (fault && isOperating(m_mode))
   {
     m_faultReason = fault;
     changeMode(Mode::FAULT, out);
@@ -76,7 +61,7 @@ SupervisorOutputs_t SafetySupervisor::step(uint64_t nowUs, const SupervisorInput
 /// @details While the IMU is implausible the horizon rule acts as if the tube is at the
 /// limit, so the latch is set and stays set until a plausible reading is above the limit
 /// plus the hysteresis band.
-void SafetySupervisor::updateImu(uint64_t nowUs, const SupervisorInputs_t& inputs)
+void SafetySupervisor::updateImu(uint64_t nowUs, const SupervisorInputs& inputs)
 {
   if (inputs.imuPlausible)
   {
@@ -100,7 +85,7 @@ void SafetySupervisor::updateImu(uint64_t nowUs, const SupervisorInputs_t& input
 /// @details Order, first match wins: feedback lost (az, el, focus), IMU implausible,
 /// limit switch stuck (az, el, focus; az has no switches).
 std::optional<FaultReason_t> SafetySupervisor::activeFault(uint64_t nowUs,
-                                                           const SupervisorInputs_t& inputs) const
+                                                           const SupervisorInputs& inputs) const
 {
   for (std::size_t i{}; i < AXIS_COUNT; ++i)
   {
@@ -131,7 +116,7 @@ std::optional<FaultReason_t> SafetySupervisor::activeFault(uint64_t nowUs,
 /// az and el have settled or the settle timeout after the last point has passed, so a
 /// trajectory always ends even if a point is unreachable. Link loss ends Manual but not
 /// Trajectory, which runs to its buffer end.
-void SafetySupervisor::applyAutomaticTransitions(uint64_t nowUs, const SupervisorInputs_t& inputs,
+void SafetySupervisor::applyAutomaticTransitions(uint64_t nowUs, const SupervisorInputs& inputs,
                                                  SupervisorOutputs_t& out)
 {
   const bool linkLost{inputs.link != LinkState::CONNECTED};
@@ -167,7 +152,7 @@ void SafetySupervisor::applyAutomaticTransitions(uint64_t nowUs, const Superviso
 /// @details One case per request; each lists the modes from the transition and gate
 /// tables in docs/architecture/core/safety-supervisor.md. A request not listed for a mode
 /// is refused with `WRONG_MODE`.
-RequestResult SafetySupervisor::decide(SupervisorRequest request, const SupervisorInputs_t& inputs,
+RequestResult SafetySupervisor::decide(SupervisorRequest request, const SupervisorInputs& inputs,
                                        const std::optional<FaultReason_t>& fault,
                                        SupervisorOutputs_t& out)
 {
@@ -267,7 +252,7 @@ RequestResult SafetySupervisor::decide(SupervisorRequest request, const Supervis
     return WRONG_MODE;
 
   case SupervisorRequest::FOCUS_MOVE:
-    if (m_mode != Mode::HOLD && m_mode != Mode::MANUAL && m_mode != Mode::TRAJECTORY)
+    if (!isOperating(m_mode))
     {
       return WRONG_MODE;
     }
@@ -295,23 +280,23 @@ void SafetySupervisor::changeMode(Mode next, SupervisorOutputs_t& out)
 
 /// @details The permit table, then the switch gate and the horizon rule on top. Both only
 /// remove directions, so they cannot turn an "outputs off" permit into motion.
-std::array<Permit_t, AXIS_COUNT> SafetySupervisor::permits(const SupervisorInputs_t& inputs) const
+std::array<Permit_t, AXIS_COUNT> SafetySupervisor::permits(const SupervisorInputs& inputs) const
 {
   std::array<Permit_t, AXIS_COUNT> result{};
-  Permit_t& az{result.at(index(AxisId::AZ))};
-  Permit_t& el{result.at(index(AxisId::EL))};
-  Permit_t& focus{result.at(index(AxisId::FOCUS))};
+  Permit_t& az{result.at(AZ)};
+  Permit_t& el{result.at(EL)};
+  Permit_t& focus{result.at(FOCUS)};
 
   switch (m_mode)
   {
   case Mode::HOLD:
-    focus = movePermit(m_config.caps.at(index(AxisId::FOCUS)));
+    focus = movePermit(m_config.caps.at(FOCUS));
     break;
   case Mode::MANUAL:
   case Mode::TRAJECTORY:
-    az = movePermit(m_config.caps.at(index(AxisId::AZ)));
-    el = movePermit(m_config.caps.at(index(AxisId::EL)));
-    focus = movePermit(m_config.caps.at(index(AxisId::FOCUS)));
+    az = movePermit(m_config.caps.at(AZ));
+    el = movePermit(m_config.caps.at(EL));
+    focus = movePermit(m_config.caps.at(FOCUS));
     break;
   case Mode::FAULT:
   case Mode::UPDATING:

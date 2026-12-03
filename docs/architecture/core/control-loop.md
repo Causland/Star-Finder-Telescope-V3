@@ -40,7 +40,7 @@ Order within a tick:
    ([link](link.md)), OTA session state ([OTA](ota.md)). Everything after this step
    sees this tick's measurements, so lost feedback stops the outputs in the same
    tick.
-3. **Supervisor step.** `step(now, SupervisorInputs_t)` decides the held intents with
+3. **Supervisor step.** `step(now, SupervisorInputs)` decides the held intents with
    this tick's inputs → mode, fault reason, permits, intent decisions, clear flags.
 4. **Apply decisions.** For each accepted intent, call its second owner in a fixed
    order: manual control (`set`/`clear`), focus control (`set`), config store
@@ -168,8 +168,8 @@ with an ideal plant: each axis's feedback reads its previous shaped position):
   its result carries tick N's `now`;
 - feedback lost in tick N's sample → Fault and `stop()` in tick N, not N+1;
 - two-owner sequencing: `ManualMove` refused by the supervisor never reaches manual
-  control; accepted `OtaBegin` calls OTA `start` in the same tick and its result is
-  the response; `ClearFault` is decided with the same tick's inputs;
+  control; `ClearFault` is decided with the same tick's inputs; accepted `OtaBegin`
+  calls OTA `start` in the same tick and its result is the response (not yet: no OTA);
 - `ConfigSet` → `apply(section)` reaches the changed components before the
   supervisor step of the same tick (not yet: no config store);
 - a refused focus move in Fault leaves no target to move after `ClearFault`;

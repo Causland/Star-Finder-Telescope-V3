@@ -34,14 +34,16 @@ ImplementationFileExtensions: ['cpp']
 HeaderFilterRegex: '.*/telescope/(main|components|host)/.*'
 FormatStyle: file
 SystemHeaders: false
-# Naming rules from docs/cpp-style-guide.md. Trivial structs are the only `struct`s, so the
-# `_t` suffix applies to every struct; classes use `class`. Private and protected members
-# carry `m_`; public members (trivial struct fields) don't.
+# Naming rules from docs/cpp-style-guide.md. The `_t` suffix marks value structs only, which
+# clang-tidy cannot tell apart from other structs, so it accepts either name and leaves the
+# choice to review. Private and
+# protected members carry `m_`; public members (struct fields) don't.
 CheckOptions:
   readability-identifier-naming.NamespaceCase: lower_case
   readability-identifier-naming.ClassCase: CamelCase
   readability-identifier-naming.StructCase: CamelCase
-  readability-identifier-naming.StructSuffix: _t
+  # Value structs add `_t` to the CamelCase name.
+  readability-identifier-naming.StructIgnoredRegexp: '^[A-Z][A-Za-z0-9]*_t$'
   readability-identifier-naming.EnumCase: CamelCase
   readability-identifier-naming.UnionCase: CamelCase
   readability-identifier-naming.TypeAliasCase: CamelCase

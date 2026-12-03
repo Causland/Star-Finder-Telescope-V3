@@ -27,6 +27,16 @@ enum class Mode : uint8_t
   UPDATING,   ///< OTA in progress; every output off.
 };
 
+/// Whether a mode can move anything: Hold, Manual, or Trajectory, not Fault or Updating.
+///
+/// @param[in] mode the mode.
+///
+/// @return true in Hold, Manual, and Trajectory.
+[[nodiscard]] constexpr bool isOperating(Mode mode)
+{
+  return mode == Mode::HOLD || mode == Mode::MANUAL || mode == Mode::TRAJECTORY;
+}
+
 /// What caused a fault.
 enum class FaultKind : uint8_t
 {
@@ -41,7 +51,6 @@ struct FaultReason_t
   FaultKind kind{};           ///< The cause.
   std::optional<AxisId> axis; ///< The axis involved, or none for `IMU_IMPLAUSIBLE`.
 
-  /// Field-wise equality.
   friend bool operator==(const FaultReason_t&, const FaultReason_t&) = default;
 };
 
@@ -60,13 +69,6 @@ enum class SupervisorRequest : uint8_t
 
 /// Most requests decided in one step; equals the control loop's intent-queue capacity.
 inline constexpr std::size_t MAX_REQUESTS_PER_STEP{8};
-
-/// Speed and acceleration caps for one axis.
-struct AxisCaps_t
-{
-  double maxRateDps{};   ///< Speed cap, in °/s.
-  double maxAccelDps2{}; ///< Acceleration cap, in °/s².
-};
 
 /// The supervisor's configuration section.
 ///
@@ -89,7 +91,7 @@ struct LimitSwitches_t
 };
 
 /// Everything the supervisor reads in one step, as plain values.
-struct SupervisorInputs_t
+struct SupervisorInputs
 {
   std::array<bool, AXIS_COUNT> feedbackOk{};      ///< Per axis, from this tick's `Axis::measure`.
   std::array<LimitSwitches_t, AXIS_COUNT> limits; ///< Per axis; az has none (both false).
@@ -148,14 +150,14 @@ public:
   /// @param[in] inputs this tick's inputs; at most `MAX_REQUESTS_PER_STEP` requests.
   ///
   /// @return the decisions for this tick.
-  [[nodiscard]] SupervisorOutputs_t step(uint64_t nowUs, const SupervisorInputs_t& inputs);
+  [[nodiscard]] SupervisorOutputs_t step(uint64_t nowUs, const SupervisorInputs& inputs);
 
 private:
   /// Track how long the IMU has been implausible, and the horizon latch.
   ///
   /// @param[in] nowUs the current telescope time, in µs.
   /// @param[in] inputs this tick's inputs.
-  void updateImu(uint64_t nowUs, const SupervisorInputs_t& inputs);
+  void updateImu(uint64_t nowUs, const SupervisorInputs& inputs);
 
   /// The first fault condition active now, in the spec's order.
   ///
@@ -164,14 +166,14 @@ private:
   ///
   /// @return the active cause, or none.
   [[nodiscard]] std::optional<FaultReason_t> activeFault(uint64_t nowUs,
-                                                         const SupervisorInputs_t& inputs) const;
+                                                         const SupervisorInputs& inputs) const;
 
   /// Leave the current mode for Hold when the link, OTA, or trajectory end says so.
   ///
   /// @param[in] nowUs the current telescope time, in µs.
   /// @param[in] inputs this tick's inputs.
   /// @param[in,out] out this step's outputs; clear flags are set.
-  void applyAutomaticTransitions(uint64_t nowUs, const SupervisorInputs_t& inputs,
+  void applyAutomaticTransitions(uint64_t nowUs, const SupervisorInputs& inputs,
                                  SupervisorOutputs_t& out);
 
   /// Decide one request against the mode as it stands.
@@ -182,7 +184,7 @@ private:
   /// @param[in,out] out this step's outputs; clear flags are set.
   ///
   /// @return accepted, or the refusal reason.
-  [[nodiscard]] RequestResult decide(SupervisorRequest request, const SupervisorInputs_t& inputs,
+  [[nodiscard]] RequestResult decide(SupervisorRequest request, const SupervisorInputs& inputs,
                                      const std::optional<FaultReason_t>& fault,
                                      SupervisorOutputs_t& out);
 
@@ -197,7 +199,7 @@ private:
   /// @param[in] inputs this tick's inputs.
   ///
   /// @return one permit per axis.
-  [[nodiscard]] std::array<Permit_t, AXIS_COUNT> permits(const SupervisorInputs_t& inputs) const;
+  [[nodiscard]] std::array<Permit_t, AXIS_COUNT> permits(const SupervisorInputs& inputs) const;
 
   SupervisorConfig_t m_config;                     ///< The supervisor's configuration section.
   Mode m_mode{Mode::HOLD};                         ///< The current mode.

@@ -6,6 +6,7 @@
 #include "core/setpoint/setpoint.hpp"
 
 #include <cstdint>
+#include <optional>
 
 namespace core
 {
@@ -22,15 +23,8 @@ struct PidConfig_t
 
 /// Closes the loop from a setpoint to a measured axis angle for one continuous servo.
 ///
-/// The output is a speed command in [-1, 1]; positive drives the angle up. The integral
-/// term is clamped to `integralLimit` and does not grow while the output is saturated
-/// in the direction of the error (anti-windup). The derivative acts on the setpoint's
-/// velocity minus the measured rate, not on the change in error: a setpoint step gives no
-/// kick, and a moving setpoint is not damped.
-///
-/// Feedforward of the setpoint velocity is added by the axis, outside the controller.
-///
-/// Does not decide whether the axis may move; the axis applies the supervisor's permit.
+/// The output is a speed command in [-1, 1]; positive drives the angle up. A setpoint step
+/// gives no derivative kick. Feedforward and the supervisor's permit are the axis's job.
 class PidController
 {
 public:
@@ -60,12 +54,11 @@ public:
   void reset();
 
 private:
-  PidConfig_t m_config;    ///< Gains and limits.
-  bool m_hasLast{};        ///< True once an update has run since construction or reset.
-  uint64_t m_lastUs{};     ///< Time of the previous update, in µs.
-  double m_lastMeasDeg{};  ///< Measured angle at the previous update, in degrees.
-  double m_integralTerm{}; ///< Accumulated integral term, in command units.
-  double m_rateDps{};      ///< Filtered measured rate, in °/s.
+  PidConfig_t m_config;             ///< Gains and limits.
+  std::optional<uint64_t> m_lastUs; ///< Time of the previous update, in µs; none since reset.
+  double m_lastMeasDeg{};           ///< Measured angle at the previous update, in degrees.
+  double m_integralTerm{};          ///< Accumulated integral term, in command units.
+  double m_rateDps{};               ///< Filtered measured rate, in °/s.
 };
 
 } // namespace core

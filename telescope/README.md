@@ -23,6 +23,8 @@ telescope/
     test/               Unit tests for core (GoogleTest)
     sim/                Simulated platform + telescope-sim (added with the simulator)
   bench/servo/          Standalone ESP-IDF app: one servo on the real drivers + core::Axis
+  bench/control/        Standalone ESP-IDF app: core::ControlLoop on the real drivers
+  bench/common/         Code the bench apps share: servo config and drivers, console, CSV output
   tools/                format.sh, clang-tidy.sh, cppcheck.sh, clang_compile_db.py
   Doxyfile              API docs
   build/                All generated output (ignored by git)

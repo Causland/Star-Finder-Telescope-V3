@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <iterator>
 #include <optional>
 #include <span>
@@ -56,64 +57,6 @@ starfinder_Response accepted(uint64_t nowUs)
   return response;
 }
 
-/// A `Rejected` response.
-///
-/// @param[in] nowUs the telescope time, in µs.
-/// @param[in] reason the wire reason.
-/// @param[in] detail the field or request name, or empty; truncated to fit.
-///
-/// @return the response.
-starfinder_Response rejected(uint64_t nowUs, starfinder_RejectReason reason,
-                             std::string_view detail = {})
-{
-  starfinder_Response response{stamped(nowUs)};
-  response.which_result = starfinder_Response_rejected_tag;
-  response.result.rejected.reason = reason;
-  copyTruncated(response.result.rejected.detail, detail);
-  return response;
-}
-
-/// An `invalid` rejection naming the field that failed shape validation.
-///
-/// @param[in] nowUs the telescope time, in µs.
-/// @param[in] field the field name.
-///
-/// @return the response.
-starfinder_Response invalid(uint64_t nowUs, std::string_view field)
-{
-  return rejected(nowUs, starfinder_RejectReason_REJECT_REASON_INVALID, field);
-}
-
-/// The proto field name of a request this firmware does not implement.
-///
-/// @param[in] whichCommand the request's `which_command`.
-///
-/// @return the name, or empty for a request this firmware implements.
-std::string_view unsupportedName(pb_size_t whichCommand)
-{
-  switch (whichCommand)
-  {
-  case starfinder_Request_set_telemetry_rate_tag:
-    return "set_telemetry_rate";
-  case starfinder_Request_live_view_tag:
-    return "live_view";
-  case starfinder_Request_capture_tag:
-    return "capture";
-  case starfinder_Request_config_get_tag:
-    return "config_get";
-  case starfinder_Request_config_set_tag:
-    return "config_set";
-  case starfinder_Request_config_save_tag:
-    return "config_save";
-  case starfinder_Request_config_reset_tag:
-    return "config_reset";
-  case starfinder_Request_ota_begin_tag:
-    return "ota_begin";
-  default:
-    return {};
-  }
-}
-
 /// The wire reason with the same name as a core reason.
 ///
 /// @param[in] reason the core reason.
@@ -147,11 +90,16 @@ starfinder_RejectReason toWire(RejectReason reason)
     return starfinder_RejectReason_REJECT_REASON_BUFFER_FULL;
   case RejectReason::ID_MISMATCH:
     return starfinder_RejectReason_REJECT_REASON_ID_MISMATCH;
+  case RejectReason::BUSY:
+    return starfinder_RejectReason_REJECT_REASON_BUSY;
   }
   return starfinder_RejectReason_REJECT_REASON_UNSPECIFIED; // unreachable: every value handled
 }
 
-/// The first field of a `TrajectoryAppend` that fails shape validation.
+/// The intent for a request, or the name of its first field that fails shape validation.
+using IntentOrField = std::expected<IntentBody, std::string_view>;
+
+/// The intent for a `TrajectoryAppend`.
 ///
 /// @details
 /// Time order, points in the past, capacity, and id are the executor's checks (state),
@@ -160,119 +108,26 @@ starfinder_RejectReason toWire(RejectReason reason)
 ///
 /// @param[in] append the request.
 ///
-/// @return the field name, or none.
-std::optional<std::string_view> invalidField(const starfinder_TrajectoryAppend& append)
+/// @return the intent, or the invalid field.
+IntentOrField toIntent(const starfinder_TrajectoryAppend& append)
 {
   if (append.points_count == 0 || append.points_count > std::size(append.points))
   {
-    return "points";
+    return std::unexpected{"points"};
   }
   const std::span<const starfinder_TrajectoryPoint> points{append.points, append.points_count};
   if (!std::ranges::all_of(points, [](const auto& point) { return std::isfinite(point.az_deg); }))
   {
-    return "points.az_deg";
+    return std::unexpected{"points.az_deg"};
   }
   if (!std::ranges::all_of(points, [](const auto& point) { return std::isfinite(point.el_deg); }))
   {
-    return "points.el_deg";
+    return std::unexpected{"points.el_deg"};
   }
-  return std::nullopt;
-}
 
-/// The first field of a `ManualMove` that fails shape validation.
-///
-/// @details
-/// Rates and angles are not bounded here: the shaper caps rates, and the supervisor's
-/// permits guard angles.
-///
-/// @param[in] move the request.
-///
-/// @return the field name, or none.
-std::optional<std::string_view> invalidField(const starfinder_ManualMove& move)
-{
-  switch (move.which_move)
-  {
-  case starfinder_ManualMove_go_to_tag:
-    if (!std::isfinite(move.move.go_to.az_deg))
-    {
-      return "go_to.az_deg";
-    }
-    if (!std::isfinite(move.move.go_to.el_deg))
-    {
-      return "go_to.el_deg";
-    }
-    return std::nullopt;
-  case starfinder_ManualMove_rate_tag:
-    if (!std::isfinite(move.move.rate.az_deg_s))
-    {
-      return "rate.az_deg_s";
-    }
-    if (!std::isfinite(move.move.rate.el_deg_s))
-    {
-      return "rate.el_deg_s";
-    }
-    return std::nullopt;
-  case starfinder_ManualMove_stop_tag:
-    return std::nullopt;
-  default:
-    return "move";
-  }
-}
-
-/// The first field of a `Focus` that fails shape validation.
-///
-/// @param[in] focus the request.
-///
-/// @return the field name, or none.
-std::optional<std::string_view> invalidField(const starfinder_Focus& focus)
-{
-  switch (focus.which_move)
-  {
-  case starfinder_Focus_go_to_deg_tag:
-    return std::isfinite(focus.move.go_to_deg) ? std::nullopt
-                                               : std::optional<std::string_view>{"go_to_deg"};
-  case starfinder_Focus_jog_deg_tag:
-    return std::isfinite(focus.move.jog_deg) ? std::nullopt
-                                             : std::optional<std::string_view>{"jog_deg"};
-  default:
-    return "move";
-  }
-}
-
-/// A `TrajectoryStart` has no fields, so nothing to validate.
-///
-/// @details
-/// Each queued message has its own overload, with no catch-all, so a newly queued
-/// message without a validator does not compile.
-///
-/// @return none.
-std::optional<std::string_view> invalidField(const starfinder_TrajectoryStart& /*start*/)
-{
-  return std::nullopt;
-}
-
-/// @copydoc invalidField(const starfinder_TrajectoryStart&)
-std::optional<std::string_view> invalidField(const starfinder_TrajectoryAbort& /*abort*/)
-{
-  return std::nullopt;
-}
-
-/// @copydoc invalidField(const starfinder_TrajectoryStart&)
-std::optional<std::string_view> invalidField(const starfinder_ClearFault& /*clear*/)
-{
-  return std::nullopt;
-}
-
-/// The intent for a `TrajectoryAppend`; the request is valid.
-///
-/// @param[in] append the request.
-///
-/// @return the intent body.
-IntentBody toIntent(const starfinder_TrajectoryAppend& append)
-{
   TrajectoryAppendIntent_t intent{
       .id = append.trajectory_id, .points = {}, .count = append.points_count};
-  std::ranges::transform(std::span{append.points}.first(intent.count), intent.points.begin(),
+  std::ranges::transform(points, intent.points.begin(),
                          [](const starfinder_TrajectoryPoint& point)
                          {
                            return TrajectoryPoint_t{
@@ -281,50 +136,104 @@ IntentBody toIntent(const starfinder_TrajectoryAppend& append)
   return intent;
 }
 
-/// @copydoc toIntent(const starfinder_TrajectoryAppend&)
-IntentBody toIntent(const starfinder_TrajectoryStart& /*start*/)
-{
-  return StartTrajectoryIntent_t{};
-}
-
-/// @copydoc toIntent(const starfinder_TrajectoryAppend&)
-IntentBody toIntent(const starfinder_TrajectoryAbort& /*abort*/)
-{
-  return AbortTrajectoryIntent_t{};
-}
-
-/// @copydoc toIntent(const starfinder_TrajectoryAppend&)
-IntentBody toIntent(const starfinder_ClearFault& /*clear*/)
-{
-  return ClearFaultIntent_t{};
-}
-
 /// The intent for a `ManualMove`: stop ends Manual; go-to and rate start or replace a move.
 ///
-/// @param[in] move the request; valid, so a variant is set.
+/// @details
+/// Rates and angles are not bounded here: the shaper caps rates, and the supervisor's
+/// permits guard angles.
 ///
-/// @return the intent body.
-IntentBody toIntent(const starfinder_ManualMove& move)
+/// @param[in] move the request.
+///
+/// @return the intent, or the invalid field.
+IntentOrField toIntent(const starfinder_ManualMove& move)
 {
   switch (move.which_move)
   {
   case starfinder_ManualMove_go_to_tag:
-    return ManualMoveIntent_t{
-        .target = AzEl_t{.azDeg = move.move.go_to.az_deg, .elDeg = move.move.go_to.el_deg}};
+  {
+    const starfinder_AzElAngle& goTo{move.move.go_to};
+    if (!std::isfinite(goTo.az_deg))
+    {
+      return std::unexpected{"go_to.az_deg"};
+    }
+    if (!std::isfinite(goTo.el_deg))
+    {
+      return std::unexpected{"go_to.el_deg"};
+    }
+    return ManualMoveIntent_t{.target = AzEl_t{.azDeg = goTo.az_deg, .elDeg = goTo.el_deg}};
+  }
   case starfinder_ManualMove_rate_tag:
-    return ManualMoveIntent_t{
-        .target = AzElRate_t{.azDps = move.move.rate.az_deg_s, .elDps = move.move.rate.el_deg_s}};
-  default:
+  {
+    const starfinder_AzElRate& rate{move.move.rate};
+    if (!std::isfinite(rate.az_deg_s))
+    {
+      return std::unexpected{"rate.az_deg_s"};
+    }
+    if (!std::isfinite(rate.el_deg_s))
+    {
+      return std::unexpected{"rate.el_deg_s"};
+    }
+    return ManualMoveIntent_t{.target = AzElRate_t{.azDps = rate.az_deg_s, .elDps = rate.el_deg_s}};
+  }
+  case starfinder_ManualMove_stop_tag:
     return StopManualIntent_t{};
+  default:
+    return std::unexpected{"move"};
   }
 }
 
-/// @copydoc toIntent(const starfinder_TrajectoryAppend&)
-IntentBody toIntent(const starfinder_Focus& focus)
+/// The intent for a `Focus`.
+///
+/// @param[in] focus the request.
+///
+/// @return the intent, or the invalid field.
+IntentOrField toIntent(const starfinder_Focus& focus)
 {
-  return focus.which_move == starfinder_Focus_go_to_deg_tag
-             ? FocusIntent_t{.move = {.kind = FocusMoveKind::GO_TO, .deg = focus.move.go_to_deg}}
-             : FocusIntent_t{.move = {.kind = FocusMoveKind::JOG, .deg = focus.move.jog_deg}};
+  switch (focus.which_move)
+  {
+  case starfinder_Focus_go_to_deg_tag:
+    if (!std::isfinite(focus.move.go_to_deg))
+    {
+      return std::unexpected{"go_to_deg"};
+    }
+    return FocusIntent_t{.move = {.kind = FocusMoveKind::GO_TO, .deg = focus.move.go_to_deg}};
+  case starfinder_Focus_jog_deg_tag:
+    if (!std::isfinite(focus.move.jog_deg))
+    {
+      return std::unexpected{"jog_deg"};
+    }
+    return FocusIntent_t{.move = {.kind = FocusMoveKind::JOG, .deg = focus.move.jog_deg}};
+  default:
+    return std::unexpected{"move"};
+  }
+}
+
+/// The intent for a `TrajectoryStart`, which has no fields to validate.
+///
+/// @details
+/// Each queued message has its own overload, with no catch-all, so a newly queued
+/// message without one does not compile.
+///
+/// @return the intent.
+IntentOrField toIntent(const starfinder_TrajectoryStart& /*start*/)
+{
+  return StartTrajectoryIntent_t{};
+}
+
+/// The intent for a `TrajectoryAbort`, which has no fields to validate.
+///
+/// @return the intent.
+IntentOrField toIntent(const starfinder_TrajectoryAbort& /*abort*/)
+{
+  return AbortTrajectoryIntent_t{};
+}
+
+/// The intent for a `ClearFault`, which has no fields to validate.
+///
+/// @return the intent.
+IntentOrField toIntent(const starfinder_ClearFault& /*clear*/)
+{
+  return ClearFaultIntent_t{};
 }
 } // namespace
 
@@ -333,13 +242,14 @@ IntentBody toIntent(const starfinder_Focus& focus)
 template <typename Message>
 DispatchOutcome CommandDispatcher::queue(uint64_t nowUs, const Message& message)
 {
-  if (const std::optional<std::string_view> field{invalidField(message)})
+  const IntentOrField body{toIntent(message)};
+  if (!body)
   {
-    return counted(invalid(nowUs, *field));
+    return reject(nowUs, starfinder_RejectReason_REJECT_REASON_INVALID, body.error());
   }
   const uint32_t tag{m_nextTag++};
   m_inFlightTag = tag;
-  return Intent_t{.tag = tag, .body = toIntent(message)};
+  return Intent_t{.tag = tag, .body = *body};
 }
 
 CommandDispatcher::CommandDispatcher(std::string_view firmwareVersion)
@@ -350,10 +260,13 @@ CommandDispatcher::CommandDispatcher(std::string_view firmwareVersion)
 DispatchOutcome CommandDispatcher::handle(uint64_t nowUs, const starfinder_Request& request)
 {
   ++m_snapshot.requests;
+  const auto unsupported{
+      [&](std::string_view name)
+      { return reject(nowUs, starfinder_RejectReason_REJECT_REASON_UNSUPPORTED, name); }};
   switch (request.which_command)
   {
   case 0:
-    return counted(invalid(nowUs, "command"));
+    return reject(nowUs, starfinder_RejectReason_REJECT_REASON_INVALID, "command");
   case starfinder_Request_hello_tag:
   {
     starfinder_Response response{stamped(nowUs)};
@@ -376,9 +289,24 @@ DispatchOutcome CommandDispatcher::handle(uint64_t nowUs, const starfinder_Reque
     return queue(nowUs, request.command.focus);
   case starfinder_Request_clear_fault_tag:
     return queue(nowUs, request.command.clear_fault);
+  case starfinder_Request_set_telemetry_rate_tag:
+    return unsupported("set_telemetry_rate");
+  case starfinder_Request_live_view_tag:
+    return unsupported("live_view");
+  case starfinder_Request_capture_tag:
+    return unsupported("capture");
+  case starfinder_Request_config_get_tag:
+    return unsupported("config_get");
+  case starfinder_Request_config_set_tag:
+    return unsupported("config_set");
+  case starfinder_Request_config_save_tag:
+    return unsupported("config_save");
+  case starfinder_Request_config_reset_tag:
+    return unsupported("config_reset");
+  case starfinder_Request_ota_begin_tag:
+    return unsupported("ota_begin");
   default:
-    return counted(rejected(nowUs, starfinder_RejectReason_REJECT_REASON_UNSUPPORTED,
-                            unsupportedName(request.which_command)));
+    return unsupported({});
   }
 }
 
@@ -394,14 +322,14 @@ std::optional<starfinder_Response> CommandDispatcher::complete(const IntentResul
     return std::nullopt;
   }
   m_inFlightTag.reset();
-  return counted(result.result ? accepted(result.nowUs)
-                               : rejected(result.nowUs, toWire(result.result.error())));
+  return result.result ? accepted(result.nowUs)
+                       : reject(result.nowUs, toWire(result.result.error()));
 }
 
 starfinder_Response CommandDispatcher::busy(uint64_t nowUs)
 {
   m_inFlightTag.reset();
-  return counted(rejected(nowUs, starfinder_RejectReason_REJECT_REASON_BUSY));
+  return reject(nowUs, starfinder_RejectReason_REJECT_REASON_BUSY);
 }
 
 bool CommandDispatcher::inFlight() const
@@ -414,12 +342,15 @@ DispatcherSnapshot_t CommandDispatcher::snapshot() const
   return m_snapshot;
 }
 
-starfinder_Response CommandDispatcher::counted(const starfinder_Response& response)
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): time, enum, and text differ in type.
+starfinder_Response CommandDispatcher::reject(uint64_t nowUs, starfinder_RejectReason reason,
+                                              std::string_view detail)
 {
-  if (response.which_result == starfinder_Response_rejected_tag)
-  {
-    ++m_snapshot.rejected;
-  }
+  ++m_snapshot.rejected;
+  starfinder_Response response{stamped(nowUs)};
+  response.which_result = starfinder_Response_rejected_tag;
+  response.result.rejected.reason = reason;
+  copyTruncated(response.result.rejected.detail, detail);
   return response;
 }
 

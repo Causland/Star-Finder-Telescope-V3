@@ -26,7 +26,7 @@ never depends on the ground station's mount model.
 
 ## Contract
 
-**Step:** `step(now, SupervisorInputs_t) → SupervisorOutputs_t`, called once per tick by
+**Step:** `step(now, SupervisorInputs) → SupervisorOutputs_t`, called once per tick by
 the [control loop](control-loop.md) (step 3), after inputs are read. Mode requests and
 gate checks drained in step 1 are decided here, with this tick's inputs. Within a step:
 
@@ -36,7 +36,7 @@ gate checks drained in step 1 are decided here, with this tick's inputs. Within 
    the same tick as a new fault is decided in Fault (refused).
 4. Permits, from the final mode.
 
-**Inputs** (`SupervisorInputs_t`):
+**Inputs** (`SupervisorInputs`):
 
 | Input | Source |
 | --- | --- |
@@ -66,11 +66,11 @@ the control loop, which calls that owner in step 4; see
 | `mode` | control loop (setpoint source selection), telemetry |
 | `faultReason` | telemetry |
 | `permits[az, el, focus]` (`Permit_t`) | [setpoint sources](setpoint-sources.md) (shaper), [axis](axis.md) |
-| `flags`: `horizonLimited` | telemetry |
+| `horizonLimited` | telemetry |
 | `clearTrajectory`, `clearFocus` (on the transitions listed below) | control loop → executor, focus control |
 | `RequestResult` per request, in queue order: accepted, or a `RejectReason` | control loop → second owner, or the command dispatcher as the response |
 
-**Snapshot:** `mode`, `faultReason`, `flags`, permits.
+**Snapshot:** `mode`, `faultReason`, `horizonLimited`, permits.
 
 ### Transitions
 
@@ -182,8 +182,10 @@ shared with the other owners that decide requests (such as the
 
 - Pure state machine: same state, inputs, and `now` always give the same outputs.
   No I/O, no clock reads, no references to other components.
-- Transition table and permit table are written as data-like code (a `switch` on
-  mode with one case per row), so code review can compare them to this document.
+- Transition table and permit table are written as data-like code, so code review can
+  compare them to this document: requests are a `switch` on the request with one case
+  per row, listing the modes each accepts; automatic transitions and permits are a
+  `switch` on mode.
 - Fault reason is latched on entry; `ClearFault` re-evaluates the conditions in the
   same step, and re-latches the reason to the active cause if it is refused.
 - Horizon margin (D32): the configured limit = the lowest tube elevation wanted +

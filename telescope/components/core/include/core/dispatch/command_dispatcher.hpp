@@ -96,12 +96,15 @@ private:
   template <typename Message>
   DispatchOutcome queue(uint64_t nowUs, const Message& message);
 
-  /// Count a response and pass it through.
+  /// A `Rejected` response, counted in the snapshot.
   ///
-  /// @param[in] response the response about to be returned.
+  /// @param[in] nowUs the telescope time, in µs.
+  /// @param[in] reason the wire reason.
+  /// @param[in] detail the field or request name, or empty; truncated to fit.
   ///
-  /// @return `response`.
-  starfinder_Response counted(const starfinder_Response& response);
+  /// @return the response.
+  starfinder_Response reject(uint64_t nowUs, starfinder_RejectReason reason,
+                             std::string_view detail = {});
 
   std::array<char, FIRMWARE_VERSION_SIZE> m_firmwareVersion{}; ///< Terminated version string.
   uint32_t m_nextTag{1};                                       ///< Tag of the next queued request.

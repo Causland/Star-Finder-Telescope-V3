@@ -100,8 +100,10 @@ resets it to 0. All fields are 0 when the buffer is empty.
   the new points; the shaper still applies its caps.
 - The buffer never outlives a trajectory: it is cleared when the mode leaves
   Trajectory and on entering Fault or Updating, so a later `StartTrajectory` cannot
-  resume stale points and a new `id` is always accepted afterwards. Points uploaded
-  in Hold or Manual before `StartTrajectory` are kept.
+  resume stale points and a new `id` is always accepted afterwards. Appends are
+  accepted in every mode, without a supervisor gate. Points uploaded outside
+  Trajectory, including in Fault or Updating after the entry clear, are kept for a
+  later `StartTrajectory`.
 - Ending: `endReached` alone does not end the trajectory. The supervisor ends it when
   `endReached` and both az/el shapers report settled, so a go-to (a single point)
   finishes its slew before Hold turns the outputs off; or when the settle timeout

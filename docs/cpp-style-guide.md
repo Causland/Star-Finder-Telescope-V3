@@ -17,30 +17,37 @@ rules below.
   directory: `#include "core/core.hpp"`. External and standard headers use angle
   brackets. clang-format sorts and groups includes.
 - Code lives in a namespace named after where it is built: `core` (application core),
-  `esp32` (`platform_esp32`), `sim` (host simulator), `test` (shared test code in
-  `host/test`, such as fakes). Helpers private to one `.cpp` go in an anonymous namespace.
+  `esp32` (`platform_esp32`), `sim` (host simulator), `bench` (code shared by the bench
+  apps, `bench/common`), `test` (shared test code in `host/test`, such as fakes). Helpers private to one `.cpp` go in an anonymous namespace.
 
 ## Naming
 
 | Kind | Style | Example |
 | --- | --- | --- |
 | Class, enum, type alias, template parameter | `PascalCase` | `PidController`, `CommandId` |
-| Trivial struct | `PascalCase_t` | `AxisSnapshot_t` |
+| Value struct | `PascalCase_t` | `AxisSnapshot_t` |
+| Other struct | `PascalCase` | `AxisHardware` |
 | Function, method | `camelCase` | `updateTarget()` |
 | Variable, parameter (including `const` locals and parameters) | `camelCase` | `targetAngle` |
 | Private or protected data member | `m_` + `camelCase` | `m_targetAngle` |
-| Field of a trivial struct | `camelCase`, no prefix | `snapshot.angle` |
+| Field of a struct | `camelCase`, no prefix | `snapshot.angle` |
 | Constant: `constexpr`, namespace-scope or `static` `const`, enumerator, macro | `UPPER_SNAKE_CASE` | `MAX_CMD_SIZE` |
 | Namespace | `lower_snake_case` | `core`, `esp32` |
 
-`struct` is only for trivial structs: plain data with public fields and no invariants or
-behavior. Everything else is a `class`. clang-tidy relies on this to require the `_t`
-suffix.
+`struct` is for plain data: public fields only, no invariants or behavior. A type with any
+private or protected member is a `class`.
+
+A struct whose fields are all values (numbers, enums, strings, containers and optionals of
+values, other `_t` structs) is a value struct and takes the `_t` suffix: copying it copies
+the data. A struct that holds a reference, pointer, view (`std::span`, `std::string_view`),
+or callable drops the suffix (`AxisHardware`, `SupervisorInputs`), since copying it shares
+what it points to. clang-tidy checks the case but not the suffix.
 
 ## Initialization
 
-Brace-initialize every variable and data member. When the starting value is zero,
-`false`, `nullptr`, or default-constructed, use empty braces rather than spelling it out:
+Brace-initialize every variable and data member that would otherwise start
+indeterminate. When the starting value is zero, `false`, `nullptr`, or
+default-constructed, use empty braces rather than spelling it out:
 
 ```cpp
 double angleDeg{};          // not {0.0} or = 0.0
@@ -49,13 +56,20 @@ Servo* servo{};             // not {nullptr}
 int settlingTimeSec{-1};    // non-default values go inside the braces
 ```
 
-The exception is a data member of class type whose default constructor already gives the
-starting value (`std::vector`, `std::optional`, `std::string`, ...): leave it without an
-initializer, since `{}` would be redundant (clang-tidy `readability-redundant-member-init`).
+Leave the initializer off where it would be redundant:
+
+- the type's default construction already gives the starting value: class types
+  (`std::vector`, `std::optional`, `std::string`, ...) and structs whose fields all have
+  initializers, including arrays of them (clang-tidy `readability-redundant-member-init`);
+- a data member that every constructor sets in its member initializer list. A default
+  constructor (implicit or `= default`) sets nothing, so this only applies to a class
+  with no default constructor; structs always initialize every field.
 
 ```cpp
 std::vector<PwmCall_t> m_calls;           // not m_calls{}
 std::optional<PulseSample_t> m_sample;    // not m_sample{}
+std::array<LimitSwitches_t, 3> limits;    // every field of LimitSwitches_t has `{}`
+int m_gpioNum;                            // every constructor sets it; no default constructor
 ```
 
 ## Types
@@ -85,7 +99,7 @@ decoder), not in the middle of the logic.
 ## Functions and parameters
 
 - Pass cheap types by value: built-in types, enums, `std::span`, `std::string_view`, and
-  trivial structs of a few fields. Pass everything else by `const&`. V2's
+  structs of a few fields. Pass everything else by `const&`. V2's
   `const int&` / `const double&` parameters don't carry over.
 - Return results rather than writing through output parameters. Use `T&` only for a
   parameter the function genuinely reads and modifies.
@@ -281,7 +295,7 @@ only for trailing comments; a trailing `///` attaches to the *next* declaration.
 
 First ask whether you need them. A getter/setter pair that only reads and writes a field,
 with no invariant to protect, is a public field with extra steps (Core Guidelines C.131):
-make it a field of a trivial struct instead.
+make it a field of a struct instead.
 
 When accessors do earn their place, don't write the same sentence twice:
 

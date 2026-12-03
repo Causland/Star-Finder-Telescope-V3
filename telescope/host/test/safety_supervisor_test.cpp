@@ -168,9 +168,9 @@ protected:
       (void)step({SupervisorRequest::START_TRAJECTORY});
       break;
     case Mode::FAULT:
-      m_inputs.feedbackOk.at(core::index(AxisId::AZ)) = false;
+      m_inputs.feedbackOk.at(core::AZ) = false;
       (void)step();
-      m_inputs.feedbackOk.at(core::index(AxisId::AZ)) = true;
+      m_inputs.feedbackOk.at(core::AZ) = true;
       break;
     case Mode::UPDATING:
       (void)step({SupervisorRequest::BEGIN_UPDATE});
@@ -187,7 +187,7 @@ protected:
   core::LimitSwitches_t& limits(AxisId axis) { return m_inputs.limits.at(core::index(axis)); }
 
   core::SafetySupervisor m_supervisor{CONFIG}; ///< The supervisor under test.
-  core::SupervisorInputs_t m_inputs;           ///< Inputs for the next step.
+  core::SupervisorInputs m_inputs;             ///< Inputs for the next step.
   uint64_t m_nowUs{1'000'000};                 ///< Current telescope time, in µs.
 };
 
@@ -199,9 +199,9 @@ TEST_F(SafetySupervisorTest, BootsInHoldWithAzElOffAndFocusFree)
 
   EXPECT_EQ(out.mode, Mode::HOLD);
   EXPECT_FALSE(out.faultReason);
-  expectPermit(out.permits.at(core::index(AxisId::AZ)), Permit_t{});
-  expectPermit(out.permits.at(core::index(AxisId::EL)), Permit_t{});
-  expectPermit(out.permits.at(core::index(AxisId::FOCUS)), moving(AxisId::FOCUS));
+  expectPermit(out.permits.at(core::AZ), Permit_t{});
+  expectPermit(out.permits.at(core::EL), Permit_t{});
+  expectPermit(out.permits.at(core::FOCUS), moving(AxisId::FOCUS));
   EXPECT_FALSE(out.clearTrajectory);
   EXPECT_FALSE(out.clearFocus);
   EXPECT_EQ(out.resultCount, 0U);
@@ -398,9 +398,9 @@ TEST_F(SafetySupervisorTest, ManualAndTrajectoryPermitEveryAxisWithItsCaps)
 
     const SupervisorOutputs_t out{step()};
 
-    expectPermit(out.permits.at(core::index(AxisId::AZ)), moving(AxisId::AZ));
-    expectPermit(out.permits.at(core::index(AxisId::EL)), moving(AxisId::EL));
-    expectPermit(out.permits.at(core::index(AxisId::FOCUS)), moving(AxisId::FOCUS));
+    expectPermit(out.permits.at(core::AZ), moving(AxisId::AZ));
+    expectPermit(out.permits.at(core::EL), moving(AxisId::EL));
+    expectPermit(out.permits.at(core::FOCUS), moving(AxisId::FOCUS));
   }
 }
 
@@ -461,7 +461,7 @@ TEST_F(SafetySupervisorTest, SwitchGatesFocusInHold)
 
   const SupervisorOutputs_t out{step()};
 
-  const Permit_t& focus{out.permits.at(core::index(AxisId::FOCUS))};
+  const Permit_t& focus{out.permits.at(core::FOCUS)};
   EXPECT_FALSE(focus.allowPositive);
   EXPECT_TRUE(focus.allowNegative);
 }
@@ -475,11 +475,11 @@ TEST_F(SafetySupervisorTest, HorizonBlocksDownwardElevationAtTheLimit)
 
   const SupervisorOutputs_t out{step()};
 
-  const Permit_t& el{out.permits.at(core::index(AxisId::EL))};
+  const Permit_t& el{out.permits.at(core::EL)};
   EXPECT_FALSE(el.allowNegative);
   EXPECT_TRUE(el.allowPositive);
   EXPECT_TRUE(out.horizonLimited);
-  expectPermit(out.permits.at(core::index(AxisId::AZ)), moving(AxisId::AZ));
+  expectPermit(out.permits.at(core::AZ), moving(AxisId::AZ));
 }
 
 TEST_F(SafetySupervisorTest, HorizonDoesNotBlockInsideTheBandBeforeReachingTheLimit)
@@ -489,7 +489,7 @@ TEST_F(SafetySupervisorTest, HorizonDoesNotBlockInsideTheBandBeforeReachingTheLi
 
   const SupervisorOutputs_t out{step()};
 
-  EXPECT_TRUE(out.permits.at(core::index(AxisId::EL)).allowNegative);
+  EXPECT_TRUE(out.permits.at(core::EL).allowNegative);
   EXPECT_FALSE(out.horizonLimited);
 }
 
@@ -501,11 +501,11 @@ TEST_F(SafetySupervisorTest, HorizonStaysBlockedInsideTheBandAndClearsAboveIt)
 
   // Limit 10°, band 2°: blocked up to and including 12°, released above it.
   m_inputs.tubeElevationDeg = HORIZON_DEG + HYSTERESIS_DEG;
-  EXPECT_FALSE(step().permits.at(core::index(AxisId::EL)).allowNegative);
+  EXPECT_FALSE(step().permits.at(core::EL).allowNegative);
 
   m_inputs.tubeElevationDeg = HORIZON_DEG + HYSTERESIS_DEG + 0.1;
   const SupervisorOutputs_t out{step()};
-  EXPECT_TRUE(out.permits.at(core::index(AxisId::EL)).allowNegative);
+  EXPECT_TRUE(out.permits.at(core::EL).allowNegative);
   EXPECT_FALSE(out.horizonLimited);
 }
 
@@ -517,45 +517,44 @@ TEST_F(SafetySupervisorTest, ImplausibleImuBlocksDownwardElevationFromTheFirstTi
   const SupervisorOutputs_t out{step()};
 
   EXPECT_EQ(out.mode, Mode::MANUAL);
-  EXPECT_FALSE(out.permits.at(core::index(AxisId::EL)).allowNegative);
-  EXPECT_TRUE(out.permits.at(core::index(AxisId::EL)).allowPositive);
+  EXPECT_FALSE(out.permits.at(core::EL).allowNegative);
+  EXPECT_TRUE(out.permits.at(core::EL).allowPositive);
   EXPECT_TRUE(out.horizonLimited);
-  expectPermit(out.permits.at(core::index(AxisId::AZ)), moving(AxisId::AZ));
+  expectPermit(out.permits.at(core::AZ), moving(AxisId::AZ));
 }
 
 // --- Fault conditions ---------------------------------------------------------------------
 
 /// A fault condition to set on the inputs, and the reason it latches.
-struct FaultCase_t
+struct FaultCase
 {
-  const char* name{};                                ///< Test name suffix.
-  void (*cause)(core::SupervisorInputs_t& inputs){}; ///< Makes the condition active.
-  FaultReason_t reason;                              ///< The reason it latches.
+  const char* name{};                              ///< Test name suffix.
+  void (*cause)(core::SupervisorInputs& inputs){}; ///< Makes the condition active.
+  FaultReason_t reason;                            ///< The reason it latches.
 };
 
 /// Every fault condition except the IMU timeout, which needs time to pass.
-const std::vector<FaultCase_t> FAULT_CASES{
+const std::vector<FaultCase> FAULT_CASES{
     {"FeedbackLostAz",
-     [](core::SupervisorInputs_t& in) { in.feedbackOk.at(0) = false; },
+     [](core::SupervisorInputs& in) { in.feedbackOk.at(0) = false; },
      {.kind = FaultKind::FEEDBACK_LOST, .axis = AxisId::AZ}},
     {"FeedbackLostEl",
-     [](core::SupervisorInputs_t& in) { in.feedbackOk.at(1) = false; },
+     [](core::SupervisorInputs& in) { in.feedbackOk.at(1) = false; },
      {.kind = FaultKind::FEEDBACK_LOST, .axis = AxisId::EL}},
     {"FeedbackLostFocus",
-     [](core::SupervisorInputs_t& in) { in.feedbackOk.at(2) = false; },
+     [](core::SupervisorInputs& in) { in.feedbackOk.at(2) = false; },
      {.kind = FaultKind::FEEDBACK_LOST, .axis = AxisId::FOCUS}},
     {"LimitSwitchStuckEl",
-     [](core::SupervisorInputs_t& in) { in.limits.at(1) = {.low = true, .high = true}; },
+     [](core::SupervisorInputs& in) { in.limits.at(1) = {.low = true, .high = true}; },
      {.kind = FaultKind::LIMIT_SWITCH_STUCK, .axis = AxisId::EL}},
     {"LimitSwitchStuckFocus",
-     [](core::SupervisorInputs_t& in) { in.limits.at(2) = {.low = true, .high = true}; },
+     [](core::SupervisorInputs& in) { in.limits.at(2) = {.low = true, .high = true}; },
      {.kind = FaultKind::LIMIT_SWITCH_STUCK, .axis = AxisId::FOCUS}},
 };
 
 /// One fault condition arising in one mode.
-class SafetySupervisorFaultTest
-    : public SafetySupervisorTest,
-      public ::testing::WithParamInterface<std::tuple<Mode, FaultCase_t>>
+class SafetySupervisorFaultTest : public SafetySupervisorTest,
+                                  public ::testing::WithParamInterface<std::tuple<Mode, FaultCase>>
 {
 };
 
@@ -581,13 +580,13 @@ INSTANTIATE_TEST_SUITE_P(
     EveryConditionFromEveryMovingMode, SafetySupervisorFaultTest,
     ::testing::Combine(::testing::Values(Mode::HOLD, Mode::MANUAL, Mode::TRAJECTORY),
                        ::testing::ValuesIn(FAULT_CASES)),
-    [](const ::testing::TestParamInfo<std::tuple<Mode, FaultCase_t>>& info)
+    [](const ::testing::TestParamInfo<std::tuple<Mode, FaultCase>>& info)
     { return toString(std::get<0>(info.param)) + std::get<1>(info.param).name; });
 
 TEST_F(SafetySupervisorTest, UpdatingIgnoresFaultConditions)
 {
   enter(Mode::UPDATING);
-  for (const FaultCase_t& fault : FAULT_CASES)
+  for (const FaultCase& fault : FAULT_CASES)
   {
     fault.cause(m_inputs);
   }
@@ -629,8 +628,8 @@ TEST_F(SafetySupervisorTest, PlausibleImuRestartsTheTimeout)
 TEST_F(SafetySupervisorTest, SimultaneousFaultsLatchInSpecOrder)
 {
   // Feedback lost on el and focus, and el switch stuck: el feedback comes first.
-  m_inputs.feedbackOk.at(core::index(AxisId::FOCUS)) = false;
-  m_inputs.feedbackOk.at(core::index(AxisId::EL)) = false;
+  m_inputs.feedbackOk.at(core::FOCUS) = false;
+  m_inputs.feedbackOk.at(core::EL) = false;
   limits(AxisId::EL) = {.low = true, .high = true};
 
   EXPECT_EQ(step().faultReason,
@@ -650,9 +649,9 @@ TEST_F(SafetySupervisorTest, ImuImplausibleLatchesBeforeLimitSwitchStuck)
 
 TEST_F(SafetySupervisorTest, FirstFaultReasonIsKeptWhenAnotherCauseFollows)
 {
-  m_inputs.feedbackOk.at(core::index(AxisId::AZ)) = false;
+  m_inputs.feedbackOk.at(core::AZ) = false;
   (void)step();
-  m_inputs.feedbackOk.at(core::index(AxisId::AZ)) = true;
+  m_inputs.feedbackOk.at(core::AZ) = true;
   limits(AxisId::EL) = {.low = true, .high = true};
 
   EXPECT_EQ(step().faultReason,
@@ -661,7 +660,7 @@ TEST_F(SafetySupervisorTest, FirstFaultReasonIsKeptWhenAnotherCauseFollows)
 
 TEST_F(SafetySupervisorTest, ClearFaultIsRefusedWhileTheCauseIsActive)
 {
-  m_inputs.feedbackOk.at(core::index(AxisId::AZ)) = false;
+  m_inputs.feedbackOk.at(core::AZ) = false;
   (void)step();
 
   const SupervisorOutputs_t out{step({SupervisorRequest::CLEAR_FAULT})};
@@ -673,9 +672,9 @@ TEST_F(SafetySupervisorTest, ClearFaultIsRefusedWhileTheCauseIsActive)
 
 TEST_F(SafetySupervisorTest, RefusedClearFaultReportsTheCauseActiveNow)
 {
-  m_inputs.feedbackOk.at(core::index(AxisId::AZ)) = false;
+  m_inputs.feedbackOk.at(core::AZ) = false;
   (void)step();
-  m_inputs.feedbackOk.at(core::index(AxisId::AZ)) = true;
+  m_inputs.feedbackOk.at(core::AZ) = true;
   limits(AxisId::FOCUS) = {.low = true, .high = true};
 
   const SupervisorOutputs_t out{step({SupervisorRequest::CLEAR_FAULT})};
@@ -700,7 +699,7 @@ TEST_F(SafetySupervisorTest, ClearFaultWithNoCauseReturnsToHoldInTheSameStep)
 
 TEST_F(SafetySupervisorTest, RequestInTheTickAFaultStartsIsDecidedInFault)
 {
-  m_inputs.feedbackOk.at(core::index(AxisId::EL)) = false;
+  m_inputs.feedbackOk.at(core::EL) = false;
 
   const SupervisorOutputs_t out{step({SupervisorRequest::START_TRAJECTORY})};
 
@@ -805,16 +804,16 @@ TEST_F(SafetySupervisorTest, ApplyTakesEffectOnTheNextStepAndKeepsTheMode)
 {
   enter(Mode::MANUAL);
   core::SupervisorConfig_t next{CONFIG};
-  next.caps.at(core::index(AxisId::AZ)) = {.maxRateDps = 7.0, .maxAccelDps2 = 8.0};
+  next.caps.at(core::AZ) = {.maxRateDps = 7.0, .maxAccelDps2 = 8.0};
   next.horizonLimitDeg = 50.0; // above the tube's 45°
 
   m_supervisor.apply(next);
   const SupervisorOutputs_t out{step()};
 
   EXPECT_EQ(out.mode, Mode::MANUAL);
-  EXPECT_DOUBLE_EQ(out.permits.at(core::index(AxisId::AZ)).maxRateDps, 7.0);
-  EXPECT_DOUBLE_EQ(out.permits.at(core::index(AxisId::AZ)).maxAccelDps2, 8.0);
-  EXPECT_FALSE(out.permits.at(core::index(AxisId::EL)).allowNegative);
+  EXPECT_DOUBLE_EQ(out.permits.at(core::AZ).maxRateDps, 7.0);
+  EXPECT_DOUBLE_EQ(out.permits.at(core::AZ).maxAccelDps2, 8.0);
+  EXPECT_FALSE(out.permits.at(core::EL).allowNegative);
   EXPECT_TRUE(out.horizonLimited);
 }
 

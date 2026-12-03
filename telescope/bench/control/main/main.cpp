@@ -4,6 +4,9 @@
 /// the supervisor sees healthy feedback on every axis. Commands on the serial console become
 /// intents; results, mode changes, and CSV rows are printed. See ../README.md.
 
+#include "bench/bench.hpp"
+#include "bench/console.hpp"
+#include "bench/csv_printer.hpp"
 #include "core/axis/axis.hpp"
 #include "core/axis_id.hpp"
 #include "core/control/control_loop.hpp"
@@ -19,10 +22,6 @@
 #include "esp32/mcpwm_pulse_capture.hpp"
 #include "esp32/mcpwm_pwm_output.hpp"
 
-#include <driver/mcpwm_cap.h>
-#include <esp_console.h>
-#include <esp_err.h>
-#include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 #include <freertos/task.h>
@@ -31,11 +30,9 @@
 #include <array>
 #include <atomic>
 #include <cmath>
-#include <cstdarg>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <optional>
 #include <span>
@@ -44,49 +41,18 @@
 namespace
 {
 
-/// GPIO wired to the azimuth servo's control line (white).
-constexpr int CONTROL_GPIO{18};
+using bench::AXIS_CONFIG;
+using bench::LOOP_PERIOD;
+using bench::nowUs;
+using bench::parseDouble;
+using bench::parseU32;
+using bench::SHAPER_CONFIG;
 
-/// GPIO wired to the azimuth servo's feedback line (yellow).
-constexpr int FEEDBACK_GPIO{19};
-
-/// Control loop period: 100 Hz.
-constexpr TickType_t LOOP_PERIOD{pdMS_TO_TICKS(10)};
-
-/// Control loop rate, for converting a stream rate to a tick divider.
-constexpr uint32_t LOOP_HZ{100};
-
-/// Feedback 360 duty at the start and end of a turn (datasheet), and its period.
-constexpr double DUTY_MAX{0.971};
-constexpr double DUTY_MIN{0.029};
+/// Feedback 360 period (datasheet), in µs.
 constexpr uint32_t FEEDBACK_PERIOD_US{1100};
 
-/// Axis configuration measured on the servo bench (bench/servo/README.md): bare shaft
-/// (gear ratio 1), datasheet calibration, PD gains, speed curve, and 3° hold band. The
-/// virtual servos use the same speed curve, so all three axes share it.
-constexpr core::AxisConfig_t AXIS_CONFIG{
-    .feedback = {.dutyMin = DUTY_MIN,
-                 .dutyMax = DUTY_MAX,
-                 .periodMinUs = 950,
-                 .periodMaxUs = 1250,
-                 .staleTimeoutUs = 20'000,
-                 .maxShaftSpeedDps = 900.0},
-    .pid = {.kP = 0.01, .kD = 0.0005, .integralLimit = 0.2, .derivativeFilterUs = 20'000},
-    .output = {.centerUs = 1506,
-               .deadbandUs = 30,
-               .maxOffsetUs = 220,
-               .minSpeedDps = 45.0,
-               .maxSpeedDps = 710.0},
-    .gearRatio = 1.0,
-    .reversed = false,
-    .holdBandDeg = 3.0,
-};
-
-/// Settle tolerance: the hold band.
-constexpr core::ShaperConfig_t SHAPER_CONFIG{.settleToleranceDeg = 3.0};
-
-/// Bench configuration. Caps are shaft degrees: az as the servo bench default; el and
-/// focus slower, so they are easy to tell apart in the CSV.
+/// Bench configuration: every axis is the bench servo. Caps are shaft degrees: az as the
+/// servo bench default; el and focus slower, so they are easy to tell apart in the CSV.
 constexpr core::ControlLoopConfig_t CONFIG{
     .supervisor = {.horizonLimitDeg = 10.0,
                    .horizonHysteresisDeg = 2.0,
@@ -109,23 +75,16 @@ constexpr uint32_t TRAJECTORY_ID{1};
 /// Console-to-control intents waiting; holds a full 250-point upload plus its start.
 constexpr UBaseType_t INTENT_FIFO_DEPTH{16};
 
-constexpr std::size_t AZ{core::index(core::AxisId::AZ)};
-constexpr std::size_t EL{core::index(core::AxisId::EL)};
-constexpr std::size_t FOCUS{core::index(core::AxisId::FOCUS)};
+/// Most points in one `track`, leaving room in the buffer for a splice anchor and the
+/// point kept before it.
+constexpr std::size_t MAX_TRACK_POINTS{core::TRAJECTORY_CAPACITY - 6};
+
+using core::AZ;
+using core::EL;
+using core::FOCUS;
 
 // Intents cross between tasks through a FreeRTOS queue, which copies bytes.
 static_assert(std::is_trivially_copyable_v<core::Intent_t>);
-
-/// One printed line.
-using Line = std::array<char, 160>;
-
-/// The telescope clock.
-///
-/// @return µs since boot.
-uint64_t nowUs()
-{
-  return static_cast<uint64_t>(esp_timer_get_time());
-}
 
 /// A servo simulated in software: pulses move a shaft along the bench servo's speed
 /// curve, and the feedback reports that shaft as a Feedback 360 would.
@@ -151,8 +110,9 @@ public:
   {
     const uint64_t atUs{nowUs()};
     advance(atUs);
+    const double dutyMax{AXIS_CONFIG.feedback.dutyMax};
     const double wrappedDeg{std::fmod(std::fmod(m_shaftDeg, 360.0) + 360.0, 360.0)};
-    const double duty{DUTY_MAX - ((wrappedDeg / 360.0) * (DUTY_MAX - DUTY_MIN))};
+    const double duty{dutyMax - ((wrappedDeg / 360.0) * (dutyMax - AXIS_CONFIG.feedback.dutyMin))};
     return core::PulseSample_t{.highUs =
                                    static_cast<uint32_t>(std::lround(duty * FEEDBACK_PERIOD_US)),
                                .periodUs = FEEDBACK_PERIOD_US,
@@ -199,30 +159,6 @@ class OpenSwitch final : public core::DigitalInput
 public:
   [[nodiscard]] bool active() override { return false; }
 };
-
-/// Parse a whole unsigned decimal number.
-std::optional<uint32_t> parseU32(const char* text)
-{
-  char* end{};
-  const unsigned long value{std::strtoul(text, &end, 10)};
-  if (end == text || *end != '\0' || value > UINT32_MAX)
-  {
-    return std::nullopt;
-  }
-  return static_cast<uint32_t>(value);
-}
-
-/// Parse a decimal number with an optional fraction.
-std::optional<double> parseDouble(const char* text)
-{
-  char* end{};
-  const double value{std::strtod(text, &end)};
-  if (end == text || *end != '\0' || !std::isfinite(value))
-  {
-    return std::nullopt;
-  }
-  return value;
-}
 
 /// Name of a mode, for printing.
 const char* modeName(core::Mode mode)
@@ -293,18 +229,25 @@ const char* reasonName(core::RejectReason reason)
     return "buffer_full";
   case core::RejectReason::ID_MISMATCH:
     return "id_mismatch";
+  case core::RejectReason::BUSY:
+    return "busy";
   }
   return "?";
 }
+
+/// CSV columns.
+constexpr const char* CSV_HEADER{
+    "t_ms,mode,az_deg,az_sp,az_dps,az_pulse,az_ok,el_deg,el_sp,focus_deg,focus_sp,"
+    "buffered,to_end_ms,tick_us\n"};
 
 /// The bench: drivers, virtual servos, the control loop on a 100 Hz task, a printer, and
 /// console commands.
 class Bench
 {
 public:
-  Bench(esp32::McpwmPwmOutput& pwm, esp32::McpwmPulseCapture& capture)
+  explicit Bench(const bench::ServoDrivers& drivers)
       : m_loop{CONFIG,
-               {.az = {.capture = capture, .pwm = pwm},
+               {.az = {.capture = drivers.capture, .pwm = drivers.pwm},
                 .el = {.capture = m_elServo, .pwm = m_elServo},
                 .focus = {.capture = m_focusServo, .pwm = m_focusServo},
                 .elLow = m_open,
@@ -317,10 +260,9 @@ public:
   /// Start the printer and control tasks and the console. Returns once they run.
   void start()
   {
-    m_lines = xQueueCreate(64, sizeof(Line));
     m_intents = xQueueCreate(INTENT_FIFO_DEPTH, sizeof(core::Intent_t));
-    configASSERT(m_lines && m_intents);
-    xTaskCreate(&Bench::printerTask, "printer", 3072, this, 3, nullptr);
+    configASSERT(m_intents);
+    m_printer.start();
     xTaskCreatePinnedToCore(&Bench::controlTask, "control", 8192, this, 10, nullptr, 1);
     startConsole();
   }
@@ -330,79 +272,45 @@ private:
 
   void startConsole()
   {
-    esp_console_repl_t* repl{};
-    esp_console_repl_config_t replConfig = ESP_CONSOLE_REPL_CONFIG_DEFAULT();
-    replConfig.prompt = "control>";
-    esp_console_dev_uart_config_t uartConfig = ESP_CONSOLE_DEV_UART_CONFIG_DEFAULT();
-    ESP_ERROR_CHECK(esp_console_new_repl_uart(&uartConfig, &replConfig, &repl));
-
-    addCommand("goto", "Manual go-to: az and el axis angles (el defaults to its current angle).",
-               "<az_deg> [el_deg]", &Bench::cmdGoto);
-    addCommand("rate", "Manual rate move.", "<az_dps> [el_dps]", &Bench::cmdRate);
-    addCommand("stop", "StopManual: Manual -> Hold.", "", &Bench::cmdStop);
-    addCommand("track",
-               "Upload a trajectory from here: az at a rate, points every step, starting in 2 s; "
-               "then start it. While one runs, this splices a new future into it.",
-               "<az_dps> <seconds> [step_s]", &Bench::cmdTrack);
-    addCommand("point", "Upload a one-point trajectory (a go-to) reached in <in_s>, and start it.",
-               "<az_deg> <el_deg> <in_s>", &Bench::cmdPoint);
-    addCommand("abort", "AbortTrajectory: Trajectory -> Hold.", "", &Bench::cmdAbort);
-    addCommand("clear", "ClearFault: Fault -> Hold.", "", &Bench::cmdClear);
-    addCommand("focus", "Focus go-to (virtual focus axis).", "<deg>", &Bench::cmdFocus);
-    addCommand("jog", "Focus jog from the measured focus angle.", "<deg>", &Bench::cmdJog);
-    addCommand("tube", "Set the tube elevation the IMU would report (horizon at 10).", "<deg>",
-               &Bench::cmdTube);
-    addCommand("imu", "Make the IMU plausible or not.", "ok|bad", &Bench::cmdImu);
-    addCommand("link", "Set the link state the supervisor sees.", "up|silent|down",
-               &Bench::cmdLink);
-    addCommand("stream", "Print CSV rows at a rate; 0 turns it off.", "<hz 0-100>",
-               &Bench::cmdStream);
-    addCommand("status", "Print the CSV header and one row now.", "", &Bench::cmdStatus);
-    ESP_ERROR_CHECK(esp_console_register_help_command());
-    ESP_ERROR_CHECK(esp_console_start_repl(repl));
-  }
-
-  using Handler = int (Bench::*)(int argc, char** argv);
-
-  void addCommand(const char* name, const char* help, const char* hint, Handler handler)
-  {
-    // One small allocation per command at startup: the console keeps the context pointer.
-    auto* binding{new Binding{this, handler}};
-    esp_console_cmd_t cmd{};
-    cmd.command = name;
-    cmd.help = help;
-    cmd.hint = hint;
-    cmd.func_w_context = &Bench::dispatch;
-    cmd.context = binding;
-    ESP_ERROR_CHECK(esp_console_cmd_register(&cmd));
-  }
-
-  /// A command handler bound to this bench.
-  struct Binding
-  {
-    Bench* bench;
-    Handler handler;
-  };
-
-  static int dispatch(void* context, int argc, char** argv)
-  {
-    const auto* binding{static_cast<const Binding*>(context)};
-    return (binding->bench->*binding->handler)(argc, argv);
+    bench::Console console{"control>"};
+    console.add(*this, "goto",
+                "Manual go-to: az and el axis angles (el defaults to its current angle).",
+                "<az_deg> [el_deg]", &Bench::cmdGoto);
+    console.add(*this, "rate", "Manual rate move.", "<az_dps> [el_dps]", &Bench::cmdRate);
+    console.add(*this, "stop", "StopManual: Manual -> Hold.", "", &Bench::cmdStop);
+    console.add(*this, "track",
+                "Upload a trajectory from here: az at a rate, points every step, starting in 2 s; "
+                "then start it. While one runs, this splices a new future into it.",
+                "<az_dps> <seconds> [step_s]", &Bench::cmdTrack);
+    console.add(*this, "point",
+                "Upload a one-point trajectory (a go-to) reached in <in_s>, and start it.",
+                "<az_deg> <el_deg> <in_s>", &Bench::cmdPoint);
+    console.add(*this, "abort", "AbortTrajectory: Trajectory -> Hold.", "", &Bench::cmdAbort);
+    console.add(*this, "clear", "ClearFault: Fault -> Hold.", "", &Bench::cmdClear);
+    console.add(*this, "focus", "Focus go-to (virtual focus axis).", "<deg>", &Bench::cmdFocus);
+    console.add(*this, "jog", "Focus jog from the measured focus angle.", "<deg>", &Bench::cmdJog);
+    console.add(*this, "tube", "Set the tube elevation the IMU would report (horizon at 10).",
+                "<deg>", &Bench::cmdTube);
+    console.add(*this, "imu", "Make the IMU plausible or not.", "ok|bad", &Bench::cmdImu);
+    console.add(*this, "link", "Set the link state the supervisor sees.", "up|silent|down",
+                &Bench::cmdLink);
+    m_printer.addCommands(console);
+    console.start();
   }
 
   /// Hand an intent to the control task under a new tag, and print the tag.
   ///
-  /// @return false if the FIFO stayed full.
-  bool send(const core::IntentBody& body, const char* what)
+  /// @return accepted, or `BUSY` if the FIFO stayed full.
+  core::RequestResult send(const core::IntentBody& body, const char* what)
   {
     m_scratch = {.tag = ++m_nextTag, .body = body};
     if (xQueueSend(m_intents, &m_scratch, pdMS_TO_TICKS(100)) != pdTRUE)
     {
       std::printf("busy: %s not sent\n", what);
-      return false;
+      return std::unexpected{core::RejectReason::BUSY};
     }
     std::printf("sent,%u,%s\n", static_cast<unsigned>(m_scratch.tag), what);
-    return true;
+    return {};
   }
 
   int cmdGoto(int argc, char** argv)
@@ -449,10 +357,9 @@ private:
     }
     const auto count{static_cast<std::size_t>(std::floor(*seconds / *step)) + 1};
     // Leave room for a splice anchor and the point kept before it.
-    if (count > core::TRAJECTORY_CAPACITY - 6)
+    if (count > MAX_TRACK_POINTS)
     {
-      std::printf("at most %u points: lengthen step_s\n",
-                  static_cast<unsigned>(core::TRAJECTORY_CAPACITY - 6));
+      std::printf("at most %u points: lengthen step_s\n", static_cast<unsigned>(MAX_TRACK_POINTS));
       return 1;
     }
     const uint64_t t0Us{nowUs() + TRAJECTORY_LEAD_US};
@@ -585,66 +492,7 @@ private:
     return 0;
   }
 
-  int cmdStream(int argc, char** argv)
-  {
-    const std::optional<uint32_t> hz{argc == 2 ? parseU32(argv[1]) : std::nullopt};
-    if (!hz || *hz > LOOP_HZ)
-    {
-      std::printf("usage: stream <hz>, 0-%u\n", static_cast<unsigned>(LOOP_HZ));
-      return 1;
-    }
-    if (*hz > 0)
-    {
-      post("%s", CSV_HEADER);
-    }
-    m_streamEveryTicks.store(*hz == 0 ? 0 : LOOP_HZ / *hz);
-    return 0;
-  }
-
-  int cmdStatus(int /*argc*/, char** /*argv*/)
-  {
-    post("%s", CSV_HEADER);
-    m_statusRequested.store(true);
-    return 0;
-  }
-
   // --- Output (any task) ---
-
-  static constexpr const char* CSV_HEADER{
-      "t_ms,mode,az_deg,az_sp,az_dps,az_pulse,az_ok,el_deg,el_sp,focus_deg,focus_sp,"
-      "buffered,to_end_ms,tick_us\n"};
-
-  /// Format a line and queue it for the printer; drops it if the queue is full, so the
-  /// control task never waits on the UART.
-  void post(const char* format, ...) __attribute__((format(printf, 2, 3)))
-  {
-    Line line{};
-    va_list args;
-    va_start(args, format);
-    std::vsnprintf(line.data(), line.size(), format, args);
-    va_end(args);
-    if (xQueueSend(m_lines, &line, 0) != pdTRUE)
-    {
-      m_dropped.fetch_add(1);
-    }
-  }
-
-  static void printerTask(void* context)
-  {
-    auto* bench{static_cast<Bench*>(context)};
-    Line line{};
-    for (;;)
-    {
-      if (xQueueReceive(bench->m_lines, &line, portMAX_DELAY) == pdTRUE)
-      {
-        std::fputs(line.data(), stdout);
-      }
-      if (const uint32_t dropped{bench->m_dropped.exchange(0)}; dropped > 0)
-      {
-        std::printf("# %u lines dropped\n", static_cast<unsigned>(dropped));
-      }
-    }
-  }
 
   // --- Control (control task only; the only code that touches m_loop) ---
 
@@ -653,7 +501,6 @@ private:
   void controlLoop()
   {
     TickType_t wake{xTaskGetTickCount()};
-    uint32_t tick{};
     for (;;)
     {
       if (xTaskDelayUntil(&wake, LOOP_PERIOD) == pdFALSE)
@@ -682,21 +529,19 @@ private:
 
       for (const core::IntentResult_t& result : results)
       {
-        post("result,%u,%s\n", static_cast<unsigned>(result.tag),
-             result.result ? "ok" : reasonName(result.result.error()));
+        m_printer.post("result,%u,%s\n", static_cast<unsigned>(result.tag),
+                       result.result ? "ok" : reasonName(result.result.error()));
       }
       if (snap.supervisor.mode != m_lastMode || snap.supervisor.faultReason != m_lastFault)
       {
         m_lastMode = snap.supervisor.mode;
         m_lastFault = snap.supervisor.faultReason;
-        post("mode,%s,%s\n", modeName(m_lastMode), faultName(m_lastFault));
+        m_printer.post("mode,%s,%s\n", modeName(m_lastMode), faultName(m_lastFault));
       }
       m_azDeg.store(positionDeg(snap, AZ));
       m_elDeg.store(positionDeg(snap, EL));
 
-      ++tick;
-      const uint32_t every{m_streamEveryTicks.load()};
-      if ((every > 0 && tick % every == 0) || m_statusRequested.exchange(false))
+      if (m_printer.rowDue())
       {
         postRow(snap, tickUs);
       }
@@ -731,14 +576,15 @@ private:
                     static_cast<unsigned>(*snap.axes.at(AZ).outputUs));
     }
     const std::optional<core::Setpoint_t>& az{snap.shaped.at(AZ).setpoint};
-    post("%llu,%s,%.2f,%s,%.2f,%s,%d,%.2f,%s,%.2f,%s,%u,%lld,%u\n",
-         static_cast<unsigned long long>(snap.nowUs / 1000), modeName(snap.supervisor.mode),
-         snap.axes.at(AZ).angleDeg, setpointText(snap.shaped.at(AZ)).data(),
-         az ? az->velocityDps : 0.0, pulse.data(), snap.axes.at(AZ).feedbackOk ? 1 : 0,
-         snap.axes.at(EL).angleDeg, setpointText(snap.shaped.at(EL)).data(),
-         snap.axes.at(FOCUS).angleDeg, setpointText(snap.shaped.at(FOCUS)).data(),
-         static_cast<unsigned>(snap.trajectory.buffered),
-         static_cast<long long>(snap.trajectory.timeToEndUs / 1000), static_cast<unsigned>(tickUs));
+    m_printer.post(
+        "%llu,%s,%.2f,%s,%.2f,%s,%d,%.2f,%s,%.2f,%s,%u,%lld,%u\n",
+        static_cast<unsigned long long>(snap.nowUs / 1000), modeName(snap.supervisor.mode),
+        snap.axes.at(AZ).angleDeg, setpointText(snap.shaped.at(AZ)).data(),
+        az ? az->velocityDps : 0.0, pulse.data(), snap.axes.at(AZ).feedbackOk ? 1 : 0,
+        snap.axes.at(EL).angleDeg, setpointText(snap.shaped.at(EL)).data(),
+        snap.axes.at(FOCUS).angleDeg, setpointText(snap.shaped.at(FOCUS)).data(),
+        static_cast<unsigned>(snap.trajectory.buffered),
+        static_cast<long long>(snap.trajectory.timeToEndUs / 1000), static_cast<unsigned>(tickUs));
   }
 
   VirtualServo m_elServo{AXIS_CONFIG.output};    ///< Simulated elevation servo.
@@ -760,10 +606,7 @@ private:
   std::atomic<double> m_azDeg{};       ///< Az position for new commands.
   std::atomic<double> m_elDeg{};       ///< El position for new commands.
 
-  std::atomic<uint32_t> m_streamEveryTicks{}; ///< Print a row every N ticks; 0 is off.
-  std::atomic<bool> m_statusRequested{};      ///< Print one row on the next tick.
-  std::atomic<uint32_t> m_dropped{};          ///< Lines dropped since the last report.
-  QueueHandle_t m_lines{};                    ///< Lines waiting for the printer.
+  bench::CsvPrinter m_printer{CSV_HEADER}; ///< Output.
 };
 
 } // namespace
@@ -771,23 +614,9 @@ private:
 /// ESP-IDF application entry point.
 extern "C" void app_main()
 {
-  // Drivers and the bench live for the whole program.
-  static esp32::McpwmPwmOutput pwm{CONTROL_GPIO, 0};
-  ESP_ERROR_CHECK(pwm.init());
-
-  mcpwm_cap_timer_handle_t captureTimer{};
-  mcpwm_capture_timer_config_t timerConfig{};
-  timerConfig.group_id = 0;
-  timerConfig.clk_src = MCPWM_CAPTURE_CLK_SRC_DEFAULT;
-  ESP_ERROR_CHECK(mcpwm_new_capture_timer(&timerConfig, &captureTimer));
-  static esp32::McpwmPulseCapture capture{FEEDBACK_GPIO, captureTimer};
-  ESP_ERROR_CHECK(capture.init());
-  ESP_ERROR_CHECK(mcpwm_capture_timer_enable(captureTimer));
-  ESP_ERROR_CHECK(mcpwm_capture_timer_start(captureTimer));
-
-  static Bench bench{pwm, capture};
-  bench.start();
+  static Bench app{bench::startServoDrivers()};
+  app.start();
   std::printf("Control-loop bench ready: az servo on GPIO %d/%d; el and focus virtual. "
               "Type 'help'.\n",
-              CONTROL_GPIO, FEEDBACK_GPIO);
+              bench::CONTROL_GPIO, bench::FEEDBACK_GPIO);
 }

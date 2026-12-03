@@ -4,8 +4,9 @@
 #   idf.py -B build build flash monitor   (from this directory)
 cmake_minimum_required(VERSION 3.22)
 
-# Reuse the firmware's components; keep the generated sdkconfig out of the source tree.
-set(EXTRA_COMPONENT_DIRS ../../components)
+# Reuse the firmware's components and the shared bench code (../common); keep the
+# generated sdkconfig out of the source tree.
+set(EXTRA_COMPONENT_DIRS ../../components ../common)
 set(SDKCONFIG ${CMAKE_BINARY_DIR}/sdkconfig)
 # Build only what the bench needs.
 set(COMPONENTS main)

@@ -39,7 +39,7 @@ by the application core design.
 | Telescope clock at sample time | `now` |
 | Operating mode | `SupervisorOutputs_t.mode` ([supervisor](safety-supervisor.md)) |
 | Fault reason (*new*, replaces "fault flags") | `SupervisorOutputs_t.faultReason` |
-| Horizon limited (*new*) | `SupervisorOutputs_t.flags.horizonLimited` |
+| Horizon limited (*new*) | `SupervisorOutputs_t.horizonLimited` |
 | Per axis: angle, epoch, setpoint, output, limit state, feedback ok | `AxisSnapshot_t` ([axis](axis.md)) |
 | Trajectory: ID, points buffered, current index, time to buffer end | `TrajectorySnapshot_t` ([trajectory executor](trajectory-executor.md)) |
 | GPS: fix quality, lat/lon/alt, UTC (if fixed) | GPS snapshot ([GPS](gps.md)) |

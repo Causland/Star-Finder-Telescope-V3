@@ -28,6 +28,9 @@ enum class RejectReason : uint8_t
   OUT_OF_ORDER,  ///< Trajectory points within a batch are not strictly increasing in `t`.
   BUFFER_FULL,   ///< The trajectory buffer would exceed its capacity.
   ID_MISMATCH,   ///< The batch's trajectory id differs from the buffered one.
+
+  // Control loop
+  BUSY, ///< The intent queue is full.
 };
 
 /// The decision on one request: accepted (has a value) or refused with a reason.

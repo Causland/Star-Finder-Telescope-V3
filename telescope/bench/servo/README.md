@@ -51,7 +51,7 @@ setpoint_deg, pulse_us, shaped_dps, settled`. `setpoint_deg` is the shaped setpo
 
 ## Checks
 
-Run them in order: checks 5 and 6 close the loop, and are only safe once check 1 passes.
+Run them in order: checks 5 to 7 close the loop, and are only safe once check 1 passes.
 
 1. **Direction.** `stream 10`, then `pulse 1600`. The **duty column should fall** and
    `angle_deg` should rise. If the duty rises instead, the inverted map in

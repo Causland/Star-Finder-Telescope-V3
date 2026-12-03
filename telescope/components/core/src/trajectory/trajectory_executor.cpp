@@ -44,10 +44,6 @@ AzEl_t interpolate(const TrajectoryPoint_t& p0, const TrajectoryPoint_t& p1, uin
 } // namespace
 
 /// @details
-/// Check order: `POINT_IN_PAST`, `OUT_OF_ORDER`, `ID_MISMATCH`, then `BUFFER_FULL`; the
-/// first failing check is the reason, and a rejected batch changes nothing except the
-/// past segments already dropped. An empty batch is accepted and changes nothing.
-///
 /// Splice and anchor (D31, generalized): an append never changes `setpoint(now)`.
 /// *Kept* points are the buffered ones with `t` before the batch's first `t`; later ones
 /// are replaced. If the last kept point is before `now`, the setpoint at `now` came from
@@ -85,7 +81,6 @@ RequestResult TrajectoryExecutor::append(uint64_t nowUs, uint32_t id,
     return std::unexpected{RejectReason::ID_MISMATCH};
   }
 
-  const std::optional<AzEl_t> held{current(nowUs)};
   std::size_t kept{};
   while (kept < m_count && at(kept).tUs < points.front().tUs)
   {
@@ -97,8 +92,9 @@ RequestResult TrajectoryExecutor::append(uint64_t nowUs, uint32_t id,
     return std::unexpected{RejectReason::BUFFER_FULL};
   }
 
+  const std::optional<AzEl_t> held{anchor ? current(nowUs) : std::nullopt};
   m_count = kept;
-  if (anchor && held)
+  if (held)
   {
     push({.tUs = nowUs, .azDeg = held->azDeg, .elDeg = held->elDeg});
   }
@@ -178,12 +174,8 @@ std::optional<AzEl_t> TrajectoryExecutor::current(uint64_t nowUs) const
   {
     return anglesOf(at(m_count - 1));
   }
-  std::size_t i{};
-  while (at(i + 1).tUs <= nowUs)
-  {
-    ++i;
-  }
-  return interpolate(at(i), at(i + 1), nowUs);
+  // `dropPast(nowUs)` left the first segment as the one containing `nowUs`.
+  return interpolate(at(0), at(1), nowUs);
 }
 
 const TrajectoryPoint_t& TrajectoryExecutor::at(std::size_t i) const

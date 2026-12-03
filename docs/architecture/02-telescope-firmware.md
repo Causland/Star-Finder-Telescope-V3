@@ -27,10 +27,11 @@ and its **own monotonic clock** (microseconds since boot).
 
 Three layers, with dependencies pointing down only:
 
-1. **Application core** (`components/core`, portable C++26, no ESP-IDF headers).
-   All logic: trajectory executor, axis controllers, safety supervisor, command
-   dispatch, telemetry assembly, camera service, GPS parsing, IMU sampling. Detailed
-   in [core/00-overview.md](core/00-overview.md).
+1. **Application core** (`components/core`, portable C++26, no ESP-IDF headers; uses
+   the nanopb code generated from `proto/` in `components/proto`). All logic:
+   trajectory executor, axis controllers, safety supervisor, command dispatch,
+   telemetry assembly, camera service, GPS parsing, IMU sampling. Detailed in
+   [core/00-overview.md](core/00-overview.md).
 2. **Hardware interfaces** (part of `core`). Small abstract interfaces the core
    depends on, e.g.:
    - `PwmOutput` — set pulse width
@@ -84,7 +85,7 @@ owned state, contract, invariants, variation points, methodology, and testing.
 | Module | Responsibility |
 | --- | --- |
 | **Control loop** | Runs one control tick in a fixed order; holds the intent queue for commands that touch control state; publishes one consistent snapshot set per tick. |
-| **Axis** (×3: az, el, focus) | Unwrap servo feedback into a multi-turn axis angle; PID on angle; output PWM. Focus and elevation axes add limit-switch gating. |
+| **Axis** (×3: az, el, focus) | Unwrap servo feedback into a multi-turn axis angle; velocity feedforward plus PID on angle; output PWM within the supervisor's permit. |
 | **Trajectory executor** | Holds a buffer of `{t, az_axis, el_axis}` points in telescope clock; interpolates the setpoint for az/el axes each control tick; accepts appends while running (rolling trajectory); an append that starts inside the buffer replaces the later points (splice), so the ground station can re-plan without stopping. |
 | **Safety supervisor** | Owns the operating mode; enforces focus and elevation limit switches, the elevation horizon limit, max slew rate, link-loss policy; gives each axis a permit (allowed directions, rate and acceleration caps). |
 | **Setpoint sources** | Manual control (az/el rate or go-to), focus control (jog or go-to), and per-axis shapers that apply rate and acceleration caps to every target. |
@@ -238,7 +239,9 @@ telescope/
   components/
     core/               application core + hardware interfaces (builds under both)
     platform_esp32/     ESP-IDF drivers
+    proto/              nanopb code generated from ../proto (builds under both)
   host/                 host-only build: test/ (unit tests), sim/ (telescope-sim)
+  bench/                standalone ESP-IDF apps that exercise core on real hardware
   tools/                format, clang-tidy, cppcheck scripts
 ```
 
@@ -252,8 +255,9 @@ telescope/
 
 ## Build targets
 
-- **ESP-IDF build** (`idf.py build`): `core` + `platform_esp32` + `main` → firmware image.
-- **Host build** (plain CMake, Linux): `core` + `host/sim` → `telescope-sim`
+- **ESP-IDF build** (`idf.py build`): `core` + `proto` + `platform_esp32` + `main` →
+  firmware image.
+- **Host build** (plain CMake, Linux): `core` + `proto` + `host/sim` → `telescope-sim`
   executable, plus GoogleTest unit test binaries for `core`.
 
 Project settings live in `sdkconfig.defaults` (only non-default values); the full

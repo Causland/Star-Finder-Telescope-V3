@@ -28,7 +28,6 @@
 #include <variant>
 #include <vector>
 
-using core::AxisId;
 using core::Mode;
 using core::RejectReason;
 
@@ -36,9 +35,9 @@ namespace
 {
 
 constexpr uint64_t TICK_US{10'000};
-constexpr std::size_t AZ{core::index(AxisId::AZ)};
-constexpr std::size_t EL{core::index(AxisId::EL)};
-constexpr std::size_t FOCUS{core::index(AxisId::FOCUS)};
+using core::AZ;
+using core::EL;
+using core::FOCUS;
 
 constexpr core::AxisConfig_t AXIS_CONFIG{
     .feedback = {.dutyMin = test::FEEDBACK_DUTY_MIN,
@@ -258,7 +257,9 @@ TEST_F(ControlLoopTest, FullQueueIsBusy)
   {
     submit(core::StopManualIntent_t{});
   }
-  EXPECT_FALSE(m_loop.submit({.tag = 0, .body = core::StopManualIntent_t{}}));
+  const core::RequestResult full{m_loop.submit({.tag = 0, .body = core::StopManualIntent_t{}})};
+  ASSERT_FALSE(full);
+  EXPECT_EQ(full.error(), core::RejectReason::BUSY);
   EXPECT_EQ(tick().size(), core::INTENT_QUEUE_CAPACITY);
   EXPECT_TRUE(m_loop.submit({.tag = 0, .body = core::StopManualIntent_t{}}));
 }

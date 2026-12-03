@@ -152,7 +152,7 @@ Plain-data structs carry the `_t` suffix ([style guide](../../cpp-style-guide.md
 | `Mode` | `Hold`, `Manual`, `Trajectory`, `Fault`, `Updating` |
 | `FaultReason` | why Fault was entered: `FeedbackLost{axis}`, `ImuImplausible`, `LimitSwitchStuck{axis}` |
 | `Permit_t` | `{allowPositive, allowNegative, maxRate, maxAccel}` per axis, or "outputs off" |
-| `SupervisorInputs_t` / `SupervisorOutputs_t` | the supervisor's step input and output bundles |
+| `SupervisorInputs` / `SupervisorOutputs_t` | the supervisor's step input and output bundles |
 | `AxisSnapshot_t` | `{angle, epoch, setpoint, output, feedbackOk, limitLow, limitHigh}`; `epoch` counts lost turn counts |
 | `TrajectoryPoint_t` | `{t, az, el}`: telescope clock µs, axis angles in degrees |
 | `TrajectorySnapshot_t` | `{id, buffered, index, timeToEnd}` |

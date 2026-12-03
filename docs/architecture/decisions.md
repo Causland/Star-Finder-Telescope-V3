@@ -155,8 +155,8 @@ review; change freely.
 ### D17. Firmware project layout — Decided
 
 - **Chosen:** `telescope/` is an ESP-IDF project (`main/`, `components/core`,
-  `components/platform_esp32`) plus a separate plain-CMake host project in
-  `telescope/host/` (`test/`, later `sim/`). `core` has one dual-mode `CMakeLists.txt`
+  `components/platform_esp32`, `components/proto`) plus a separate plain-CMake host
+  project in `telescope/host/` (`test/`, later `sim/`). `core` has one dual-mode `CMakeLists.txt`
   (ESP-IDF component under `idf.py`, plain library under the host build).
 - **Considered:** top-level `sim/` and `test/` beside `main/` (V2-like, but mixes two
   build systems at one level); ESP-IDF's `linux` target for host builds (one build

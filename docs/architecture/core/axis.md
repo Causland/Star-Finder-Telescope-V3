@@ -27,7 +27,7 @@ Built from three pure parts and a thin shell:
 
 - Unwrapper: last shaft angle, turn count, last sample time, and `epoch` (how many
   times the turn count was lost since boot).
-- Controller: integrator and previous error.
+- Controller: integral term, previous measurement and its time, and filtered measured rate.
 - Hold: whether the axis is holding at the setpoint, and the previous tick's error.
 - `ConfigSection`: PID gains, integral limit, and derivative filter time constant,
   gear ratio, direction sign, feedback duty range (calibration) and valid period

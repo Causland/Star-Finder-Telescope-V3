@@ -32,12 +32,10 @@ struct ShaperOutput_t
 
 /// Shapes one axis's target into a setpoint within the permit's caps and directions.
 ///
-/// A trapezoidal profile: the shaped velocity never exceeds `maxRateDps`, changes by at
-/// most `maxAccelDps2` per second, and slows in time to stop at a fixed target. A moving
-/// target (a trajectory, a manual rate) is tracked with the same caps, using the
-/// target's own velocity so tracking does not lag. A blocked direction stops the shaped
-/// position at once, the only case where the acceleration cap is bypassed. It does not
-/// decide the target or the permit.
+/// A trapezoidal profile within `maxRateDps` and `maxAccelDps2` that stops on a fixed
+/// target and tracks a moving one. A blocked direction stops the shaped position at once,
+/// the only case where the acceleration cap is bypassed. It does not decide the target or
+/// the permit.
 class Shaper
 {
 public:

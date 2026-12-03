@@ -27,11 +27,9 @@ struct AxisConfig_t
   /// True when a pulse above center moves the axis toward negative angles. Set so that
   /// positive means up for elevation (the horizon rule relies on it) and outward for focus.
   bool reversed{};
-  /// Hold tolerance, in axis degrees; 0 turns hold off. Once the axis reaches or crosses
-  /// the setpoint it sends the center pulse until the error grows past this band. The
-  /// servo cannot move slower than a few tens of °/s at the shaft, so without a hold band
-  /// it hunts around every target. Hold only starts while the setpoint moves slower than
-  /// the servo's minimum speed (`output.minSpeedDps`), so it never stutters a move.
+  /// Hold tolerance, in axis degrees; 0 turns hold off. Once the axis reaches or crosses a
+  /// setpoint moving slower than `output.minSpeedDps`, it sends the center pulse until the
+  /// error grows past this band, so the servo does not hunt around the target.
   double holdBandDeg{};
 };
 
@@ -84,14 +82,9 @@ public:
   /// Drive the servo toward the setpoint within the permit. Call once per tick, after
   /// measure.
   ///
-  /// The command is the setpoint velocity fed forward through the servo's speed curve
-  /// (`OutputMapConfig_t::minSpeedDps`, `maxSpeedDps`), plus the controller's correction.
-  ///
-  /// With no setpoint or an "outputs off" permit, the servo is stopped and the
-  /// controller reset. A command toward a blocked direction becomes a center pulse,
-  /// and the controller is reset so it does not wind up while held. Holding at the
-  /// setpoint (see `AxisConfig_t::holdBandDeg`) also gives a center pulse and resets the
-  /// controller.
+  /// With no setpoint or an "outputs off" permit, the servo is stopped. A command toward a
+  /// blocked direction, or holding at the setpoint (`AxisConfig_t::holdBandDeg`), gives a
+  /// center pulse. Each of these resets the controller.
   ///
   /// @param[in] nowUs the current telescope time, in µs.
   /// @param[in] setpoint the shaped setpoint, in degrees and °/s, or none.
@@ -102,8 +95,7 @@ public:
                          const Permit_t& permit);
 
 private:
-  /// Zero a command toward a direction the permit blocks, resetting the controller so it
-  /// does not wind up while held.
+  /// Zero a command toward a direction the permit blocks, and reset the controller.
   ///
   /// @param[in] command the controller's speed command, in axis terms.
   /// @param[in] permit the supervisor's permit for this axis.

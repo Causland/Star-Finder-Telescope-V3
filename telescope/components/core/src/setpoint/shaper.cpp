@@ -111,7 +111,7 @@ void Shaper::advance(uint64_t nowUs, double targetDeg, const Permit_t& permit)
   double velocityDps{std::clamp(wantedDps, m_velocityDps - accelStep, m_velocityDps + accelStep)};
   velocityDps = std::clamp(velocityDps, -rateCap, rateCap);
 
-  if ((velocityDps > 0.0 && !permit.allowPositive) || (velocityDps < 0.0 && !permit.allowNegative))
+  if (blocks(permit, velocityDps))
   {
     velocityDps = 0.0;
   }

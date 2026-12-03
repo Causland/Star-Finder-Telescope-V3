@@ -17,60 +17,13 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <type_traits>
 #include <variant>
 
 namespace core
 {
 namespace
 {
-constexpr std::size_t AZ{index(AxisId::AZ)};
-constexpr std::size_t EL{index(AxisId::EL)};
-constexpr std::size_t FOCUS{index(AxisId::FOCUS)};
-
-/// The supervisor request a mode or gated intent needs.
-///
-/// @return the request; none for the single-owner `TrajectoryAppend`.
-std::optional<SupervisorRequest> requestOf(const TrajectoryAppendIntent_t& /*intent*/)
-{
-  return std::nullopt;
-}
-
-/// @copydoc requestOf(const TrajectoryAppendIntent_t&)
-std::optional<SupervisorRequest> requestOf(const StartTrajectoryIntent_t& /*intent*/)
-{
-  return SupervisorRequest::START_TRAJECTORY;
-}
-
-/// @copydoc requestOf(const TrajectoryAppendIntent_t&)
-std::optional<SupervisorRequest> requestOf(const AbortTrajectoryIntent_t& /*intent*/)
-{
-  return SupervisorRequest::ABORT_TRAJECTORY;
-}
-
-/// @copydoc requestOf(const TrajectoryAppendIntent_t&)
-std::optional<SupervisorRequest> requestOf(const ManualMoveIntent_t& /*intent*/)
-{
-  return SupervisorRequest::ENTER_MANUAL;
-}
-
-/// @copydoc requestOf(const TrajectoryAppendIntent_t&)
-std::optional<SupervisorRequest> requestOf(const StopManualIntent_t& /*intent*/)
-{
-  return SupervisorRequest::STOP_MANUAL;
-}
-
-/// @copydoc requestOf(const TrajectoryAppendIntent_t&)
-std::optional<SupervisorRequest> requestOf(const FocusIntent_t& /*intent*/)
-{
-  return SupervisorRequest::FOCUS_MOVE;
-}
-
-/// @copydoc requestOf(const TrajectoryAppendIntent_t&)
-std::optional<SupervisorRequest> requestOf(const ClearFaultIntent_t& /*intent*/)
-{
-  return SupervisorRequest::CLEAR_FAULT;
-}
-
 /// The supervisor request an intent needs, or none for a single-owner intent.
 ///
 /// @param[in] body the intent.
@@ -78,7 +31,41 @@ std::optional<SupervisorRequest> requestOf(const ClearFaultIntent_t& /*intent*/)
 /// @return the request, or none.
 std::optional<SupervisorRequest> requestFor(const IntentBody& body)
 {
-  return std::visit([](const auto& intent) { return requestOf(intent); }, body);
+  return std::visit(
+      []<typename Intent>(const Intent& /*intent*/) -> std::optional<SupervisorRequest>
+      {
+        if constexpr (std::is_same_v<Intent, StartTrajectoryIntent_t>)
+        {
+          return SupervisorRequest::START_TRAJECTORY;
+        }
+        else if constexpr (std::is_same_v<Intent, AbortTrajectoryIntent_t>)
+        {
+          return SupervisorRequest::ABORT_TRAJECTORY;
+        }
+        else if constexpr (std::is_same_v<Intent, ManualMoveIntent_t>)
+        {
+          return SupervisorRequest::ENTER_MANUAL;
+        }
+        else if constexpr (std::is_same_v<Intent, StopManualIntent_t>)
+        {
+          return SupervisorRequest::STOP_MANUAL;
+        }
+        else if constexpr (std::is_same_v<Intent, FocusIntent_t>)
+        {
+          return SupervisorRequest::FOCUS_MOVE;
+        }
+        else if constexpr (std::is_same_v<Intent, ClearFaultIntent_t>)
+        {
+          return SupervisorRequest::CLEAR_FAULT;
+        }
+        else
+        {
+          // A new intent type must be added above, or listed here if it has a single owner.
+          static_assert(std::is_same_v<Intent, TrajectoryAppendIntent_t>);
+          return std::nullopt;
+        }
+      },
+      body);
 }
 
 /// An axis's current position for a manual rate: the previous tick's shaped position, or
@@ -94,7 +81,7 @@ double positionOf(const ShaperOutput_t& shaped, double measuredDeg)
 }
 } // namespace
 
-ControlLoop::ControlLoop(const ControlLoopConfig_t& config, const ControlLoopHardware_t& hardware)
+ControlLoop::ControlLoop(const ControlLoopConfig_t& config, const ControlLoopHardware& hardware)
     : m_supervisor{config.supervisor},
       m_shapers{Shaper{config.shapers.at(AZ)}, Shaper{config.shapers.at(EL)},
                 Shaper{config.shapers.at(FOCUS)}},
@@ -106,15 +93,15 @@ ControlLoop::ControlLoop(const ControlLoopConfig_t& config, const ControlLoopHar
 {
 }
 
-bool ControlLoop::submit(const Intent_t& intent)
+RequestResult ControlLoop::submit(const Intent_t& intent)
 {
   if (m_queued == INTENT_QUEUE_CAPACITY)
   {
-    return false;
+    return std::unexpected{RejectReason::BUSY};
   }
   m_queue.at(m_queued) = intent;
   ++m_queued;
-  return true;
+  return {};
 }
 
 /// @details
@@ -129,18 +116,20 @@ std::span<const IntentResult_t> ControlLoop::tick(uint64_t nowUs, const TickInpu
   const std::span<const SupervisorRequest> requests{drainIntents(nowUs)};
 
   // 2. Read inputs.
+  std::array<bool, AXIS_COUNT> feedbackOk{};
   for (std::size_t a{}; a < AXIS_COUNT; ++a)
   {
     m_measured.at(a) = m_axes.at(a).measure(nowUs);
+    feedbackOk.at(a) = m_measured.at(a).feedbackOk;
   }
   std::array<LimitSwitches_t, AXIS_COUNT> limits;
   limits.at(EL) = {.low = m_elLow.active(), .high = m_elHigh.active()};
   limits.at(FOCUS) = {.low = m_focusLow.active(), .high = m_focusHigh.active()};
 
-  // 3. Supervisor step.
-  const std::array<ShaperOutput_t, AXIS_COUNT> previousShaped{m_snapshot.shaped};
-  SupervisorInputs_t supervisorInputs{
-      .feedbackOk = {},
+  // 3. Supervisor step. `m_snapshot.shaped` still holds the previous tick's outputs.
+  const std::array<ShaperOutput_t, AXIS_COUNT>& previousShaped{m_snapshot.shaped};
+  const SupervisorInputs supervisorInputs{
+      .feedbackOk = feedbackOk,
       .limits = limits,
       .tubeElevationDeg = inputs.tubeElevationDeg,
       .imuPlausible = inputs.imuPlausible,
@@ -154,10 +143,6 @@ std::span<const IntentResult_t> ControlLoop::tick(uint64_t nowUs, const TickInpu
       .otaFailed = inputs.otaFailed,
       .requests = requests,
   };
-  for (std::size_t a{}; a < AXIS_COUNT; ++a)
-  {
-    supervisorInputs.feedbackOk.at(a) = m_measured.at(a).feedbackOk;
-  }
   const SupervisorOutputs_t out{m_supervisor.step(nowUs, supervisorInputs)};
 
   // 4. Apply decisions.
@@ -171,7 +156,10 @@ std::span<const IntentResult_t> ControlLoop::tick(uint64_t nowUs, const TickInpu
     targets.at(AZ) = azEl->azDeg;
     targets.at(EL) = azEl->elDeg;
   }
-  targets.at(FOCUS) = focusTarget(out.mode);
+  if (isOperating(out.mode))
+  {
+    targets.at(FOCUS) = m_focus.target(previousShaped.at(FOCUS).settled);
+  }
 
   // 6. Shape; 7 and 8. Actuate and write outputs.
   for (std::size_t a{}; a < AXIS_COUNT; ++a)
@@ -292,21 +280,6 @@ std::optional<AzEl_t> ControlLoop::azElTarget(uint64_t nowUs, Mode mode)
     return m_manual.target(nowUs, position, previous.at(AZ).settled && previous.at(EL).settled);
   }
   case Mode::HOLD:
-  case Mode::FAULT:
-  case Mode::UPDATING:
-    return std::nullopt;
-  }
-  return std::nullopt;
-}
-
-std::optional<double> ControlLoop::focusTarget(Mode mode)
-{
-  switch (mode)
-  {
-  case Mode::HOLD:
-  case Mode::MANUAL:
-  case Mode::TRAJECTORY:
-    return m_focus.target(m_snapshot.shaped.at(FOCUS).settled);
   case Mode::FAULT:
   case Mode::UPDATING:
     return std::nullopt;

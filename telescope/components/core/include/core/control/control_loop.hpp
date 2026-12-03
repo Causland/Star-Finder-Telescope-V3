@@ -126,18 +126,18 @@ struct ControlLoopConfig_t
 };
 
 /// One axis's hardware.
-struct AxisHardware_t
+struct AxisHardware
 {
   PulseCapture& capture; ///< Servo feedback.
   PwmOutput& pwm;        ///< Servo pulse output.
 };
 
 /// The hardware the tick reads and drives; everything must outlive the control loop.
-struct ControlLoopHardware_t
+struct ControlLoopHardware
 {
-  AxisHardware_t az;       ///< Azimuth servo.
-  AxisHardware_t el;       ///< Elevation servo.
-  AxisHardware_t focus;    ///< Focus servo.
+  AxisHardware az;         ///< Azimuth servo.
+  AxisHardware el;         ///< Elevation servo.
+  AxisHardware focus;      ///< Focus servo.
   DigitalInput& elLow;     ///< Elevation low limit switch.
   DigitalInput& elHigh;    ///< Elevation high limit switch.
   DigitalInput& focusLow;  ///< Focus low limit switch.
@@ -158,15 +158,14 @@ public:
   ///
   /// @param[in] config the configuration sections.
   /// @param[in] hardware the hardware; must outlive the control loop.
-  ControlLoop(const ControlLoopConfig_t& config, const ControlLoopHardware_t& hardware);
+  ControlLoop(const ControlLoopConfig_t& config, const ControlLoopHardware& hardware);
 
   /// Queue an intent for the next tick.
   ///
   /// @param[in] intent the intent.
   ///
-  /// @return true when queued; false when the queue is full (the dispatcher answers
-  ///         `busy`).
-  [[nodiscard]] bool submit(const Intent_t& intent);
+  /// @return accepted when queued; `BUSY` when the queue is full.
+  [[nodiscard]] RequestResult submit(const Intent_t& intent);
 
   /// Run one control tick.
   ///
@@ -205,13 +204,6 @@ private:
   ///
   /// @return the target, or none.
   std::optional<AzEl_t> azElTarget(uint64_t nowUs, Mode mode);
-
-  /// Step 5: the focus target for the mode.
-  ///
-  /// @param[in] mode the mode after this tick's supervisor step.
-  ///
-  /// @return the target, in degrees, or none.
-  std::optional<double> focusTarget(Mode mode);
 
   SafetySupervisor m_supervisor;            ///< Mode and permits.
   TrajectoryExecutor m_executor;            ///< Trajectory buffer.

@@ -34,10 +34,7 @@ public:
   /// @return `ESP_OK`, or the MCPWM driver's error.
   [[nodiscard]] esp_err_t init();
 
-  /// Get the most recent complete period.
-  ///
-  /// @return the newest sample, or `std::nullopt` if no full period has been captured
-  ///         since startup. The same sample is returned until a newer one completes.
+  /// @copydoc core::PulseCapture::latest
   [[nodiscard]] std::optional<core::PulseSample_t> latest() override;
 
 private:

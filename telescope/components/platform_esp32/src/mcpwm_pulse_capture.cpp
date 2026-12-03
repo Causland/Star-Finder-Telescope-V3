@@ -3,43 +3,42 @@
 
 #include "esp32/mcpwm_pulse_capture.hpp"
 
+#include <esp_check.h>
 #include <esp_timer.h>
 
 namespace esp32
 {
+namespace
+{
+/// Log tag for this driver.
+constexpr const char* TAG{"mcpwm_capture"};
+} // namespace
 
 McpwmPulseCapture::McpwmPulseCapture(int gpioNum, mcpwm_cap_timer_handle_t timer)
     : m_gpioNum{gpioNum}, m_timer{timer}
 {
 }
 
+// NOLINTBEGIN(misc-const-correctness): ESP_RETURN_ON_ERROR declares a non-const local.
 esp_err_t McpwmPulseCapture::init()
 {
-  if (const esp_err_t err{mcpwm_capture_timer_get_resolution(m_timer, &m_resolutionHz)};
-      err != ESP_OK)
-  {
-    return err;
-  }
+  ESP_RETURN_ON_ERROR(mcpwm_capture_timer_get_resolution(m_timer, &m_resolutionHz), TAG,
+                      "get timer resolution");
 
   mcpwm_capture_channel_config_t config{};
   config.gpio_num = m_gpioNum;
   config.prescale = 1;
   config.flags.pos_edge = 1;
   config.flags.neg_edge = 1;
-  if (const esp_err_t err{mcpwm_new_capture_channel(m_timer, &config, &m_channel)}; err != ESP_OK)
-  {
-    return err;
-  }
+  ESP_RETURN_ON_ERROR(mcpwm_new_capture_channel(m_timer, &config, &m_channel), TAG,
+                      "new capture channel");
 
   const mcpwm_capture_event_callbacks_t callbacks{.on_cap = &McpwmPulseCapture::onCapture};
-  if (const esp_err_t err{
-          mcpwm_capture_channel_register_event_callbacks(m_channel, &callbacks, this)};
-      err != ESP_OK)
-  {
-    return err;
-  }
+  ESP_RETURN_ON_ERROR(mcpwm_capture_channel_register_event_callbacks(m_channel, &callbacks, this),
+                      TAG, "register callbacks");
   return mcpwm_capture_channel_enable(m_channel);
 }
+// NOLINTEND(misc-const-correctness)
 
 std::optional<core::PulseSample_t> McpwmPulseCapture::latest()
 {

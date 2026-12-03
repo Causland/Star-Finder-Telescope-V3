@@ -66,7 +66,6 @@ None of them decides the mode or reads hardware.
 | --- | --- |
 | Shaped setpoint (`Setpoint_t`: position and velocity), or none | [axis](axis.md), which feeds the velocity forward |
 | `settled` per axis | supervisor (trajectory end), manual and focus control (go-to done) |
-| `IntentResult` | dispatcher |
 
 **Snapshot:** manual target kind and value; focus target; per-axis shaped velocity
 and `settled`.

@@ -30,4 +30,12 @@ inline constexpr std::size_t AXIS_COUNT{3};
   return static_cast<std::size_t>(axis);
 }
 
+/// @name Axis indices
+/// Index of each axis in a per-axis array.
+/// @{
+inline constexpr std::size_t AZ{index(AxisId::AZ)};
+inline constexpr std::size_t EL{index(AxisId::EL)};
+inline constexpr std::size_t FOCUS{index(AxisId::FOCUS)};
+/// @}
+
 } // namespace core

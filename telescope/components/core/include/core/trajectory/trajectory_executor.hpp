@@ -37,11 +37,9 @@ struct TrajectorySnapshot_t
 
 /// Holds the uploaded trajectory and gives the interpolated az/el setpoint for `now`.
 ///
-/// A pure class (docs/architecture/core/trajectory-executor.md): a fixed-capacity ring
-/// buffer of points, strictly increasing in time. Appends are validated as a whole and
-/// spliced into the buffer without changing the setpoint at `now`. Segments fully in the
-/// past are dropped to free capacity for the rolling window. It does no I/O, reads no
-/// clock, and does not allocate.
+/// A pure class (docs/architecture/core/trajectory-executor.md): a fixed-capacity buffer of
+/// points, strictly increasing in time. It does no I/O, reads no clock, and does not
+/// allocate.
 class TrajectoryExecutor
 {
 public:
@@ -49,7 +47,7 @@ public:
   ///
   /// Drops past segments first. Buffered points at or after the batch's first time are
   /// replaced by the batch; an anchor keeps the setpoint at `nowUs` unchanged. A rejected
-  /// batch changes nothing but the dropped past segments.
+  /// batch changes nothing but the dropped past segments; an empty batch changes nothing.
   ///
   /// @param[in] nowUs the current telescope time, in µs.
   /// @param[in] id the batch's trajectory id; must match the buffered id unless empty.
@@ -101,7 +99,7 @@ private:
   /// @param[in] nowUs the current telescope time, in µs.
   void dropPast(uint64_t nowUs);
 
-  /// The setpoint for `nowUs` from the buffer as it stands, without dropping.
+  /// The setpoint for `nowUs` from the buffer as it stands. Call after `dropPast(nowUs)`.
   ///
   /// @param[in] nowUs the current telescope time, in µs.
   ///

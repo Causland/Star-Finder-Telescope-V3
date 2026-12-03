@@ -9,9 +9,11 @@ V3 is a rebuild of [V2](https://github.com/Causland/Star-Finder-Telescope-V2).
 
 ## Status
 
-Architecture and contracts are written; firmware is scaffolding (build, CI, style
-tooling) with no telescope behavior yet. The ground station, protocol, and hardware
-are planned.
+Architecture and contracts are written. The protocol schemas are defined. The firmware
+core (axis control, safety supervisor, setpoint sources, trajectory executor, control
+loop, command dispatcher) is implemented and host-tested, and runs on hardware through
+bench apps. The link, telemetry, sensors, camera, OTA, and firmware composition root are
+not built yet. The ground station and hardware are planned.
 
 ## Repository
 
@@ -20,7 +22,7 @@ are planned.
 | [`telescope/`](telescope/) | ESP32 firmware (ESP-IDF, C++26) and its host build: unit tests, simulator |
 | [`docs/architecture/`](docs/architecture/) | Architecture, decision log, diagrams |
 | `ground/` | Ground station, Rust + egui (planned) |
-| `proto/` | Shared protobuf messages (planned) |
+| [`proto/`](proto/) | Protobuf messages shared by telescope and ground station |
 | `hardware/` | Mount CAD, wiring, BOM (planned) |
 
 Start with the [architecture overview](docs/architecture/README.md). Firmware setup and

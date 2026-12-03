@@ -38,10 +38,10 @@ AxisSnapshot_t Axis::measure(uint64_t nowUs)
   return m_snapshot;
 }
 
-/// @details The controller works in axis degrees and axis directions; the direction sign
-/// is applied again when the command becomes a servo pulse. The setpoint velocity is fed
-/// forward at the shaft (× gear ratio), where the servo's speed curve applies; below the
-/// servo's minimum speed the feedforward is 0 and the hold band takes over.
+/// @details The command is the setpoint velocity fed forward through the servo's speed
+/// curve, plus the controller's correction. The feedforward is taken at the shaft
+/// (× gear ratio), where the speed curve applies. The controller works in axis degrees and
+/// axis directions; the direction sign is applied again when the command becomes a pulse.
 AxisSnapshot_t Axis::actuate(uint64_t nowUs, std::optional<Setpoint_t> setpoint,
                              const Permit_t& permit)
 {
@@ -78,9 +78,7 @@ AxisSnapshot_t Axis::actuate(uint64_t nowUs, std::optional<Setpoint_t> setpoint,
 
 double Axis::applyPermit(double command, const Permit_t& permit)
 {
-  const bool blocked{(command > 0.0 && !permit.allowPositive) ||
-                     (command < 0.0 && !permit.allowNegative)};
-  if (!blocked)
+  if (!blocks(permit, command))
   {
     return command;
   }
@@ -91,8 +89,8 @@ double Axis::applyPermit(double command, const Permit_t& permit)
 /// @details Hold starts only when the target is reached (error zero, or its sign flipped
 /// since the last tick) within the band, so a new move inside the band is still carried
 /// out, and each tracking burst catches up with the setpoint instead of stopping at the
-/// edge of the band. A setpoint moving faster than the servo's slowest speed never holds:
-/// with feedforward the error sits near zero while moving, and holding would stutter.
+/// edge of the band. Hold needs a slow setpoint because with feedforward the error sits
+/// near zero while moving, so holding then would stutter.
 bool Axis::updateHold(double errorDeg, bool slow)
 {
   const double bandDeg{m_config.holdBandDeg};

@@ -14,6 +14,7 @@ logic — end to end on a Linux machine with no hardware, including in CI.
 | Ephemeris tests | Skyfield boundary against known positions | Host (needs bundled Python) |
 | Protocol contract tests | Same `.proto` encoded on one side decodes on the other; golden byte fixtures | Host |
 | **End-to-end (SIL)** | `ground-core` drives `telescope-sim` over real sockets | Host / CI |
+| Firmware bench apps | Standalone ESP-IDF apps that run `core` on the real drivers from a serial console: one servo through `Axis` (`telescope/bench/servo`), and the whole `ControlLoop` (`telescope/bench/control`) | ESP32, manual |
 | Hardware smoke tests | Ground station against the real telescope on the bench | Manual, later |
 
 ## Host simulator: `telescope-sim`

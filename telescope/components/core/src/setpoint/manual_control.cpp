@@ -26,10 +26,9 @@ void ManualControl::clear()
 }
 
 /// @details
-/// Rate: the target is the current position plus one tick's travel at the rate. The
-/// shaper then sees a target moving at the rate and accelerates to it within its caps;
-/// a blocked direction holds the shaped position, and the target stays one tick ahead.
-/// The first call after `set` has no time step, so the target is the position.
+/// Rate: the target is the current position plus one tick's travel at the rate, so the
+/// shaper sees a target moving at the rate. The first call after `set` has no time step,
+/// so the target is the position.
 ///
 /// Go-to: the settled flags come from the previous tick, so on the first call after
 /// `set` they describe the previous target and are ignored. From the second call they
