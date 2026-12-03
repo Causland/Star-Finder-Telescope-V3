@@ -6,11 +6,11 @@
 #include "core/axis_id.hpp"
 #include "core/link_state.hpp"
 #include "core/permit.hpp"
+#include "core/reject_reason.hpp"
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <expected>
 #include <optional>
 #include <span>
 
@@ -57,23 +57,6 @@ enum class SupervisorRequest : uint8_t
   CONFIG_SAVE,      ///< Gate: may the config be saved now? Never changes the mode.
   FOCUS_MOVE,       ///< Gate: may focus get a new target now? Never changes the mode.
 };
-
-/// Why the supervisor refused a request. The command dispatcher maps these to the wire
-/// `RejectReason` in `proto/command.proto`.
-enum class RejectReason : uint8_t
-{
-  WRONG_MODE,             ///< The request is not allowed in the current mode.
-  TRAJECTORY_EMPTY,       ///< StartTrajectory with an empty buffer.
-  ABORT_TRAJECTORY_FIRST, ///< EnterManual during a trajectory.
-  STOP_MOTION_FIRST,      ///< BeginUpdate in Manual or Trajectory.
-  CLEAR_FAULT_FIRST,      ///< BeginUpdate in Fault.
-  NOT_IN_FAULT,           ///< ClearFault outside Fault.
-  FAULT_ACTIVE,           ///< ClearFault while a fault condition is still active.
-  AXES_MOVING,            ///< ConfigSave while an axis may be moving.
-};
-
-/// The decision on one request: accepted (has a value) or refused with a reason.
-using RequestResult = std::expected<void, RejectReason>;
 
 /// Most requests decided in one step; equals the control loop's intent-queue capacity.
 inline constexpr std::size_t MAX_REQUESTS_PER_STEP{8};

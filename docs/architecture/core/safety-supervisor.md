@@ -103,8 +103,10 @@ also clears the focus target, so nothing moves again without a new command. Inte
 are not evaluated in Updating (outputs are already off). `ClearFault` in Updating gets
 `not in <mode>`.
 
-Refusal reasons are a core `RejectReason` enum mirroring the supervisor's subset of the
-wire enum in `proto/command.proto`; the command dispatcher maps one to the other.
+Refusal reasons are values of the core `RejectReason` enum (`core/reject_reason.hpp`),
+shared with the other owners that decide requests (such as the
+[trajectory executor](trajectory-executor.md)). It mirrors the wire enum in
+`proto/command.proto`; the command dispatcher maps one to the other.
 `not in <mode>`, `in <mode>`, and `updating` are all `WRONG_MODE`; the others map by name
 (`trajectory empty` → `TRAJECTORY_EMPTY`, `fault active` → `FAULT_ACTIVE`, ...).
 

@@ -76,7 +76,7 @@ message TrajectoryState
 {
   uint32 trajectory_id = 1;
   uint32 points_buffered = 2;
-  uint32 index = 3;         // segment containing the sample time
+  uint32 index = 3;         // points passed since the trajectory began
   int64 time_to_end_us = 4; // last point's time − sample time; negative once past the end
 }
 
