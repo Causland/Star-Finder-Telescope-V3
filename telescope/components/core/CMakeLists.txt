@@ -12,6 +12,7 @@ set(core_srcs
   src/axis/pid_controller.cpp
   src/axis/shaft_unwrapper.cpp
   src/control/control_loop.cpp
+  src/dispatch/command_dispatcher.cpp
   src/setpoint/focus_control.cpp
   src/setpoint/manual_control.cpp
   src/setpoint/shaper.cpp

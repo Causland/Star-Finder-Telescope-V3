@@ -10,6 +10,7 @@ FetchContent_MakeAvailable(googletest)
 
 add_executable(core_tests
   axis_test.cpp
+  command_dispatcher_test.cpp
   control_loop_test.cpp
   core_test.cpp
   fake_digital_input_test.cpp

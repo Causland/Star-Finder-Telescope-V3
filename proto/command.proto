@@ -256,4 +256,5 @@ enum RejectReason
   REJECT_REASON_SAVE_FAILED = 17;    // ConfigSave storage write failed
   REJECT_REASON_CAMERA_BUSY = 18;    // capture in progress
   REJECT_REASON_OTA_FAILED = 19;     // OTA session could not start
+  REJECT_REASON_UNSUPPORTED = 20;    // this firmware does not implement the request; detail: request name
 }

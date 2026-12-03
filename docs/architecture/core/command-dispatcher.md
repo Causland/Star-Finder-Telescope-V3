@@ -14,13 +14,31 @@ It validates **shape** (field ranges, sizes, required fields). It does not check
 
 ## Owned state
 
-- The request in flight, if one is waiting for a control-loop result.
+- The request in flight, if one is waiting for a control-loop result, and the tag that
+  identifies its result.
 - Nothing else: answers to immediate requests come from published snapshots.
 
 ## Contract
 
-**Operation:** `handle(now, request) → response | pending`. A pending request
-completes when the [control loop](control-loop.md) returns its `IntentResult`.
+A pure translator: it holds no reference to the control loop and does no I/O.
+
+**Operations:**
+
+- `handle(now, request) → response | intent`. An immediate request is answered at once.
+  A queued request becomes an `Intent` with a fresh tag and is then *in flight*.
+- `complete(result) → response | none`. Turns the control loop's `IntentResult` for the
+  in-flight tag into its response. Any other tag (stale or foreign) gives none and
+  changes nothing.
+- `busy(now) → rejected{busy}`. The caller reports that `submit` found the intent queue
+  full. The request is no longer in flight.
+
+**Hand-off.** The caller (the link side) submits the intent to the control loop. If the
+queue is full, it sends `busy(now)`. Otherwise it waits for the tick's result with that
+tag and sends `complete(result)`. `complete` returns none for a foreign tag, so the
+caller checks it before sending. If the connection drops after `submit`, the caller still
+passes the result to `complete` and discards the response: the request stays in flight
+until then, and the next connection's requests wait. Because the dispatcher's only contact with the loop is
+a value going in and a value coming back, the execution model (D14) stays open.
 
 **Two paths:**
 
@@ -30,7 +48,10 @@ completes when the [control loop](control-loop.md) returns its `IntentResult`.
 | Queued | `TrajectoryAppend`, `TrajectoryStart`, `TrajectoryAbort`, `ManualMove`, `Focus`, `ConfigSet`, `ConfigSave`, `ConfigReset`, `ClearFault`, `OtaBegin` | owner inside a control tick, via the intent queue | that tick's `now` |
 
 Queued requests touch control-loop state, so they are applied between ticks, never
-during one. Owners of each command are listed in the
+during one. A request whose owner this firmware does not have yet is answered at once
+with `rejected{unsupported: <request name>}`. It is not validated and never queued.
+Today that is `SetTelemetryRate`, `LiveView`, `Capture`, the `Config*` requests, and
+`OtaBegin`. Owners of each command are listed in the
 [overview](00-overview.md#command-owners).
 
 **Inputs:**
@@ -46,10 +67,12 @@ during one. Owners of each command are listed in the
 
 | Output | Consumer |
 | --- | --- |
-| `Intent` | control loop (`submit`) |
+| `Intent` | control loop, through the caller's `submit` |
 | Response | link |
 
-**Snapshot:** request and rejection counters.
+**Snapshot:** `requests` counts every request handled. `rejected` counts every
+`Rejected` response the dispatcher returns: invalid, unsupported, busy, and owner
+refusals passed through `complete`.
 
 ## Invariants
 
@@ -59,6 +82,8 @@ during one. Owners of each command are listed in the
   tick of latency per queued request.
 - Shape errors are rejected here with `rejected{invalid: <field>}` and never reach an
   owner.
+- Only the in-flight tag's result becomes a response; a stale or foreign result is
+  never sent.
 - A full intent queue gives `rejected{busy}` at once; nothing is half-applied.
 - State refusals pass through unchanged from the owner (e.g. `abort trajectory first`,
   `axes moving`).
@@ -70,13 +95,25 @@ during one. Owners of each command are listed in the
 - **Pipelining.** If one-in-flight latency ever matters, add request IDs to the
   protocol and allow several pending requests. Not needed now.
 - **Execution model.** The dispatcher can run on the network side of a core split;
-  its only links to the control loop are `submit` and snapshot reads.
+  its only links to the control loop are the intents and results its caller carries,
+  and snapshot reads.
 
 ## Methodology
 
 - Requests are a protobuf `oneof`; dispatch is a `switch` on the case, each case a
   few lines: validate shape, then answer or build an intent.
 - `ManualMove` with a stop variant becomes `StopManual`; otherwise `EnterManual`.
+- Shape validation, first failure wins:
+  - no command set → `command`;
+  - `TrajectoryAppend`: no points → `points`; any non-finite angle → `points.az_deg`,
+    then `points.el_deg`. Time order, points in the past, capacity, and id are the
+    executor's checks (state);
+  - `ManualMove`: no variant → `move`; non-finite go-to angle or rate → that field
+    (`go_to.az_deg`, `rate.el_deg_s`, …). Rates and angles are not bounded here: the
+    shaper caps rates and the supervisor's permits guard angles;
+  - `Focus`: no variant → `move`; non-finite `go_to_deg` or `jog_deg` → that field.
+- Owner refusals map one-to-one to the wire reason of the same name, with no detail.
+- Hello-first is connection state, so the link enforces it, not the dispatcher.
 - `OtaBegin` is queued for the supervisor's gate (Hold only). On acceptance, the
   control loop starts the [OTA](ota.md) session with the announced size and hash in
   the same tick; the session's result is the response.
@@ -85,13 +122,18 @@ during one. Owners of each command are listed in the
 
 ## Testing
 
-**Unit:** with a fake intent sink (records intents, returns scripted results) and
-fixed snapshots:
+**Unit:** no fake needed. Tests check the returned intents, then feed scripted results
+to `complete`:
 
-- every request type: right path, right intent, response carries the right `now`;
-- shape errors for each validated field;
-- `busy` when the sink is full;
-- ordering: a queued request followed by `Ping` answers in request order.
+- every request type: right path, right intent, response carries the right `now`
+  (immediate: the dispatcher's; queued: the deciding tick's);
+- unsupported requests are refused by name;
+- shape errors for each validated field, including NaN and ±infinity;
+- every owner refusal maps to its wire reason;
+- `busy` rejects the in-flight request; stale, repeated, and foreign tags give no
+  response;
+- counters, tags, and a long firmware version truncated to fit;
+- a request is in flight only between `handle` and its `complete` or `busy`.
 
 **SIL only:** command round trips over TCP from `ground-core`, including time sync
 from response timestamps.
