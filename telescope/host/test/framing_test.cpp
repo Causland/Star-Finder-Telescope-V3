@@ -186,11 +186,40 @@ TEST(Framing, EncodedResponseDecodesBack)
 
   if (!payload.value().has_value())
   {
-    FAIL() << "no frame";
+    FAIL() << "no frame"; // also lets clang-tidy see the optional is checked
   }
   const std::span<const std::byte> body{payload.value().value()};
   starfinder_Response decoded = starfinder_Response_init_zero;
   pb_istream_t stream = pb_istream_from_buffer(pbBytes(body), body.size());
   ASSERT_TRUE(pb_decode(&stream, &starfinder_Response_msg, &decoded));
   EXPECT_EQ(decoded.telescope_time_us, 1234U);
+}
+
+TEST(Framing, PartialFrameSurvivesCompaction)
+{
+  core::RequestDecoder decoder;
+  const auto frame = makeFrame(starfinder_Request_ping_tag);
+  const std::size_t half{frame.size() / 2};
+  auto bytes = frame;
+  bytes.insert(bytes.end(), frame.begin(),
+               std::next(frame.begin(), static_cast<std::ptrdiff_t>(half)));
+  push(decoder, bytes);
+  EXPECT_EQ(nextRequest(decoder).which_command, starfinder_Request_ping_tag);
+  push(decoder, std::span{frame}.subspan(half));
+  EXPECT_EQ(nextRequest(decoder).which_command, starfinder_Request_ping_tag);
+}
+
+TEST(Framing, LengthOfExactlyMaxPayloadIsAccepted)
+{
+  core::FrameDecoder<8> decoder;
+  std::array<std::byte, 9> bytes{};
+  bytes[0] = std::byte{8};
+  push(decoder, bytes);
+  const auto result = decoder.next();
+  ASSERT_TRUE(result.has_value());
+  if (!result.value().has_value())
+  {
+    FAIL() << "no frame";
+  }
+  EXPECT_EQ(result.value().value().size(), 8U);
 }

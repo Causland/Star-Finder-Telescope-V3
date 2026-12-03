@@ -75,6 +75,9 @@ public:
   ///
   /// @return the payload, valid until the next call to `space`, `next` or `reset`; none when
   ///         no complete frame is buffered; `BAD_LENGTH` or `TOO_LARGE` on a bad prefix.
+  ///
+  /// After an error the bad bytes stay buffered and `next` keeps returning the error; the
+  /// caller must `reset` (the network loop closes the connection).
   [[nodiscard]] std::expected<std::optional<std::span<const std::byte>>, FrameError> next()
   {
     const std::span<const std::byte> pending{

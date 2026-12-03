@@ -63,7 +63,6 @@ parseLength(std::span<const std::byte> bytes)
 std::optional<starfinder_Request> decodeRequest(std::span<const std::byte> payload)
 {
   starfinder_Request request = starfinder_Request_init_zero;
-  // has the same layout.
   pb_istream_t stream = pb_istream_from_buffer(asPb(payload), payload.size());
   if (!pb_decode(&stream, &starfinder_Request_msg, &request))
   {
