@@ -32,10 +32,19 @@ public:
   Client& operator=(const Client&) = delete;
   Client(Client&&) = delete;
   Client& operator=(Client&&) = delete;
-  ~Client() { close(m_fd); }
+  ~Client()
+  {
+    if (m_fd >= 0)
+    {
+      close(m_fd);
+    }
+  }
 
   /// Sends all of `bytes`.
-  void send(std::span<const std::byte> bytes) const { ::send(m_fd, bytes.data(), bytes.size(), 0); }
+  void send(std::span<const std::byte> bytes) const
+  {
+    EXPECT_EQ(::send(m_fd, bytes.data(), bytes.size(), 0), static_cast<ssize_t>(bytes.size()));
+  }
   /// Reads up to `buffer.size()` bytes, blocking.
   [[nodiscard]] ssize_t read(std::span<std::byte> buffer) const
   {
@@ -140,6 +149,14 @@ TEST_F(CommandServerTest, QueuedOutputReachesClient)
   ASSERT_EQ(client.read(buf), 5);
   EXPECT_EQ(buf[0], std::byte{9});
   EXPECT_EQ(buf[4], std::byte{5});
+}
+
+TEST_F(CommandServerTest, ReceiveIntoEmptyBufferKeepsClient)
+{
+  const Client client{m_server.port()};
+  ASSERT_TRUE(accept());
+  EXPECT_EQ(m_server.receive(std::span<std::byte>{}), std::optional<std::size_t>{0});
+  EXPECT_TRUE(m_server.hasClient());
 }
 
 TEST_F(CommandServerTest, ClientAddressIsLoopback)

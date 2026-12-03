@@ -7,8 +7,8 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cassert>
 #include <cerrno>
-#include <cstring>
 
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0 // lwIP raises no SIGPIPE
@@ -135,6 +135,10 @@ std::optional<std::size_t> CommandServer::receive(std::span<std::byte> buffer)
   {
     return std::nullopt;
   }
+  if (buffer.empty())
+  {
+    return std::size_t{0}; // recv would return 0, which means EOF
+  }
   const ssize_t n{recv(m_clientFd, buffer.data(), buffer.size(), 0)};
   if (n > 0)
   {
@@ -151,7 +155,8 @@ std::optional<std::size_t> CommandServer::receive(std::span<std::byte> buffer)
 
 void CommandServer::queue(std::span<const std::byte> bytes)
 {
-  const std::size_t count{std::min(bytes.size(), m_out.size())};
+  assert(!sending() && bytes.size() <= m_out.size());
+  const std::size_t count{bytes.size()};
   std::copy_n(bytes.begin(), count, m_out.begin());
   m_outLength = count;
   m_outSent = 0;
