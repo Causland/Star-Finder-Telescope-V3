@@ -204,8 +204,8 @@ away from the control loop's core:
 
 - **Core 0, the network task:** the network loop. It accepts the ground station's
   connection, turns command frames into intents through the dispatcher, sends responses,
-  and keeps the link state. Wi-Fi and the TCP/IP stack also run on this core (ESP-IDF's
-  default).
+  and keeps the link state. The Wi-Fi and TCP/IP tasks are pinned to this core too, so
+  nothing from the network side can preempt the control tick.
 - **Core 1, the control task:** the control loop's fixed-rate tick (axes, trajectory
   executor, safety).
 

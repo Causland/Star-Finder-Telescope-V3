@@ -4,3 +4,6 @@ CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 
 # 1 ms FreeRTOS tick, as in the firmware, so the 10 ms bench loop is exact.
 CONFIG_FREERTOS_HZ=1000
+
+# Keep lwIP's TCP/IP thread on core 0 with Wi-Fi and the network task, off the control core.
+CONFIG_LWIP_TCPIP_TASK_AFFINITY_CPU0=y

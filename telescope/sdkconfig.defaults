@@ -21,3 +21,6 @@ CONFIG_FREERTOS_HZ=1000
 
 # Stack smashing protection.
 CONFIG_COMPILER_STACK_CHECK_MODE_NORM=y
+
+# Keep lwIP's TCP/IP thread on core 0 with Wi-Fi and the network task, off the control core.
+CONFIG_LWIP_TCPIP_TASK_AFFINITY_CPU0=y
