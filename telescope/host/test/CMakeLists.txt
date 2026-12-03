@@ -17,6 +17,7 @@ add_executable(core_tests
   fake_pulse_capture_test.cpp
   fake_pwm_output_test.cpp
   focus_control_test.cpp
+  framing_test.cpp
   manual_control_test.cpp
   output_map_test.cpp
   pid_controller_test.cpp

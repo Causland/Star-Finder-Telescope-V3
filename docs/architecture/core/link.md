@@ -29,10 +29,13 @@ does) or decide what link loss means (the [supervisor](safety-supervisor.md) doe
 
 **Framing:**
 
-- `feed(bytes) → messages | error`. Returns zero or more complete messages, keeps a
-  partial one for the next call. Error on a malformed length or a frame larger than
-  the largest message of that channel.
-- `encode(message) → bytes` with the length prefix.
+- `FrameDecoder<MaxPayload>`: a fixed buffer the socket shell reads into. `space()`
+  gives the free bytes (compacting first), `commit(count)` marks bytes written, and
+  `next()` returns the payload of the next complete frame, or none when only a partial
+  one is buffered (kept for the next read). Error (`BAD_LENGTH`, `TOO_LARGE`) on a
+  malformed length or a frame larger than the largest message of that channel.
+- `decodeRequest(payload)` decodes a request frame (none if nanopb rejects it);
+  `encodeResponse(response, out)` writes the response with its length prefix.
 
 **Link monitor:** `step(now, events) → LinkState`, where events are `connected`,
 `disconnected`, `command_received`, and `ota_data` (an OTA stream counts as
