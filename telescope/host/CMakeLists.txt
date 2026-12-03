@@ -20,6 +20,7 @@ add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions> $<$<COMPILE_LANGU
 
 add_subdirectory(../components/proto proto)
 add_subdirectory(../components/core core)
+add_subdirectory(../components/runtime runtime)
 
 enable_testing()
 add_subdirectory(test)

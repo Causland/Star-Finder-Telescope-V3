@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run clang-tidy (config: .clang-tidy) over project sources, using each build's compile database.
-#   Host build    (build/host):         components/core, host/
+#   Host build    (build/host):         components/core, components/runtime, host/
 #   ESP-IDF build (build/esp32/clangd): main/, components/platform_esp32/
 #     (clang-compatible copy of the ESP-IDF database, written by `idf.py build`)
 # Build first (see README.md); a missing build is skipped with a message.
@@ -29,7 +29,7 @@ tidy() {
   fi
 }
 
-tidy build/host components/core host
+tidy build/host components/core components/runtime host
 tidy build/esp32/clangd main components/platform_esp32
 
 exit "${status}"

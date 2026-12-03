@@ -10,6 +10,7 @@ FetchContent_MakeAvailable(googletest)
 
 add_executable(core_tests
   axis_test.cpp
+  command_server_test.cpp
   command_dispatcher_test.cpp
   control_loop_test.cpp
   core_test.cpp
@@ -28,7 +29,7 @@ add_executable(core_tests
   shaper_test.cpp
   trajectory_executor_test.cpp)
 target_include_directories(core_tests PRIVATE .)
-target_link_libraries(core_tests PRIVATE core GTest::gmock_main)
+target_link_libraries(core_tests PRIVATE core runtime GTest::gmock_main)
 target_compile_options(core_tests PRIVATE -Wall -Wextra -Werror)
 
 include(GoogleTest)

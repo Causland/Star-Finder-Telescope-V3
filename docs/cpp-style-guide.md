@@ -16,7 +16,7 @@ rules below.
 - Project headers are included with quotes, rooted at the component's `include/`
   directory: `#include "core/core.hpp"`. External and standard headers use angle
   brackets. clang-format sorts and groups includes.
-- Code lives in a namespace named after where it is built: `core` (application core),
+- Code lives in a namespace named after where it is built: `core` (application core), `runtime` (portable task loops and the socket shell, `components/runtime`),
   `esp32` (`platform_esp32`), `sim` (host simulator), `bench` (code shared by the bench
   apps, `bench/common`), `test` (shared test code in `host/test`, such as fakes). Helpers private to one `.cpp` go in an anonymous namespace.
 

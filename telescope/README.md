@@ -17,6 +17,7 @@ telescope/
   main/                 ESP32 composition root (app_main)
   components/
     core/               Portable application core + hardware interfaces. No ESP-IDF headers.
+    runtime/            Portable task loops and the socket shell (POSIX sockets, lwIP-compatible)
     platform_esp32/     ESP-IDF implementations of the hardware interfaces
     proto/              nanopb code generated from ../proto/*.proto, plus the nanopb runtime
   host/                 Plain-CMake host build (Linux), never seen by idf.py
@@ -34,7 +35,7 @@ telescope/
     docs/               Doxygen HTML
 ```
 
-Two builds share `components/core` and `components/proto`:
+Two builds share `components/core`, `components/runtime` and `components/proto`:
 
 | Build | Command | Contents |
 | --- | --- | --- |
