@@ -41,19 +41,18 @@ std::optional<core::Intent_t> NetworkLoop::step(uint64_t nowUs,
   }
 
   m_server.flush();
-  m_commandReceived = false;
-  std::optional<core::Intent_t> intent{readFrames(nowUs)};
+  const FramesRead_t read{readFrames(nowUs)};
 
   const bool clientNow{m_server.hasClient()};
   m_state = m_monitor.step(nowUs, {.disconnected = m_linkUp && (accepted || !clientNow),
                                    .connected = accepted,
-                                   .commandReceived = m_commandReceived});
+                                   .commandReceived = read.commandReceived});
   if (accepted && !clientNow)
   {
     m_state = m_monitor.step(nowUs, {.disconnected = true});
   }
   m_linkUp = clientNow;
-  return intent;
+  return read.intent;
 }
 
 void NetworkLoop::busy(uint64_t nowUs)
@@ -77,35 +76,40 @@ LinkSnapshot_t NetworkLoop::snapshot() const
 /// Responses are matched to requests by order, so a frame is taken only when the previous
 /// response has been fully sent and no request is in flight. Bytes are received only when
 /// no complete frame is buffered. Before `Hello`, any other request is refused with
-/// `hello_first` and the connection stays open; the refusal still counts as activity.
-std::optional<core::Intent_t> NetworkLoop::readFrames(uint64_t nowUs)
+/// `hello_first` and the connection stays open; the refusal still counts as activity. At
+/// most `MAX_FRAMES_PER_PASS` frames are taken; the rest stay buffered for the next pass.
+NetworkLoop::FramesRead_t NetworkLoop::readFrames(uint64_t nowUs)
 {
-  while (m_server.hasClient() && !m_server.sending() && !m_dispatcher.inFlight())
+  FramesRead_t read;
+  std::size_t frames{};
+  while (frames < MAX_FRAMES_PER_PASS && m_server.hasClient() && !m_server.sending() &&
+         !m_dispatcher.inFlight())
   {
     const auto frame{m_decoder.next()};
     if (!frame)
     {
       m_server.closeClient();
-      return std::nullopt;
+      return read;
     }
     if (!*frame)
     {
       const std::optional<std::size_t> received{m_server.receive(m_decoder.space())};
       if (!received || *received == 0)
       {
-        return std::nullopt; // closed, or nothing waiting
+        return read; // closed, or nothing waiting
       }
       m_decoder.commit(*received);
       continue;
     }
 
+    ++frames;
     const std::optional<starfinder_Request> request{core::decodeRequest(**frame)};
     if (!request)
     {
       m_server.closeClient();
-      return std::nullopt;
+      return read;
     }
-    m_commandReceived = true;
+    read.commandReceived = true;
     if (request->which_command == starfinder_Request_hello_tag)
     {
       m_helloReceived = true;
@@ -124,10 +128,11 @@ std::optional<core::Intent_t> NetworkLoop::readFrames(uint64_t nowUs)
     else if (const auto* intent{std::get_if<core::Intent_t>(&outcome)})
     {
       m_inFlightConnection = m_connection;
-      return *intent;
+      read.intent = *intent;
+      return read;
     }
   }
-  return std::nullopt;
+  return read;
 }
 
 /// @details

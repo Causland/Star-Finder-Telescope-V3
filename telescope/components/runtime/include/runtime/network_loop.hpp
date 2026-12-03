@@ -23,6 +23,10 @@ namespace runtime
 /// How long the command link may stay quiet before it is `SILENT`, in µs.
 inline constexpr uint64_t LINK_SILENCE_TIMEOUT_US{3'000'000};
 
+/// Most request frames one `step` takes. Bounds a pass so the task gets back to waiting and
+/// steps the link monitor even while a client keeps sending; the rest wait for the next pass.
+inline constexpr std::size_t MAX_FRAMES_PER_PASS{8};
+
 /// The link's state and counters after the latest pass.
 struct LinkSnapshot_t
 {
@@ -76,12 +80,20 @@ public:
   [[nodiscard]] LinkSnapshot_t snapshot() const;
 
 private:
-  /// Read and handle frames while the client is connected, idle, and nothing is in flight.
+  /// What one pass's frame reading produced.
+  struct FramesRead_t
+  {
+    std::optional<core::Intent_t> intent; ///< The intent of a queued request, or none.
+    bool commandReceived{};               ///< A request arrived or was refused.
+  };
+
+  /// Read and handle up to `MAX_FRAMES_PER_PASS` frames while the client is connected, idle,
+  /// and nothing is in flight.
   ///
   /// @param[in] nowUs the current telescope time, in µs.
   ///
-  /// @return the intent of a queued request, or none.
-  std::optional<core::Intent_t> readFrames(uint64_t nowUs);
+  /// @return the intent, if any, and whether a request arrived.
+  FramesRead_t readFrames(uint64_t nowUs);
 
   /// Encode a response and start sending it to the current client.
   ///
@@ -96,7 +108,6 @@ private:
   uint32_t m_connection{};         ///< Id of the current connection; increments on accept.
   uint32_t m_inFlightConnection{}; ///< Connection that sent the in-flight request.
   bool m_helloReceived{};          ///< The current connection has sent `Hello`.
-  bool m_commandReceived{};        ///< A request arrived or was refused this pass.
   bool m_linkUp{};                 ///< The monitor was last told a client is connected.
   core::LinkState m_state{core::LinkState::DISCONNECTED}; ///< State from the last pass.
 };

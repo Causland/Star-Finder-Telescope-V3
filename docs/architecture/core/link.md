@@ -28,7 +28,6 @@ does) or decide what link loss means (the [supervisor](safety-supervisor.md) doe
 - Network loop: whether the current connection has sent `Hello`, and which connection
   sent the request in flight.
 - Socket shell: sockets, ground station address (D23).
-- `ConfigSection`: command silence timeout, ports.
 
 ## Contract
 
@@ -88,7 +87,11 @@ connections have been accepted.
 - **One request in flight:** responses carry no request id and are matched by order, so
   no frame is taken while a request is in flight or a response is still being sent; TCP
   back-pressures the client.
-- **Silence timeout:** 3 s (`LINK_SILENCE_TIMEOUT_US`), on port 8000 (`COMMAND_PORT`).
+- **At most `MAX_FRAMES_PER_PASS` (8) frames per pass:** a client that keeps sending
+  cannot hold the task in one pass; the rest stay buffered for the next.
+- **Constants until the config store exists:** silence timeout 3 s
+  (`LINK_SILENCE_TIMEOUT_US`, several times the ground station's idle ping period) and
+  command port 8000 (`COMMAND_PORT`).
 
 **Inputs / outputs:**
 
@@ -124,7 +127,6 @@ connections have been accepted.
 - Length prefix: protobuf varint (length-delimited encoding), as written by nanopb's
   `pb_encode_delimited` and prost's `encode_length_delimited`.
 - Maximum frame size per channel comes from the nanopb `.options` bounds.
-- Silence timeout: a few seconds, several times the ground station's idle ping period.
 
 ## Testing
 

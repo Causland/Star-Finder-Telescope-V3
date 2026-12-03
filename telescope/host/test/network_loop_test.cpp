@@ -464,6 +464,35 @@ TEST_F(NetworkLoopTest, SecondHelloIsAnswered)
   EXPECT_EQ(resultOf(client->read()), starfinder_Response_hello_tag);
 }
 
+TEST_F(NetworkLoopTest, FramesBeyondThePassCapWaitForTheNextPass)
+{
+  static_assert(runtime::MAX_FRAMES_PER_PASS == 8);
+  auto client{helloClient()};
+  std::vector<std::byte> bytes;
+  const auto ping{frameOf(request(starfinder_Request_ping_tag))};
+  for (int i{}; i < 10; ++i)
+  {
+    bytes.insert(bytes.end(), ping.begin(), ping.end());
+  }
+  client->send(bytes);
+
+  EXPECT_FALSE(pass(10).has_value());
+  for (int i{}; i < 8; ++i)
+  {
+    EXPECT_EQ(resultOf(client->read()), starfinder_Response_accepted_tag) << "ping " << i;
+  }
+  EXPECT_TRUE(client->nothingWaiting());
+
+  EXPECT_FALSE(pass(20).has_value());
+  for (int i{}; i < 2; ++i)
+  {
+    const auto response{client->read()};
+    EXPECT_EQ(resultOf(response), starfinder_Response_accepted_tag) << "ping " << 8 + i;
+    EXPECT_EQ(response ? response->telescope_time_us : 0U, 20U);
+  }
+  EXPECT_TRUE(client->nothingWaiting());
+}
+
 TEST_F(NetworkLoopTest, ResultAfterReplacementIsNotSent)
 {
   auto first{helloClient()};
