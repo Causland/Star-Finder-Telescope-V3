@@ -1,0 +1,6 @@
+# Control-loop bench settings. Only values that differ from ESP-IDF defaults belong here.
+CONFIG_IDF_TARGET="esp32"
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+
+# 1 ms FreeRTOS tick, as in the firmware, so the 10 ms bench loop is exact.
+CONFIG_FREERTOS_HZ=1000
