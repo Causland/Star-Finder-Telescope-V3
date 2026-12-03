@@ -37,14 +37,16 @@ does) or decide what link loss means (the [supervisor](safety-supervisor.md) doe
 - `decodeRequest(payload)` decodes a request frame (none if nanopb rejects it);
   `encodeResponse(response, out)` writes the response with its length prefix.
 
-**Link monitor:** `step(now, events) → LinkState`, where events are `connected`,
-`disconnected`, `command_received`, and `ota_data` (an OTA stream counts as
-activity, so a long upload never looks silent).
+**Link monitor:** `step(now, events) → LinkState`, where events are `disconnected`,
+`connected`, and `command_received`, applied in that order within a step (so a
+replacement connection in one step stays connected). A connect counts as activity, so a
+fresh client is `Connected` until the timeout. `connections()` returns how many
+connections have been accepted.
 
 | `LinkState` | Meaning |
 | --- | --- |
-| `Connected` | command client connected, last command or OTA data within the silence timeout |
-| `Silent` | connected, but no command or OTA data for longer than the timeout |
+| `Connected` | command client connected, last connect or command within the silence timeout |
+| `Silent` | connected, but no command for longer than the timeout |
 | `Disconnected` | no command client |
 
 **Socket shell:**

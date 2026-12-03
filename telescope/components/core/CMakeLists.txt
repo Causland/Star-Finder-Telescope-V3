@@ -14,6 +14,7 @@ set(core_srcs
   src/control/control_loop.cpp
   src/dispatch/command_dispatcher.cpp
   src/link/framing.cpp
+  src/link/link_monitor.cpp
   src/setpoint/focus_control.cpp
   src/setpoint/manual_control.cpp
   src/setpoint/shaper.cpp
