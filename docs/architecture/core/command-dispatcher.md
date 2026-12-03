@@ -114,7 +114,7 @@ refusals passed through `complete`.
     shaper caps rates and the supervisor's permits guard angles;
   - `Focus`: no variant → `move`; non-finite `go_to_deg` or `jog_deg` → that field.
 - Owner refusals map one-to-one to the wire reason of the same name, with no detail.
-- Hello-first is connection state, so the link enforces it, not the dispatcher.
+- Hello-first is connection state: the link tracks it and answers through `helloFirst(now)`, `rejected{hello_first}`.
 - `OtaBegin` is queued for the supervisor's gate (Hold only). On acceptance, the
   control loop starts the [OTA](ota.md) session with the announced size and hash in
   the same tick; the session's result is the response.

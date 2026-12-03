@@ -69,7 +69,8 @@ The schemas in `proto/` are authoritative; this section summarizes them.
 **Response**: status (ok / rejected + reason), telescope clock at handling time,
 command-specific payload. Commands that change control state are applied at the start
 of the next control tick, and the clock on the response is that tick's time. Reasons
-include `invalid: <field>`, `busy` (command queue full), and state refusals from the
+include `invalid: <field>`, `busy` (command queue full), `hello_first` (a connection's
+first request was not `Hello`), and state refusals from the
 owning component (e.g. `abort trajectory first`, `axes moving`). Owners per command:
 [core/00-overview.md](core/00-overview.md#command-owners).
 

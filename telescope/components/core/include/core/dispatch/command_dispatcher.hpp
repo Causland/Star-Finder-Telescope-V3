@@ -76,6 +76,14 @@ public:
   /// @return `rejected{busy}`.
   [[nodiscard]] starfinder_Response busy(uint64_t nowUs);
 
+  /// Refuse a connection's first request because it was not `Hello`. Counts one request and
+  /// one rejection; the in-flight request is untouched.
+  ///
+  /// @param[in] nowUs the current telescope time, in µs.
+  ///
+  /// @return `rejected{hello_first}`.
+  [[nodiscard]] starfinder_Response helloFirst(uint64_t nowUs);
+
   /// Whether a request is waiting for its intent's result.
   ///
   /// @return true while in flight.

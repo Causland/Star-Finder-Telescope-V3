@@ -231,6 +231,18 @@ TEST_F(CommandDispatcherTest, AcceptedResultIsAccepted)
             starfinder_Response_accepted_tag);
 }
 
+TEST_F(CommandDispatcherTest, HelloFirstRejectsAndCounts)
+{
+  core::CommandDispatcher dispatcher{"v"};
+  const starfinder_Response response{dispatcher.helloFirst(42)};
+  EXPECT_EQ(response.which_result, starfinder_Response_rejected_tag);
+  EXPECT_EQ(response.result.rejected.reason, starfinder_RejectReason_REJECT_REASON_HELLO_FIRST);
+  EXPECT_EQ(response.telescope_time_us, 42U);
+  EXPECT_EQ(dispatcher.snapshot().requests, 1U);
+  EXPECT_EQ(dispatcher.snapshot().rejected, 1U);
+  EXPECT_FALSE(dispatcher.inFlight());
+}
+
 // ----- Task 2: immediate path ---------------------------------------------------------------
 
 TEST_F(CommandDispatcherTest, HelloRepliesWithVersions)

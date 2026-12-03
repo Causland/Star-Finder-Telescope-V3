@@ -332,6 +332,12 @@ starfinder_Response CommandDispatcher::busy(uint64_t nowUs)
   return reject(nowUs, starfinder_RejectReason_REJECT_REASON_BUSY);
 }
 
+starfinder_Response CommandDispatcher::helloFirst(uint64_t nowUs)
+{
+  ++m_snapshot.requests;
+  return reject(nowUs, starfinder_RejectReason_REJECT_REASON_HELLO_FIRST);
+}
+
 bool CommandDispatcher::inFlight() const
 {
   return m_inFlightTag.has_value();
