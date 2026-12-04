@@ -104,6 +104,15 @@ jobs:
         run: |
           cmake -S host -B build/host -G Ninja
           cmake --build build/host
+      - name: Check no Wi-Fi password is committed
+        working-directory: ${{ github.workspace }}
+        run: |
+          # Matches only an assignment at column 0, as save-defconfig would write
+          # it; source and docs may name the option. *.example files may assign it.
+          if git grep -nE '^CONFIG_TELESCOPE_WIFI_PASSWORD=' -- ':!*.example'; then
+            echo "::error::Wi-Fi password option committed (see telescope/README.md, save-defconfig)"
+            exit 1
+          fi
       # The firmware build needs sdkconfig.local (gitignored, see telescope/README.md). These
       # are placeholders so CI can compile: NOT a credential, and never flashed to a telescope.
       - name: Write placeholder Wi-Fi settings

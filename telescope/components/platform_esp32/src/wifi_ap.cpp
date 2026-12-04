@@ -73,6 +73,8 @@ void startWifiAp()
 
   const wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
   ESP_ERROR_CHECK(esp_wifi_init(&init));
+  // The configuration comes from Kconfig every boot; keep the password out of NVS.
+  ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
 
   wifi_config_t config{};
   std::ranges::copy(SSID, config.ap.ssid);

@@ -12,6 +12,15 @@ if(EXISTS ${CMAKE_CURRENT_LIST_DIR}/sdkconfig.local)
   set(SDKCONFIG_DEFAULTS "sdkconfig.defaults;sdkconfig.local")
 endif()
 
+# save-defconfig copies every non-default option, including sdkconfig.local's Wi-Fi password,
+# into sdkconfig.defaults. Refuse to configure if that has happened.
+file(STRINGS ${CMAKE_CURRENT_LIST_DIR}/sdkconfig.defaults wifi_lines REGEX "^CONFIG_TELESCOPE_WIFI_")
+if(wifi_lines)
+  message(FATAL_ERROR "sdkconfig.defaults contains Wi-Fi settings, probably from "
+          "`idf.py save-defconfig`, which copies sdkconfig.local's credentials. Delete every "
+          "CONFIG_TELESCOPE_WIFI_ line from sdkconfig.defaults so the password is never committed.")
+endif()
+
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 # Build only main and the components it requires (directly or transitively).
 idf_build_set_property(MINIMAL_BUILD ON)

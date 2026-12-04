@@ -62,6 +62,8 @@ focus_deg, focus_sp, buffered, to_end_ms, tick_us`. `*_sp` is the shaped setpoin
 
 ## Checks
 
+Without a Wi-Fi client, run `link up` first.
+
 1. **Hold.** After boot: `status` shows `hold`, no `az_pulse`, `tick_us` well under
    10 000.
 2. **Manual.** `stream 20`, `goto 180`: `mode,manual`, az ramps at 90°/s and settles;

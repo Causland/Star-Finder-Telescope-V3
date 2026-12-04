@@ -37,8 +37,9 @@ queue is full, it sends `busy(now)`. Otherwise it waits for the tick's result wi
 tag and sends `complete(result)`. `complete` returns none for a foreign tag, so the
 caller checks it before sending. If the connection drops after `submit`, the caller still
 passes the result to `complete` and discards the response: the request stays in flight
-until then, and the next connection's requests wait. Because the dispatcher's only contact with the loop is
-a value going in and a value coming back, the execution model (D14) stays open.
+until then, and the next connection's requests wait. The dispatcher's only contact with the loop is
+a value going in and a value coming back, so it is agnostic to the execution model, which is
+decided (D14): the control loop on one core, the network task on the other.
 
 **Two paths:**
 

@@ -102,13 +102,13 @@ connections have been accepted.
 | Out | UDP datagrams | from [telemetry](telemetry.md), [log forwarder](log-forwarder.md), [camera service](camera-service.md) |
 | Out | `LinkState` | [supervisor](safety-supervisor.md) (via [control loop](control-loop.md)), [OTA](ota.md) |
 
-**Snapshot:** `LinkState`, reconnect count, bytes in/out, UDP drops.
+**Snapshot:** `LinkState`, connection count, bytes in/out, UDP drops.
 
 ## Invariants
 
 - A frame error closes that connection; nothing partial is passed on.
-- `LinkState` is `Connected` only while a command or OTA data arrived within the
-  timeout. The
+- `LinkState` is `Connected` only while a connect or a command arrived within the
+  timeout (a connect counts as activity). The
   ground station pings while idle so a healthy link never looks silent.
 - The ground station address is only ever learned from an accepted command
   connection.

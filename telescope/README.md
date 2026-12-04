@@ -134,7 +134,9 @@ comment explaining each. The full `sdkconfig` is generated from it into
 
 To change a setting, edit `sdkconfig.defaults` directly, or find the option in
 `idf.py menuconfig` and copy the resulting `CONFIG_...` line across. `idf.py
-save-defconfig` also works, but it rewrites the file and drops the comments.
+save-defconfig` also works, but it rewrites the file, drops the comments, and copies the
+Wi-Fi credentials from `sdkconfig.local` into it. Delete every `CONFIG_TELESCOPE_WIFI_` line
+before committing (the configure step and CI refuse them).
 
 Edits to `sdkconfig.defaults` do not reach an existing build: the generated
 `sdkconfig` already holds a value for every option and wins. After editing, run

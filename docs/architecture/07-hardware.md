@@ -26,6 +26,13 @@ shared capture timer; switches wired to ground, internal pull-up):
 | Elevation limit low / high | 32 / 33 |
 | Focus limit low / high | 4 / 5 |
 
+Provisional, to revisit before the mount is wired:
+
+- GPIO 5 is a strapping pin; a switch held closed at boot only affects SDIO timing, which
+  this design does not use.
+- Normally-open switches to ground with active-low logic are not fail-safe: a broken wire
+  reads as "never pressed". Consider normally-closed switches.
+
 Assumptions the software relies on:
 
 - Gear ratio of each axis is known and fixed (set in the telescope config).

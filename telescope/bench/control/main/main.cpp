@@ -345,9 +345,11 @@ private:
     console.add(*this, "tube", "Set the tube elevation the IMU would report (horizon at 10).",
                 "<deg>", &Bench::cmdTube);
     console.add(*this, "imu", "Make the IMU plausible or not.", "ok|bad", &Bench::cmdImu);
-    console.add(*this, "link",
-                "Set the link state the supervisor sees: follow the real link, or force one.",
-                "auto|up|silent|down", &Bench::cmdLink);
+    console.add(
+        *this, "link",
+        "Set the link state the supervisor sees: auto follows the real link (no Wi-Fi client "
+        "means disconnected; use up for console-only runs), or force one.",
+        "auto|up|silent|down", &Bench::cmdLink);
     m_printer.addCommands(console);
     console.start();
   }

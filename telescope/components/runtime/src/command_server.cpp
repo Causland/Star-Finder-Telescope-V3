@@ -2,6 +2,7 @@
 
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -123,6 +124,10 @@ bool CommandServer::acceptPending()
     close(fd);
     return false;
   }
+  // Responses are small and pipelined: without this, Nagle plus a client's delayed ACK
+  // stalls each one by ~200 ms. Failure only costs latency, so it is ignored.
+  const int noDelay{1};
+  setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &noDelay, sizeof(noDelay));
   closeClient();
   m_clientFd = fd;
   m_clientAddress = ntohl(peer.sin_addr.s_addr);

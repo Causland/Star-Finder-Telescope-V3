@@ -518,6 +518,31 @@ TEST_F(NetworkLoopTest, ResultAfterReplacementIsNotSent)
   EXPECT_EQ(response ? response->telescope_time_us : 0U, 40U);
 }
 
+TEST_F(NetworkLoopTest, ResultAfterDropIsDiscardedAndNextClientIsServed)
+{
+  auto first{helloClient()};
+  first->send(request(starfinder_Request_trajectory_start_tag));
+  const auto intent{pass(10)};
+  if (!intent)
+  {
+    FAIL() << "no intent";
+  }
+  first.reset();
+
+  const std::array<core::IntentResult_t, 1> results{
+      {{.tag = intent->tag, .result = {}, .nowUs = 30}}};
+  EXPECT_FALSE(pass(30, results).has_value());
+
+  auto second{connectClient(40)};
+  second->send(hello());
+  second->send(request(starfinder_Request_ping_tag));
+  EXPECT_FALSE(pass(50).has_value());
+  EXPECT_EQ(resultOf(second->read()), starfinder_Response_hello_tag);
+  const auto response{second->read()};
+  EXPECT_EQ(resultOf(response), starfinder_Response_accepted_tag);
+  EXPECT_EQ(response ? response->telescope_time_us : 0U, 50U);
+}
+
 TEST_F(NetworkLoopTest, LinkStateFollowsConnectionAndSilence)
 {
   EXPECT_FALSE(pass(0).has_value());

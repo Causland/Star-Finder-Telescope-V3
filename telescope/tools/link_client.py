@@ -142,7 +142,9 @@ def protocol_checks(pb, host, port):
 def motion_checks(pb, host, port):
     link = Link(pb, host, port)
     try:
-        link.call(request(pb, hello=pb.Hello(protocol_version=1)))
+        hello = link.call(request(pb, hello=pb.Hello(protocol_version=1)))
+        expect(hello.WhichOneof("result") == "hello",
+               f"Hello: expected a hello reply, got {hello.WhichOneof('result')}")
 
         move = pb.ManualMove()
         move.rate.az_deg_s = 20.0

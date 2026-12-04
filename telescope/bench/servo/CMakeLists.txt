@@ -17,5 +17,14 @@ endif()
 # Build only what the bench needs.
 set(COMPONENTS main)
 
+# save-defconfig copies every non-default option, including sdkconfig.local's Wi-Fi password,
+# into sdkconfig.defaults. Refuse to configure if that has happened.
+file(STRINGS ${CMAKE_CURRENT_LIST_DIR}/sdkconfig.defaults wifi_lines REGEX "^CONFIG_TELESCOPE_WIFI_")
+if(wifi_lines)
+  message(FATAL_ERROR "sdkconfig.defaults contains Wi-Fi settings, probably from "
+          "`idf.py save-defconfig`, which copies sdkconfig.local's credentials. Delete every "
+          "CONFIG_TELESCOPE_WIFI_ line from sdkconfig.defaults so the password is never committed.")
+endif()
+
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(servo_bench)
