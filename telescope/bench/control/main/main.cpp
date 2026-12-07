@@ -1,7 +1,7 @@
 /// @file
-/// Control-loop bench: runs core::ControlLoop at 100 Hz on the ESP32. Azimuth is a real
-/// Feedback 360 through the firmware's drivers; elevation and focus are virtual servos, so
-/// the supervisor sees healthy feedback on every axis. Commands on the serial console become
+/// Control-loop bench: runs core::ControlLoop at 100 Hz on the ESP32. Azimuth and elevation
+/// are real Feedback 360s through the firmware's drivers; focus is a virtual servo, so the
+/// supervisor sees healthy feedback on every axis. Commands on the serial console become
 /// intents; results, mode changes, and CSV rows are printed. It runs on the shared runtime
 /// (esp32::Runtime), so the Wi-Fi command link serves it too. See ../README.md.
 
@@ -16,6 +16,7 @@
 #include "core/hw/pulse_capture.hpp"
 #include "core/hw/pwm_output.hpp"
 #include "core/link_state.hpp"
+#include "core/permit.hpp"
 #include "core/reject_reason.hpp"
 #include "core/setpoint/focus_control.hpp"
 #include "core/setpoint/manual_control.hpp"
@@ -241,19 +242,19 @@ const char* reasonName(core::RejectReason reason)
 
 /// CSV columns.
 constexpr const char* CSV_HEADER{
-    "t_ms,mode,az_deg,az_sp,az_dps,az_pulse,az_ok,el_deg,el_sp,focus_deg,focus_sp,"
-    "buffered,to_end_ms,tick_us\n"};
+    "t_ms,mode,az_deg,az_sp,az_dps,az_pulse,az_ok,el_deg,el_sp,el_pulse,el_ok,el_perm,"
+    "focus_deg,focus_sp,buffered,to_end_ms,tick_us\n"};
 
-/// The bench: drivers, virtual servos, the control loop on the shared runtime (which also
+/// The bench: drivers, a virtual focus servo, the control loop on the shared runtime (which also
 /// serves the Wi-Fi command link), a printer, and console commands. Its hooks add the
 /// console's inputs and print every tick's results.
 class Bench final : public esp32::ControlHooks
 {
 public:
-  explicit Bench(const bench::ServoDrivers& drivers)
+  explicit Bench(const bench::BenchServos& servos)
       : m_loop{CONFIG,
-               {.az = {.capture = drivers.capture, .pwm = drivers.pwm},
-                .el = {.capture = m_elServo, .pwm = m_elServo},
+               {.az = {.capture = servos.az.capture, .pwm = servos.az.pwm},
+                .el = {.capture = servos.el.capture, .pwm = servos.el.pwm},
                 .focus = {.capture = m_focusServo, .pwm = m_focusServo},
                 .elLow = m_open,
                 .elHigh = m_open,
@@ -563,6 +564,41 @@ private:
     return setpoint ? setpoint->positionDeg : snap.axes.at(axis).angleDeg;
   }
 
+  /// An axis's last output pulse as text, empty while stopped.
+  static std::array<char, 16> pulseText(const core::AxisSnapshot_t& axis)
+  {
+    std::array<char, 16> text{};
+    if (axis.outputUs)
+    {
+      std::snprintf(text.data(), text.size(), "%u", static_cast<unsigned>(*axis.outputUs));
+    }
+    return text;
+  }
+
+  /// A permit as text: `off`, or the allowed directions (`+`, `-`, `+-`), or `0` for none.
+  static std::array<char, 4> permitText(const core::Permit_t& permit)
+  {
+    if (permit.outputsOff)
+    {
+      return {'o', 'f', 'f', '\0'};
+    }
+    std::array<char, 4> text{};
+    std::size_t length{};
+    if (permit.allowPositive)
+    {
+      text.at(length++) = '+';
+    }
+    if (permit.allowNegative)
+    {
+      text.at(length++) = '-';
+    }
+    if (length == 0)
+    {
+      text.at(0) = '0';
+    }
+    return text;
+  }
+
   /// Queue one CSV row.
   void postRow(const core::ControlSnapshot_t& snap, uint32_t tickUs)
   {
@@ -576,25 +612,20 @@ private:
                               }
                               return text;
                             }};
-    std::array<char, 16> pulse{};
-    if (snap.axes.at(AZ).outputUs)
-    {
-      std::snprintf(pulse.data(), pulse.size(), "%u",
-                    static_cast<unsigned>(*snap.axes.at(AZ).outputUs));
-    }
     const std::optional<core::Setpoint_t>& az{snap.shaped.at(AZ).setpoint};
     m_printer.post(
-        "%llu,%s,%.2f,%s,%.2f,%s,%d,%.2f,%s,%.2f,%s,%u,%lld,%u\n",
+        "%llu,%s,%.2f,%s,%.2f,%s,%d,%.2f,%s,%s,%d,%s,%.2f,%s,%u,%lld,%u\n",
         static_cast<unsigned long long>(snap.nowUs / 1000), modeName(snap.supervisor.mode),
         snap.axes.at(AZ).angleDeg, setpointText(snap.shaped.at(AZ)).data(),
-        az ? az->velocityDps : 0.0, pulse.data(), snap.axes.at(AZ).feedbackOk ? 1 : 0,
-        snap.axes.at(EL).angleDeg, setpointText(snap.shaped.at(EL)).data(),
+        az ? az->velocityDps : 0.0, pulseText(snap.axes.at(AZ)).data(),
+        snap.axes.at(AZ).feedbackOk ? 1 : 0, snap.axes.at(EL).angleDeg,
+        setpointText(snap.shaped.at(EL)).data(), pulseText(snap.axes.at(EL)).data(),
+        snap.axes.at(EL).feedbackOk ? 1 : 0, permitText(snap.supervisor.permits.at(EL)).data(),
         snap.axes.at(FOCUS).angleDeg, setpointText(snap.shaped.at(FOCUS)).data(),
         static_cast<unsigned>(snap.trajectory.buffered),
         static_cast<long long>(snap.trajectory.timeToEndUs / 1000), static_cast<unsigned>(tickUs));
   }
 
-  VirtualServo m_elServo{AXIS_CONFIG.output};    ///< Simulated elevation servo.
   VirtualServo m_focusServo{AXIS_CONFIG.output}; ///< Simulated focus servo.
   OpenSwitch m_open;                             ///< Every limit switch.
   core::ControlLoop m_loop;                      ///< The control loop; control task only.
@@ -622,7 +653,8 @@ extern "C" void app_main()
 {
   static Bench app{bench::startServoDrivers()};
   app.start();
-  std::printf("Control-loop bench ready: az servo on GPIO %d/%d; el and focus virtual. "
-              "Type 'help'.\n",
-              bench::CONTROL_GPIO, bench::FEEDBACK_GPIO);
+  std::printf("Control-loop bench ready: az servo on GPIO %d/%d, el servo on GPIO %d/%d; "
+              "focus virtual. Type 'help'.\n",
+              bench::AZ_CONTROL_GPIO, bench::AZ_FEEDBACK_GPIO, bench::EL_CONTROL_GPIO,
+              bench::EL_FEEDBACK_GPIO);
 }

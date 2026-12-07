@@ -1,5 +1,5 @@
 /// @file
-/// The bench servo's wiring, measured configuration, and drivers, shared by the bench apps.
+/// The bench servos' wiring, measured configuration, and drivers, shared by the bench apps.
 
 #pragma once
 
@@ -15,11 +15,17 @@
 namespace bench
 {
 
-/// GPIO wired to the servo's control line (white).
-inline constexpr int CONTROL_GPIO{18};
+/// GPIO wired to the azimuth servo's control line (white).
+inline constexpr int AZ_CONTROL_GPIO{18};
 
-/// GPIO wired to the servo's feedback line (yellow).
-inline constexpr int FEEDBACK_GPIO{19};
+/// GPIO wired to the azimuth servo's feedback line (yellow).
+inline constexpr int AZ_FEEDBACK_GPIO{19};
+
+/// GPIO wired to the elevation servo's control line (white).
+inline constexpr int EL_CONTROL_GPIO{25};
+
+/// GPIO wired to the elevation servo's feedback line (yellow).
+inline constexpr int EL_FEEDBACK_GPIO{26};
 
 /// Control loop rate, in Hz.
 inline constexpr uint32_t LOOP_HZ{100};
@@ -52,18 +58,25 @@ inline constexpr core::AxisConfig_t AXIS_CONFIG{
 /// Shaper settle tolerance: the hold band.
 inline constexpr core::ShaperConfig_t SHAPER_CONFIG{.settleToleranceDeg = AXIS_CONFIG.holdBandDeg};
 
-/// The bench servo's drivers.
+/// One bench servo's drivers.
 struct ServoDrivers
 {
   esp32::McpwmPwmOutput& pwm;        ///< Control line.
   esp32::McpwmPulseCapture& capture; ///< Feedback line.
 };
 
-/// Create and start the servo's drivers on MCPWM group 0. Call once; aborts on a driver
-/// error.
+/// Both bench servos' drivers.
+struct BenchServos
+{
+  ServoDrivers az; ///< Azimuth servo, on AZ_CONTROL_GPIO / AZ_FEEDBACK_GPIO.
+  ServoDrivers el; ///< Elevation servo, on EL_CONTROL_GPIO / EL_FEEDBACK_GPIO.
+};
+
+/// Create and start both servos' drivers on MCPWM group 0, sharing the group's one capture
+/// timer. Call once; aborts on a driver error.
 ///
 /// @return the drivers, which live for the whole program.
-ServoDrivers startServoDrivers();
+BenchServos startServoDrivers();
 
 /// The telescope clock.
 ///

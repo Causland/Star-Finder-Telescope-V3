@@ -464,8 +464,8 @@ private:
 /// ESP-IDF application entry point.
 extern "C" void app_main()
 {
-  static Bench app{bench::startServoDrivers()};
+  static Bench app{bench::startServoDrivers().az};
   app.start();
   std::printf("Servo bench ready: control GPIO %d, feedback GPIO %d. Type 'help'.\n",
-              bench::CONTROL_GPIO, bench::FEEDBACK_GPIO);
+              bench::AZ_CONTROL_GPIO, bench::AZ_FEEDBACK_GPIO);
 }

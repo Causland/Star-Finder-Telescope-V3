@@ -1,10 +1,10 @@
 # Control-Loop Bench
 
 A standalone ESP-IDF app that runs `core::ControlLoop` at 100 Hz on the ESP32. Azimuth
-is a real Parallax Feedback 360 through the firmware's drivers. Elevation and focus are
-**virtual servos**: software that moves a simulated shaft along the measured speed curve
-and reports it as Feedback 360 duty. Without them the supervisor would see no feedback
-on those axes and fault at once. Limit switches read open; link state, tube elevation,
+and elevation are real Parallax Feedback 360s through the firmware's drivers. Focus is a
+**virtual servo**: software that moves a simulated shaft along the measured speed curve
+and reports it as Feedback 360 duty. Without it the supervisor would see no feedback on
+that axis and fault at once. Limit switches read open; link state, tube elevation,
 and IMU plausibility are console settings. It is not part of the firmware image.
 
 It runs on the same runtime as the firmware (`esp32::Runtime`): the control loop on
@@ -16,8 +16,15 @@ hardware, at the real rate, with the real servo's response.
 
 ## Wiring
 
-As the [servo bench](../servo/README.md#wiring): control (white) on GPIO 18, feedback
-(yellow) on GPIO 19, servo powered from its own 5–6 V supply with a common ground.
+| Servo | Control (white) | Feedback (yellow) |
+| --- | --- | --- |
+| Azimuth | GPIO 18 | GPIO 19 |
+| Elevation | GPIO 25 | GPIO 26 |
+
+Both servos are powered from their own 5–6 V supply, as for the
+[servo bench](../servo/README.md#wiring). The supply's ground must also go to ESP32 GND:
+without it the feedback inputs read noise (both axes fault at boot) and a servo can spin
+on its floating control line. Elevation reuses the azimuth servo's measured configuration.
 
 ## Build and run
 
@@ -57,8 +64,11 @@ and 180°/s², el and focus 30°/s and 60°/s².
 | `stream <hz>`, `status` | CSV rows |
 
 CSV columns: `t_ms, mode, az_deg, az_sp, az_dps, az_pulse, az_ok, el_deg, el_sp,
-focus_deg, focus_sp, buffered, to_end_ms, tick_us`. `*_sp` is the shaped setpoint
-(empty while idle); `tick_us` is how long the tick took.
+el_pulse, el_ok, el_perm, focus_deg, focus_sp, buffered, to_end_ms, tick_us`. `*_sp` is
+the shaped setpoint (empty while idle); `*_pulse` is the pulse sent (empty while
+stopped); `el_perm` is the supervisor's elevation permit: `off` (no pulses), or the
+directions allowed (`+`, `-`, `+-`, or `0` for none); `tick_us` is how long the tick
+took.
 
 ## Checks
 
@@ -84,8 +94,28 @@ Without a Wi-Fi client, run `link up` first.
    `fault_active`; reconnect, `clear` → `mode,hold`.
 7. **Link loss.** `link up`, `rate 30`, `link down`: `mode,hold`. `link up`. With no client, `link auto` gives the same `hold`.
 8. **Horizon.** `rate 0 -10` (el down), `tube 9`: `el_sp` stops moving down at once
-   while az is free; `tube 13` releases it.
+   while az is free, and `el_perm` is `+`; `tube 13` releases it. Elevation is a real
+   servo, so this gates real motion.
 9. **Focus.** `focus 90`, `jog -45`: the virtual focus axis moves in Hold and settles.
+10. **Elevation.** `tube 45`, `imu ok`, `stream 20`, `goto 0 90`: `mode,manual`, `el_sp`
+    ramps at no more than 30°/s, `el_deg` settles within 3° of 90 with `el_ok` 1, and az
+    holds still. `goto 0 0` settles back. `rate 30 -15` for 5 s, then `stop`: both axes
+    move, then `mode,hold` with `el_perm` `off`; no `feedback_lost`. `tube 9`,
+    `rate 0 -10`: `el_perm` `+`, and `el_sp` does not decrease.
+
+## Measured (2026-12-06, real elevation)
+
+Check 10, with the second Feedback 360 on elevation and the azimuth servo's configuration:
+
+| Step | Result |
+| --- | --- |
+| `goto 0 90` | `el_sp` at 30°/s; peak 93.44° (3.4° overshoot), settles at 90.64°; `el_ok` 1 throughout; az at 0.00 |
+| `goto 0 0` | Settles at −0.70° |
+| `rate 30 -15`, `stop` | Az 0 → 145°, el −0.7 → −70°; `hold` with `el_perm` `off`; no fault. Elevation coasted ≈ 23° in 0.4 s unpowered after `stop`: at 15°/s it is held below the servo's ≈ 45°/s slowest speed, so it runs in bursts at the deadband edge (pulses 1464–1475 µs) |
+| `tube 9`, `rate 0 -10` | `el_perm` `+`; `el_sp` constant at −94.49° |
+
+Longest tick: 589 µs, with streaming at 20 Hz. No hunting at rest beyond the hold band,
+so elevation keeps the azimuth servo's configuration.
 
 ## Measured (2026-12-03, one Feedback 360 on az; el and focus virtual)
 
