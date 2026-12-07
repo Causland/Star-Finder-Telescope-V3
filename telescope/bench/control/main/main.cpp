@@ -1,9 +1,10 @@
 /// @file
 /// Control-loop bench: runs core::ControlLoop at 100 Hz on the ESP32. Azimuth and elevation
 /// are real Feedback 360s through the firmware's drivers; focus is a virtual servo, so the
-/// supervisor sees healthy feedback on every axis. Commands on the serial console become
-/// intents; results, mode changes, and CSV rows are printed. It runs on the shared runtime
-/// (esp32::Runtime), so the Wi-Fi command link serves it too. See ../README.md.
+/// supervisor sees healthy feedback on every axis. The elevation limit switches are real;
+/// focus's read open. Commands on the serial console become intents; results, mode changes,
+/// and CSV rows are printed. It runs on the shared runtime (esp32::Runtime), so the Wi-Fi
+/// command link serves it too. See ../README.md.
 
 #include "bench/bench.hpp"
 #include "bench/console.hpp"
@@ -22,6 +23,7 @@
 #include "core/setpoint/manual_control.hpp"
 #include "core/supervisor/safety_supervisor.hpp"
 #include "core/trajectory/trajectory_executor.hpp"
+#include "esp32/gpio_digital_input.hpp"
 #include "esp32/mcpwm_pulse_capture.hpp"
 #include "esp32/mcpwm_pwm_output.hpp"
 #include "esp32/runtime.hpp"
@@ -29,6 +31,7 @@
 #include "runtime/control_runner.hpp"
 
 #include <esp_app_desc.h>
+#include <esp_err.h>
 
 #include <algorithm>
 #include <array>
@@ -49,6 +52,12 @@ using bench::nowUs;
 using bench::parseDouble;
 using bench::parseU32;
 using bench::SHAPER_CONFIG;
+
+/// GPIO wired to the elevation low limit switch (normally open, to ground).
+constexpr int EL_LOW_SWITCH_GPIO{32};
+
+/// GPIO wired to the elevation high limit switch (normally open, to ground).
+constexpr int EL_HIGH_SWITCH_GPIO{33};
 
 /// Feedback 360 period (datasheet), in µs.
 constexpr uint32_t FEEDBACK_PERIOD_US{1100};
@@ -158,7 +167,7 @@ private:
   std::optional<uint64_t> m_lastUs;  ///< Time of the last update.
 };
 
-/// A limit switch that is never pressed: none are wired on the bench.
+/// A limit switch that is never pressed: the focus axis's switches.
 class OpenSwitch final : public core::DigitalInput
 {
 public:
@@ -242,7 +251,8 @@ const char* reasonName(core::RejectReason reason)
 
 /// CSV columns.
 constexpr const char* CSV_HEADER{
-    "t_ms,mode,az_deg,az_sp,az_dps,az_pulse,az_ok,el_deg,el_sp,el_pulse,el_ok,el_perm,"
+    "t_ms,mode,az_deg,az_sp,az_dps,az_pulse,az_ok,el_deg,el_sp,el_pulse,el_ok,el_low,el_high,"
+    "el_perm,"
     "focus_deg,focus_sp,buffered,to_end_ms,tick_us\n"};
 
 /// The bench: drivers, a virtual focus servo, the control loop on the shared runtime (which also
@@ -256,8 +266,8 @@ public:
                {.az = {.capture = servos.az.capture, .pwm = servos.az.pwm},
                 .el = {.capture = servos.el.capture, .pwm = servos.el.pwm},
                 .focus = {.capture = m_focusServo, .pwm = m_focusServo},
-                .elLow = m_open,
-                .elHigh = m_open,
+                .elLow = m_elLow,
+                .elHigh = m_elHigh,
                 .focusLow = m_open,
                 .focusHigh = m_open}},
         m_dispatcher{esp_app_get_description()->version}, m_runtime{m_loop, *this, m_dispatcher}
@@ -268,6 +278,8 @@ public:
   void start()
   {
     m_printer.start();
+    ESP_ERROR_CHECK(m_elLow.init());
+    ESP_ERROR_CHECK(m_elHigh.init());
     esp32::startWifiAp();
     m_runtime.start();
     startConsole();
@@ -614,23 +626,25 @@ private:
                             }};
     const std::optional<core::Setpoint_t>& az{snap.shaped.at(AZ).setpoint};
     m_printer.post(
-        "%llu,%s,%.2f,%s,%.2f,%s,%d,%.2f,%s,%s,%d,%s,%.2f,%s,%u,%lld,%u\n",
+        "%llu,%s,%.2f,%s,%.2f,%s,%d,%.2f,%s,%s,%d,%d,%d,%s,%.2f,%s,%u,%lld,%u\n",
         static_cast<unsigned long long>(snap.nowUs / 1000), modeName(snap.supervisor.mode),
         snap.axes.at(AZ).angleDeg, setpointText(snap.shaped.at(AZ)).data(),
         az ? az->velocityDps : 0.0, pulseText(snap.axes.at(AZ)).data(),
         snap.axes.at(AZ).feedbackOk ? 1 : 0, snap.axes.at(EL).angleDeg,
         setpointText(snap.shaped.at(EL)).data(), pulseText(snap.axes.at(EL)).data(),
-        snap.axes.at(EL).feedbackOk ? 1 : 0, permitText(snap.supervisor.permits.at(EL)).data(),
-        snap.axes.at(FOCUS).angleDeg, setpointText(snap.shaped.at(FOCUS)).data(),
-        static_cast<unsigned>(snap.trajectory.buffered),
+        snap.axes.at(EL).feedbackOk ? 1 : 0, m_elLow.active() ? 1 : 0, m_elHigh.active() ? 1 : 0,
+        permitText(snap.supervisor.permits.at(EL)).data(), snap.axes.at(FOCUS).angleDeg,
+        setpointText(snap.shaped.at(FOCUS)).data(), static_cast<unsigned>(snap.trajectory.buffered),
         static_cast<long long>(snap.trajectory.timeToEndUs / 1000), static_cast<unsigned>(tickUs));
   }
 
-  VirtualServo m_focusServo{AXIS_CONFIG.output}; ///< Simulated focus servo.
-  OpenSwitch m_open;                             ///< Every limit switch.
-  core::ControlLoop m_loop;                      ///< The control loop; control task only.
-  core::CommandDispatcher m_dispatcher;          ///< Network requests; network task only.
-  esp32::Runtime m_runtime;                      ///< Control and network tasks.
+  VirtualServo m_focusServo{AXIS_CONFIG.output};         ///< Simulated focus servo.
+  esp32::GpioDigitalInput m_elLow{EL_LOW_SWITCH_GPIO};   ///< Elevation low limit switch.
+  esp32::GpioDigitalInput m_elHigh{EL_HIGH_SWITCH_GPIO}; ///< Elevation high limit switch.
+  OpenSwitch m_open;                                     ///< The focus limit switches.
+  core::ControlLoop m_loop;                              ///< The control loop; control task only.
+  core::CommandDispatcher m_dispatcher;                  ///< Network requests; network task only.
+  esp32::Runtime m_runtime;                              ///< Control and network tasks.
 
   uint32_t m_nextTag{};                    ///< Last local tag offset used; console task only.
   uint64_t m_tickStartUs{};                ///< Start of the current tick; control task only.

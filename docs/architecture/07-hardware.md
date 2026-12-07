@@ -32,6 +32,9 @@ Provisional, to revisit before the mount is wired:
   this design does not use.
 - Normally-open switches to ground with active-low logic are not fail-safe: a broken wire
   reads as "never pressed". Consider normally-closed switches.
+- On the control bench (2026-12-06), a microswitch read at 100 Hz showed no bounce: 12
+  taps of 120–210 ms each, no run shorter than one 10 ms tick. A disconnected switch read
+  "never pressed" when pressed, as above.
 
 Assumptions the software relies on:
 

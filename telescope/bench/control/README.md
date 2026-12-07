@@ -4,8 +4,8 @@ A standalone ESP-IDF app that runs `core::ControlLoop` at 100 Hz on the ESP32. A
 and elevation are real Parallax Feedback 360s through the firmware's drivers. Focus is a
 **virtual servo**: software that moves a simulated shaft along the measured speed curve
 and reports it as Feedback 360 duty. Without it the supervisor would see no feedback on
-that axis and fault at once. Limit switches read open; link state, tube elevation,
-and IMU plausibility are console settings. It is not part of the firmware image.
+that axis and fault at once. The elevation limit switches are real; focus's read open.
+Link state, tube elevation, and IMU plausibility are console settings. It is not part of the firmware image.
 
 It runs on the same runtime as the firmware (`esp32::Runtime`): the control loop on
 core 1, the Wi-Fi access point and TCP command link on core 0. The serial console and
@@ -25,6 +25,14 @@ Both servos are powered from their own 5–6 V supply, as for the
 [servo bench](../servo/README.md#wiring). The supply's ground must also go to ESP32 GND:
 without it the feedback inputs read noise (both axes fault at boot) and a servo can spin
 on its floating control line. Elevation reuses the azimuth servo's measured configuration.
+
+| Elevation limit switch | Wiring |
+| --- | --- |
+| Low | GPIO 32 to GND |
+| High | GPIO 33 to GND |
+
+Normally-open, no external resistor (internal pull-up; pressed reads low). An unwired
+switch reads open. A jumper from the pin to GND stands in for a held switch.
 
 ## Build and run
 
@@ -64,9 +72,9 @@ and 180°/s², el and focus 30°/s and 60°/s².
 | `stream <hz>`, `status` | CSV rows |
 
 CSV columns: `t_ms, mode, az_deg, az_sp, az_dps, az_pulse, az_ok, el_deg, el_sp,
-el_pulse, el_ok, el_perm, focus_deg, focus_sp, buffered, to_end_ms, tick_us`. `*_sp` is
+el_pulse, el_ok, el_low, el_high, el_perm, focus_deg, focus_sp, buffered, to_end_ms, tick_us`. `*_sp` is
 the shaped setpoint (empty while idle); `*_pulse` is the pulse sent (empty while
-stopped); `el_perm` is the supervisor's elevation permit: `off` (no pulses), or the
+stopped); `el_low` and `el_high` are the limit switches (1 = pressed); `el_perm` is the supervisor's elevation permit: `off` (no pulses), or the
 directions allowed (`+`, `-`, `+-`, or `0` for none); `tick_us` is how long the tick
 took.
 
@@ -102,6 +110,11 @@ Without a Wi-Fi client, run `link up` first.
     holds still. `goto 0 0` settles back. `rate 30 -15` for 5 s, then `stop`: both axes
     move, then `mode,hold` with `el_perm` `off`; no `feedback_lost`. `tube 9`,
     `rate 0 -10`: `el_perm` `+`, and `el_sp` does not decrease.
+11. **Limit switches.** `tube 45`, `imu ok`, `stream 100`. Hold the low switch:
+    `el_low` 1, `el_perm` `+`; `rate 0 -10` leaves `el_sp` still, `rate 0 10` rises.
+    The high switch mirrors it with `-`. Tap one switch: no run shorter than a tick.
+    Press both: `mode,fault,limit_switch_stuck`; `clear` while held →
+    `fault_active`; released, `clear` → `hold`. Unplug a switch and press it: it reads 0.
 
 ## Measured (2026-12-06, real elevation)
 
@@ -116,6 +129,16 @@ Check 10, with the second Feedback 360 on elevation and the azimuth servo's conf
 
 Longest tick: 589 µs, with streaming at 20 Hz. No hunting at rest beyond the hold band,
 so elevation keeps the azimuth servo's configuration.
+
+Check 11, one microswitch moved between GPIO 32 and 33, and a jumper to GND as the second:
+
+| Step | Result |
+| --- | --- |
+| Low held | `el_low` 1, `el_perm` `+`; `rate 0 -10`: `el_sp` held at −13.30°; `rate 0 10`: −13.3 → 7.4° |
+| High held | `el_high` 1, `el_perm` `-`; `rate 0 10`: `el_sp` held at 7.35°; `rate 0 -10`: 7.4 → −10.5° |
+| Bounce | 12 taps of 120–210 ms at 100 Hz; no run shorter than one tick, so no bounce seen |
+| Both pressed | `fault,limit_switch_stuck` in the first row with both at 1; `clear` held → `fault_active`; released, `clear` → `hold` |
+| Wire unplugged | Pressed: `el_low` stayed 0 for 16 s (normally-open failure mode) |
 
 ## Measured (2026-12-03, one Feedback 360 on az; el and focus virtual)
 
