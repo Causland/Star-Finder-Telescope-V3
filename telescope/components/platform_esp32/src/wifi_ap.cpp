@@ -69,7 +69,15 @@ void startWifiAp()
   ESP_ERROR_CHECK(esp_netif_init());
   ESP_ERROR_CHECK(esp_event_loop_create_default());
   // The default access point interface is 192.168.4.1/24 with a DHCP server.
-  esp_netif_create_default_wifi_ap();
+  esp_netif_t* const netif{esp_netif_create_default_wifi_ap()};
+  // The telescope has no internet: offer no default route, so a ground station keeps its own
+  // internet connection while joined.
+  uint8_t offerRouter{0};
+  ESP_ERROR_CHECK(esp_netif_dhcps_stop(netif));
+  ESP_ERROR_CHECK(esp_netif_dhcps_option(netif, ESP_NETIF_OP_SET,
+                                         ESP_NETIF_ROUTER_SOLICITATION_ADDRESS, &offerRouter,
+                                         sizeof(offerRouter)));
+  ESP_ERROR_CHECK(esp_netif_dhcps_start(netif));
 
   const wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
   ESP_ERROR_CHECK(esp_wifi_init(&init));
