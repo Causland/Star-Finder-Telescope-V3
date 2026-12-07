@@ -43,8 +43,10 @@ constexpr UBaseType_t CONTROL_PRIORITY{10}; ///< Control task's priority.
 constexpr uint32_t CONTROL_STACK{8192};     ///< Control task's stack, in bytes.
 constexpr BaseType_t NETWORK_CORE{0};       ///< Network task's core, beside Wi-Fi and TCP/IP.
 constexpr UBaseType_t NETWORK_PRIORITY{5};  ///< Network task's priority, below Wi-Fi and TCP/IP.
-constexpr uint32_t NETWORK_STACK{12288};    ///< Network task's stack, in bytes: holds a decoded
-                                            ///< request and an encoded response.
+/// Network task's stack, in bytes. Requests, responses, and intents pass by value through
+/// the network loop and the dispatcher; the measured peak (a `TrajectoryStart` or
+/// `TrajectoryAppend` handled) is about 14.5 KiB.
+constexpr uint32_t NETWORK_STACK{20480};
 
 /// A result as it crosses the results queue. FreeRTOS queues copy bytes, and
 /// `core::IntentResult_t` holds a `std::expected`, which is not trivially copyable.
