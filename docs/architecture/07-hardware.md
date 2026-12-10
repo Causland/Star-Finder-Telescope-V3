@@ -11,7 +11,7 @@ software architecture assumes.
 | Focus limit switches (×2) | TBD | GPIO in | Bound focus travel |
 | Elevation limit switches (×2) | TBD | GPIO in | Mechanical ends of elevation travel |
 | GPS | BN-180 | UART | Location, UTC |
-| IMU | TBD (magnetometer + accelerometer) | I2C | Rough mount orientation (new in V3) |
+| IMU | QMC5883P (magnetometer); accelerometer TBD | I2C | Rough mount orientation (new in V3) |
 | Camera | ArduCAM (OV2640) | SPI (data/FIFO) + I2C (sensor regs) | Live view, stills |
 | Controller | ESP32 | — | Firmware, Wi-Fi access point |
 
@@ -25,6 +25,7 @@ shared capture timer; switches wired to ground, internal pull-up):
 | Focus control / feedback | 27 / 13 |
 | Elevation limit low / high | 32 / 33 |
 | Focus limit low / high | 4 / 5 |
+| I2C SDA / SCL (control bench only, so far) | 21 / 22 |
 
 Provisional, to revisit before the mount is wired:
 
@@ -32,6 +33,10 @@ Provisional, to revisit before the mount is wired:
   this design does not use.
 - Normally-open switches to ground with active-low logic are not fail-safe: a broken wire
   reads as "never pressed". Consider normally-closed switches.
+- The magnetometer is a GY-271 board carrying a QMC5883P (I2C 0x2C). The board's
+  silkscreen axis arrows do not match the chip's axes: with the silkscreen Y pointing up,
+  the field turned about the chip's x axis. The firmware reports the chip's own axes; the
+  mounting rotation is set when the IMU is integrated.
 - On the control bench (2026-12-06), a microswitch read at 100 Hz showed no bounce: 12
   taps of 120–210 ms each, no run shorter than one 10 ms tick. A disconnected switch read
   "never pressed" when pressed, as above.
@@ -52,6 +57,7 @@ Assumptions the software relies on:
   hunting or settling error shows up, options are a configured backlash offset or
   always finishing a move from the same direction (planner side).
 
-Open hardware questions (later): IMU part selection and placement (including distance
-from the elevation servo, which moves relative to the tube), elevation limit switch
+Open hardware questions (later): IMU placement (including distance from the elevation
+servo, which moves relative to the tube; on the bench, a Feedback 360 spinning at 10 cm
+shifted the magnetometer reading by ≈ 1 µT and raised its noise ≈ 4×), elevation limit switch
 mounting, power budget, connector/wiring layout, enclosure.

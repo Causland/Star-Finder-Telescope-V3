@@ -5,7 +5,9 @@ and elevation are real Parallax Feedback 360s through the firmware's drivers. Fo
 **virtual servo**: software that moves a simulated shaft along the measured speed curve
 and reports it as Feedback 360 duty. Without it the supervisor would see no feedback on
 that axis and fault at once. The elevation limit switches are real; focus's read open.
-Link state, tube elevation, and IMU plausibility are console settings. It is not part of the firmware image.
+A magnetometer on I2C is read by the `mag` command; it does not feed the loop yet. Link
+state, tube elevation, and IMU plausibility are console settings. It is not part of the
+firmware image.
 
 It runs on the same runtime as the firmware (`esp32::Runtime`): the control loop on
 core 1, the Wi-Fi access point and TCP command link on core 0. The serial console and
@@ -33,6 +35,11 @@ on its floating control line. Elevation reuses the azimuth servo's measured conf
 
 Normally-open, no external resistor (internal pull-up; pressed reads low). An unwired
 switch reads open. A jumper from the pin to GND stands in for a held switch.
+
+Magnetometer (GY-271 board with a QMC5883P): VCC to 3V3, GND to GND, SDA to GPIO 21,
+SCL to GPIO 22; DRDY unconnected; no external pull-ups (the bus enables the internal
+ones). Without it the bench still runs: boot prints
+`magnetometer: no QMC5883P at 0x2C (...)` and `mag` prints `mag,none`.
 
 ## Build and run
 
@@ -70,6 +77,7 @@ and 180°/s², el and focus 30°/s and 60°/s².
 | `imu ok\|bad` | IMU plausibility; `bad` for over 0.5 s faults |
 | `link auto\|up\|silent\|down` | Link state the supervisor sees: `auto` (default) follows the real Wi-Fi link, the rest override it. With no client, `auto` means disconnected, so Manual drops to Hold; use `link up` for console-only runs |
 | `stream <hz>`, `status` | CSV rows |
+| `mag [count] [hz]` | Read the magnetometer `count` times (1–1000, default 1) at `hz` (1–50, default 10): `mag,x_ut,y_ut,z_ut,norm_ut` in the chip's axes, or `mag,none` (absent, I2C error, or overflow). Runs on the console |
 
 CSV columns: `t_ms, mode, az_deg, az_sp, az_dps, az_pulse, az_ok, el_deg, el_sp,
 el_pulse, el_ok, el_low, el_high, el_perm, focus_deg, focus_sp, buffered, to_end_ms, tick_us`. `*_sp` is
@@ -115,6 +123,12 @@ Without a Wi-Fi client, run `link up` first.
     The high switch mirrors it with `-`. Tap one switch: no run shorter than a tick.
     Press both: `mode,fault,limit_switch_stuck`; `clear` while held →
     `fault_active`; released, `clear` → `hold`. Unplug a switch and press it: it reads 0.
+12. **Magnetometer.** Unwired: the boot line above, `status` still ticks, `mag` →
+    `mag,none`. Wired, flat and ≥ 30 cm from the servos: `mag 20 10` reads 25–65 µT,
+    steady to within 1 µT. Turned through a full turn about the vertical: the field along
+    the vertical stays within ±3 µT and the rest traces a circle. SDA pulled during
+    `mag 100 10`: `mag,none`, no hang, readings resume on replug. A strong magnet at the
+    chip: `mag,none` (overflow), never a clipped value.
 
 ## Measured (2026-12-06, real elevation)
 
@@ -139,6 +153,17 @@ Check 11, one microswitch moved between GPIO 32 and 33, and a jumper to GND as t
 | Bounce | 12 taps of 120–210 ms at 100 Hz; no run shorter than one tick, so no bounce seen |
 | Both pressed | `fault,limit_switch_stuck` in the first row with both at 1; `clear` held → `fault_active`; released, `clear` → `hold` |
 | Wire unplugged | Pressed: `el_low` stayed 0 for 16 s (normally-open failure mode) |
+
+Check 12, GY-271 with a QMC5883P (2026-12-09):
+
+| Step | Result |
+| --- | --- |
+| Absent | Boot: `magnetometer: no QMC5883L at 0x0D (ESP_ERR_NOT_FOUND)` (the first driver's address); loop ticking; `mag,none` |
+| Still | 57.6 µT; per-axis standard deviation 0.10–0.17 µT, largest step between readings 0.64 µT |
+| Full turn | Board on edge (silkscreen Y up), turned in 21 s: 48.7 µT along the turn axis, within ±2.3 µT; the rest a 19.8 µT-radius circle. The axis was mostly the chip's x: the silkscreen arrows do not match the chip |
+| SDA pulled | `mag,none` from the pull; the command finished on time (10 s); readings valid again after replug, with no reset. Each failed read logs an `i2c.common` warning from the bus reset |
+| Servo at 10 cm | Az servo at 90°/s vs stopped: mean shift 1.03 µT, noise 0.10 → 0.64 µT per axis |
+| Magnet | Strongest available magnet at the chip: 184 µT peak (141 µT on one axis), below the overflow limit (800 µT at ±8 G; 200 µT per axis at ±2 G, also tried). Overflow not exercised on hardware |
 
 ## Measured (2026-12-03, one Feedback 360 on az; el and focus virtual)
 

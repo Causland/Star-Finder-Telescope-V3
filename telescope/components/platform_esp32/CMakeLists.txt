@@ -4,12 +4,14 @@
 idf_component_register(SRCS src/gpio_digital_input.cpp
                             src/mcpwm_pulse_capture.cpp
                             src/mcpwm_pwm_output.cpp
+                            src/qmc5883p.cpp
                             src/runtime.cpp
                             src/wifi_ap.cpp
                        INCLUDE_DIRS include
                        REQUIRES core
                                 runtime
                                 esp_driver_gpio
+                                esp_driver_i2c
                                 esp_driver_mcpwm
                                 esp_wifi
                                 esp_netif

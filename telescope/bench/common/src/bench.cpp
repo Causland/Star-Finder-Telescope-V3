@@ -1,5 +1,5 @@
 /// @file
-/// The bench servos' drivers and the clock.
+/// The bench servos' drivers, the I2C bus, and the clock.
 
 #include "bench/bench.hpp"
 
@@ -30,6 +30,20 @@ BenchServos startServoDrivers()
   ESP_ERROR_CHECK(mcpwm_capture_timer_start(captureTimer));
 
   return {.az = {.pwm = azPwm, .capture = azCapture}, .el = {.pwm = elPwm, .capture = elCapture}};
+}
+
+i2c_master_bus_handle_t startI2cBus()
+{
+  i2c_master_bus_config_t config{};
+  config.i2c_port = I2C_NUM_0;
+  config.sda_io_num = static_cast<gpio_num_t>(I2C_SDA_GPIO);
+  config.scl_io_num = static_cast<gpio_num_t>(I2C_SCL_GPIO);
+  config.clk_source = I2C_CLK_SRC_DEFAULT;
+  config.glitch_ignore_cnt = 7;
+  config.flags.enable_internal_pullup = true;
+  i2c_master_bus_handle_t bus{};
+  ESP_ERROR_CHECK(i2c_new_master_bus(&config, &bus));
+  return bus;
 }
 
 uint64_t nowUs()

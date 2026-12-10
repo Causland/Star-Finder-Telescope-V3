@@ -23,15 +23,19 @@
 #include "core/setpoint/manual_control.hpp"
 #include "core/supervisor/safety_supervisor.hpp"
 #include "core/trajectory/trajectory_executor.hpp"
+#include "core/vec3.hpp"
 #include "esp32/gpio_digital_input.hpp"
 #include "esp32/mcpwm_pulse_capture.hpp"
 #include "esp32/mcpwm_pwm_output.hpp"
+#include "esp32/qmc5883p.hpp"
 #include "esp32/runtime.hpp"
 #include "esp32/wifi_ap.hpp"
 #include "runtime/control_runner.hpp"
 
 #include <esp_app_desc.h>
 #include <esp_err.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 
 #include <algorithm>
 #include <array>
@@ -261,15 +265,17 @@ constexpr const char* CSV_HEADER{
 class Bench final : public esp32::ControlHooks
 {
 public:
-  explicit Bench(const bench::BenchServos& servos)
-      : m_loop{CONFIG,
-               {.az = {.capture = servos.az.capture, .pwm = servos.az.pwm},
-                .el = {.capture = servos.el.capture, .pwm = servos.el.pwm},
-                .focus = {.capture = m_focusServo, .pwm = m_focusServo},
-                .elLow = m_elLow,
-                .elHigh = m_elHigh,
-                .focusLow = m_open,
-                .focusHigh = m_open}},
+  /// @param[in] servos the az and el servo drivers.
+  /// @param[in] i2cBus the bus the magnetometer is on.
+  Bench(const bench::BenchServos& servos, i2c_master_bus_handle_t i2cBus)
+      : m_mag{i2cBus}, m_loop{CONFIG,
+                              {.az = {.capture = servos.az.capture, .pwm = servos.az.pwm},
+                               .el = {.capture = servos.el.capture, .pwm = servos.el.pwm},
+                               .focus = {.capture = m_focusServo, .pwm = m_focusServo},
+                               .elLow = m_elLow,
+                               .elHigh = m_elHigh,
+                               .focusLow = m_open,
+                               .focusHigh = m_open}},
         m_dispatcher{esp_app_get_description()->version}, m_runtime{m_loop, *this, m_dispatcher}
   {
   }
@@ -280,6 +286,11 @@ public:
     m_printer.start();
     ESP_ERROR_CHECK(m_elLow.init());
     ESP_ERROR_CHECK(m_elHigh.init());
+    if (const esp_err_t err{m_mag.init()}; err != ESP_OK)
+    {
+      std::printf("magnetometer: no QMC5883P at 0x%02X (%s)\n",
+                  static_cast<unsigned>(esp32::QMC5883P_ADDRESS), esp_err_to_name(err));
+    }
     esp32::startWifiAp();
     m_runtime.start();
     startConsole();
@@ -363,6 +374,8 @@ private:
         "Set the link state the supervisor sees: auto follows the real link (no Wi-Fi client "
         "means disconnected; use up for console-only runs), or force one.",
         "auto|up|silent|down", &Bench::cmdLink);
+    console.add(*this, "mag", "Read the magnetometer: count readings at hz.",
+                "[count 1-1000] [hz 1-50]", &Bench::cmdMag);
     m_printer.addCommands(console);
     console.start();
   }
@@ -566,6 +579,37 @@ private:
     return 0;
   }
 
+  int cmdMag(int argc, char** argv)
+  {
+    const std::optional<uint32_t> count{argc >= 2 ? parseU32(argv[1]) : 1U};
+    const std::optional<uint32_t> hz{argc == 3 ? parseU32(argv[2]) : 10U};
+    if (!count || !hz || argc > 3 || *count < 1 || *count > 1000 || *hz < 1 || *hz > 50)
+    {
+      std::printf("usage: mag [count 1-1000] [hz 1-50]\n");
+      return 1;
+    }
+    std::printf("mag,x_ut,y_ut,z_ut,norm_ut\n");
+    TickType_t wake{xTaskGetTickCount()};
+    for (uint32_t i{}; i < *count; ++i)
+    {
+      if (i > 0)
+      {
+        vTaskDelayUntil(&wake, pdMS_TO_TICKS(1000 / *hz));
+      }
+      if (const std::optional<core::Vec3_t> field{m_mag.read()})
+      {
+        std::printf(
+            "mag,%.2f,%.2f,%.2f,%.2f\n", field->x, field->y, field->z,
+            std::sqrt((field->x * field->x) + (field->y * field->y) + (field->z * field->z)));
+      }
+      else
+      {
+        std::printf("mag,none\n");
+      }
+    }
+    return 0;
+  }
+
   // --- Control (control task only) ---
 
   /// An axis's position for the next command: the shaped position while moving, else the
@@ -639,6 +683,7 @@ private:
   }
 
   VirtualServo m_focusServo{AXIS_CONFIG.output};         ///< Simulated focus servo.
+  esp32::Qmc5883p m_mag;                                 ///< Magnetometer; console task only.
   esp32::GpioDigitalInput m_elLow{EL_LOW_SWITCH_GPIO};   ///< Elevation low limit switch.
   esp32::GpioDigitalInput m_elHigh{EL_HIGH_SWITCH_GPIO}; ///< Elevation high limit switch.
   OpenSwitch m_open;                                     ///< The focus limit switches.
@@ -665,7 +710,7 @@ private:
 /// ESP-IDF application entry point.
 extern "C" void app_main()
 {
-  static Bench app{bench::startServoDrivers()};
+  static Bench app{bench::startServoDrivers(), bench::startI2cBus()};
   app.start();
   std::printf("Control-loop bench ready: az servo on GPIO %d/%d, el servo on GPIO %d/%d; "
               "focus virtual. Type 'help'.\n",

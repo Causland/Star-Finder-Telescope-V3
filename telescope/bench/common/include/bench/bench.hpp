@@ -8,6 +8,7 @@
 #include "esp32/mcpwm_pulse_capture.hpp"
 #include "esp32/mcpwm_pwm_output.hpp"
 
+#include <driver/i2c_master.h>
 #include <freertos/FreeRTOS.h>
 
 #include <cstdint>
@@ -26,6 +27,12 @@ inline constexpr int EL_CONTROL_GPIO{25};
 
 /// GPIO wired to the elevation servo's feedback line (yellow).
 inline constexpr int EL_FEEDBACK_GPIO{26};
+
+/// GPIO wired to the I2C bus's data line (SDA).
+inline constexpr int I2C_SDA_GPIO{21};
+
+/// GPIO wired to the I2C bus's clock line (SCL).
+inline constexpr int I2C_SCL_GPIO{22};
 
 /// Control loop rate, in Hz.
 inline constexpr uint32_t LOOP_HZ{100};
@@ -77,6 +84,12 @@ struct BenchServos
 ///
 /// @return the drivers, which live for the whole program.
 BenchServos startServoDrivers();
+
+/// Create the I2C master bus on port 0, with the internal pull-ups. Call once; aborts on a
+/// driver error.
+///
+/// @return the bus, which lives for the whole program.
+i2c_master_bus_handle_t startI2cBus();
 
 /// The telescope clock.
 ///
