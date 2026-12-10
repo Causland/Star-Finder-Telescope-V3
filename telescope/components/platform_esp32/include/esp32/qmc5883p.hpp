@@ -43,7 +43,9 @@ public:
   /// than 50 Hz may repeat the previous sample.
   ///
   /// @return the field, in µT; none before `init` succeeds, on an I2C error (the bus is
-  ///         then reset), or when the sensor reports overflow.
+  ///         then reset), when the sensor reports overflow, or when the sensor has lost
+  ///         its configuration (it is then reconfigured, blocking for ≈ 20 ms, and later
+  ///         reads resume).
   [[nodiscard]] std::optional<core::Vec3_t> read();
 
 private:

@@ -77,7 +77,7 @@ and 180°/s², el and focus 30°/s and 60°/s².
 | `imu ok\|bad` | IMU plausibility; `bad` for over 0.5 s faults |
 | `link auto\|up\|silent\|down` | Link state the supervisor sees: `auto` (default) follows the real Wi-Fi link, the rest override it. With no client, `auto` means disconnected, so Manual drops to Hold; use `link up` for console-only runs |
 | `stream <hz>`, `status` | CSV rows |
-| `mag [count] [hz]` | Read the magnetometer `count` times (1–1000, default 1) at `hz` (1–50, default 10): `mag,x_ut,y_ut,z_ut,norm_ut` in the chip's axes, or `mag,none` (absent, I2C error, or overflow). Runs on the console |
+| `mag [count] [hz]` | Read the magnetometer `count` times (1–1000, default 1) at `hz` (1–50, default 10): `mag,x_ut,y_ut,z_ut,norm_ut` in the chip's axes, or `mag,none` (absent, I2C error, overflow, or the sensor lost its configuration and is being reconfigured). Runs on the console |
 
 CSV columns: `t_ms, mode, az_deg, az_sp, az_dps, az_pulse, az_ok, el_deg, el_sp,
 el_pulse, el_ok, el_low, el_high, el_perm, focus_deg, focus_sp, buffered, to_end_ms, tick_us`. `*_sp` is

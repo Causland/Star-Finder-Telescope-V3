@@ -47,6 +47,15 @@ constexpr uint8_t CONTROL_2{0x08};
 /// continuous mode (bits 1–0 = 11).
 constexpr uint8_t CONTROL_1{0xC7};
 
+/// Bytes read per sample: registers 0x01 (data) through 0x0A (control 1).
+constexpr std::size_t READ_LENGTH{REG_CONTROL_1 - REG_DATA + 1};
+
+/// Offset of the status register in a sample read.
+constexpr std::size_t STATUS_OFFSET{REG_STATUS - REG_DATA};
+
+/// Offset of control 1 in a sample read.
+constexpr std::size_t CONTROL_1_OFFSET{REG_CONTROL_1 - REG_DATA};
+
 /// Counts per µT at ±8 G: 3750 LSB/G, and 1 G = 100 µT.
 constexpr double COUNTS_PER_UT{37.5};
 
@@ -160,20 +169,25 @@ std::optional<core::Vec3_t> Qmc5883p::read()
   {
     return std::nullopt;
   }
-  std::array<uint8_t, 1> status{};
-  std::array<uint8_t, 6> data{};
-  if (readRegisters(m_device, REG_STATUS, status) != ESP_OK ||
-      readRegisters(m_device, REG_DATA, data) != ESP_OK)
+  // One transfer, so the status and control 1 describe the same sample as the data.
+  std::array<uint8_t, READ_LENGTH> regs{};
+  if (readRegisters(m_device, REG_DATA, regs) != ESP_OK)
   {
     (void)i2c_master_bus_reset(m_bus);
     return std::nullopt;
   }
-  if ((status[0] & STATUS_OVERFLOW) != 0)
+  if (regs[CONTROL_1_OFFSET] != CONTROL_1)
+  {
+    // The chip lost its configuration (a power dip or reset): its data is not a reading.
+    (void)configure(m_device);
+    return std::nullopt;
+  }
+  if ((regs[STATUS_OFFSET] & STATUS_OVERFLOW) != 0)
   {
     return std::nullopt;
   }
   return core::Vec3_t{
-      .x = toUt(data[0], data[1]), .y = toUt(data[2], data[3]), .z = toUt(data[4], data[5])};
+      .x = toUt(regs[0], regs[1]), .y = toUt(regs[2], regs[3]), .z = toUt(regs[4], regs[5])};
 }
 
 } // namespace esp32
