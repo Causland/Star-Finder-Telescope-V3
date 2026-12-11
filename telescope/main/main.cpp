@@ -7,14 +7,19 @@
 #include "core/link_state.hpp"
 #include "core/supervisor/safety_supervisor.hpp"
 #include "esp32/gpio_digital_input.hpp"
+#include "esp32/i2c_bus.hpp"
+#include "esp32/imu_reader.hpp"
 #include "esp32/mcpwm_pulse_capture.hpp"
 #include "esp32/mcpwm_pwm_output.hpp"
+#include "esp32/mpu6050.hpp"
+#include "esp32/qmc5883p.hpp"
 #include "esp32/runtime.hpp"
 #include "esp32/wifi_ap.hpp"
 
 #include <driver/mcpwm_cap.h>
 #include <esp_app_desc.h>
 #include <esp_check.h>
+#include <esp_err.h>
 #include <esp_log.h>
 
 #include <cstdint>
@@ -37,6 +42,8 @@ constexpr int EL_LOW_SWITCH{32};
 constexpr int EL_HIGH_SWITCH{33};
 constexpr int FOCUS_LOW_SWITCH{4};
 constexpr int FOCUS_HIGH_SWITCH{5};
+constexpr int I2C_SDA{21};
+constexpr int I2C_SCL{22};
 } // namespace pins
 
 /// MCPWM group shared by every axis.
@@ -76,6 +83,7 @@ constexpr core::ControlLoopConfig_t CONFIG{
                              {.maxRateDps = 30.0, .maxAccelDps2 = 60.0}}},
                    .imuImplausibleTimeoutUs = 500'000,
                    .settleTimeoutUs = 5'000'000},
+    .imu = {.gravityToleranceG = 0.1, .filterTimeConstantUs = 100'000, .staleTimeoutUs = 200'000},
     .axes = {AXIS_CONFIG, AXIS_CONFIG, AXIS_CONFIG},
     .shapers = {SHAPER_CONFIG, SHAPER_CONFIG, SHAPER_CONFIG},
 };
@@ -99,13 +107,13 @@ const char* modeName(core::Mode mode)
   return "unknown";
 }
 
-/// The application's per-tick hooks: no IMU or OTA yet, and mode changes are logged.
+/// The application's per-tick hooks: no OTA yet, and mode changes are logged.
 class MainHooks final : public esp32::ControlHooks
 {
 public:
   core::TickInputs_t inputs(uint64_t /*nowUs*/, core::LinkState link) override
   {
-    return {.link = link, .otaFailed = false, .tubeElevationDeg = 0.0, .imuPlausible = false};
+    return {.link = link, .otaFailed = false};
   }
 
   void ticked(const core::ControlSnapshot_t& snapshot,
@@ -160,6 +168,23 @@ extern "C" void app_main()
   ESP_ERROR_CHECK(focusLow.init());
   ESP_ERROR_CHECK(focusHigh.init());
 
+  // Without a working accelerometer the IMU stays implausible and the supervisor faults, so a
+  // failure here is logged and the firmware keeps running.
+  const esp32::ImuMounting_t mounting{esp32::imuMountingFromConfig()};
+  i2c_master_bus_handle_t i2cBus{esp32::startI2cBus(pins::I2C_SDA, pins::I2C_SCL)};
+  static esp32::Mpu6050 accel{i2cBus};
+  static esp32::Qmc5883p mag{i2cBus};
+  static esp32::ImuReader imu{accel, mag, mounting};
+  if (const esp_err_t err{accel.init()}; err != ESP_OK)
+  {
+    ESP_LOGE(TAG, "imu: accelerometer init failed (%s)", esp_err_to_name(err));
+  }
+  if (const esp_err_t err{mag.init()}; err != ESP_OK)
+  {
+    ESP_LOGE(TAG, "imu: magnetometer init failed (%s)", esp_err_to_name(err));
+  }
+  imu.start();
+
   static core::ControlLoop loop{CONFIG,
                                 {.az = {.capture = azCapture, .pwm = azPwm},
                                  .el = {.capture = elCapture, .pwm = elPwm},
@@ -167,7 +192,8 @@ extern "C" void app_main()
                                  .elLow = elLow,
                                  .elHigh = elHigh,
                                  .focusLow = focusLow,
-                                 .focusHigh = focusHigh}};
+                                 .focusHigh = focusHigh,
+                                 .imu = imu}};
   static MainHooks hooks;
   static core::CommandDispatcher dispatcher{version};
   static esp32::Runtime runtime{loop, hooks, dispatcher};

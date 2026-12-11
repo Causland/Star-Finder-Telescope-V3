@@ -5,9 +5,11 @@
 #include "core/control/control_loop.hpp"
 #include "core/link_state.hpp"
 #include "fakes/fake_digital_input.hpp"
+#include "fakes/fake_imu_sensor.hpp"
 #include "fakes/fake_pulse_capture.hpp"
 #include "fakes/fake_pwm_output.hpp"
 #include "feedback_360_sample.hpp"
+#include "imu_sample.hpp"
 #include "runtime/control_runner.hpp"
 
 #include <gtest/gtest.h>
@@ -52,15 +54,13 @@ constexpr core::ControlLoopConfig_t CONFIG{
                              {.maxRateDps = 20.0, .maxAccelDps2 = 40.0}}},
                    .imuImplausibleTimeoutUs = 500'000,
                    .settleTimeoutUs = 2'000'000},
+    .imu = {.gravityToleranceG = 0.1, .filterTimeConstantUs = 100'000, .staleTimeoutUs = 200'000},
     .axes = {AXIS_CONFIG, AXIS_CONFIG, AXIS_CONFIG},
     .shapers = {SHAPER_CONFIG, SHAPER_CONFIG, SHAPER_CONFIG},
 };
 
-/// Inputs from outside the tick: link up, IMU plausible, tube well above the horizon.
-constexpr core::TickInputs_t INPUTS{.link = core::LinkState::CONNECTED,
-                                    .otaFailed = false,
-                                    .tubeElevationDeg = 45.0,
-                                    .imuPlausible = true};
+/// Inputs from outside the tick: link up.
+constexpr core::TickInputs_t INPUTS{.link = core::LinkState::CONNECTED, .otaFailed = false};
 
 /// A control loop over fakes, with a runner on top.
 class ControlRunnerTest : public ::testing::Test
@@ -71,6 +71,7 @@ protected:
   /// @return the result tags of the tick.
   std::vector<uint32_t> tick()
   {
+    m_imu.setSample(test::imuSampleAt(45.0, m_nowUs));
     const auto results{m_runner.tick(m_nowUs, INPUTS,
                                      [this]() -> std::optional<core::Intent_t>
                                      {
@@ -99,6 +100,7 @@ protected:
   test::FakeDigitalInput m_elHigh;                                 ///< El high switch.
   test::FakeDigitalInput m_focusLow;                               ///< Focus low switch.
   test::FakeDigitalInput m_focusHigh;                              ///< Focus high switch.
+  test::FakeImuSensor m_imu;                                       ///< Tube IMU.
   core::ControlLoop m_loop{CONFIG,
                            {.az = {.capture = m_captures.at(AZ), .pwm = m_pwms.at(AZ)},
                             .el = {.capture = m_captures.at(EL), .pwm = m_pwms.at(EL)},
@@ -106,11 +108,12 @@ protected:
                             .elLow = m_elLow,
                             .elHigh = m_elHigh,
                             .focusLow = m_focusLow,
-                            .focusHigh = m_focusHigh}}; ///< The control loop under test.
-  runtime::ControlRunner m_runner{m_loop};              ///< The runner under test.
-  std::vector<uint32_t> m_pending;                      ///< Tags `next` yields, in order.
-  std::size_t m_nextCalls{};                            ///< Times `next` was called.
-  uint64_t m_nowUs{1'000'000};                          ///< Time of the next tick, in µs.
+                            .focusHigh = m_focusHigh,
+                            .imu = m_imu}}; ///< The control loop under test.
+  runtime::ControlRunner m_runner{m_loop};  ///< The runner under test.
+  std::vector<uint32_t> m_pending;          ///< Tags `next` yields, in order.
+  std::size_t m_nextCalls{};                ///< Times `next` was called.
+  uint64_t m_nowUs{1'000'000};              ///< Time of the next tick, in µs.
 };
 
 } // namespace

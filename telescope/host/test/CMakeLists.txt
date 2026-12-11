@@ -9,6 +9,7 @@ set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(googletest)
 
 add_executable(core_tests
+  axis_map_test.cpp
   axis_test.cpp
   command_dispatcher_test.cpp
   command_server_test.cpp
@@ -20,6 +21,7 @@ add_executable(core_tests
   fake_pwm_output_test.cpp
   focus_control_test.cpp
   framing_test.cpp
+  imu_test.cpp
   link_monitor_test.cpp
   manual_control_test.cpp
   network_loop_test.cpp

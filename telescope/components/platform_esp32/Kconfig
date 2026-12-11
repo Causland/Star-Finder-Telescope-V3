@@ -15,4 +15,27 @@ menu "Star Finder telescope"
             Set it in telescope/sdkconfig.local, which is gitignored; never commit it.
             The build fails while it is shorter than 8 characters.
 
+    config TELESCOPE_IMU_ACCEL_AXES
+        string "Accelerometer (MPU-6050) mounting"
+        default "+x,+y,+z"
+        help
+            How the accelerometer chip is mounted on the tube: the signed chip axis that
+            lies along tube x, y, and z, in that order. Tube x points along the tube toward
+            its sky end, y along the elevation axis, and z completes the frame.
+
+            The format is "<s><a>,<s><a>,<s><a>" with s one of + and -, and a one of x, y,
+            and z. Each chip axis appears exactly once, with no spaces. For example,
+            "+y,-x,+z" means tube = (chip y, -chip x, chip z).
+
+            The elevation horizon limit depends on this. The app aborts at boot if the
+            string is malformed, but it cannot detect a wrong mounting.
+
+    config TELESCOPE_IMU_MAG_AXES
+        string "Magnetometer (QMC5883P) mounting"
+        default "+x,+y,+z"
+        help
+            How the magnetometer chip is mounted on the tube, in the same format as
+            TELESCOPE_IMU_ACCEL_AXES. Use the chip's axes, not the arrows printed on a
+            GY-271 board, which do not match them.
+
 endmenu

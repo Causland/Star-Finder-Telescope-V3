@@ -1,9 +1,12 @@
 # ESP-IDF implementations of the core's hardware interfaces
 # (MCPWM servo output and capture, GPIO, UART, I2C, SPI, esp_timer, NVS), the Wi-Fi access
-# point, and the FreeRTOS tasks that run the runtime's loops.
+# point, and the FreeRTOS tasks that run the runtime's loops and read the IMU.
 idf_component_register(SRCS src/gpio_digital_input.cpp
+                            src/i2c_bus.cpp
+                            src/imu_reader.cpp
                             src/mcpwm_pulse_capture.cpp
                             src/mcpwm_pwm_output.cpp
+                            src/mpu6050.cpp
                             src/qmc5883p.cpp
                             src/runtime.cpp
                             src/wifi_ap.cpp

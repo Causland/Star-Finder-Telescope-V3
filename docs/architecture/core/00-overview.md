@@ -157,7 +157,7 @@ Plain-data structs carry the `_t` suffix ([style guide](../../cpp-style-guide.md
 | `AxisSnapshot_t` | `{angle, epoch, setpoint, output, feedbackOk, limitLow, limitHigh}`; `epoch` counts lost turn counts |
 | `TrajectoryPoint_t` | `{t, az, el}`: telescope clock µs, axis angles in degrees |
 | `TrajectorySnapshot_t` | `{id, buffered, index, timeToEnd}` |
-| `ImuSnapshot_t` | `{mag, accel, tubeElevation, plausible}` |
+| `ImuSnapshot_t` | `{accelG, magUT, tubeElevationDeg, plausible}` |
 | `LinkState` | `Connected`, `Silent`, `Disconnected` |
 | `Intent` / `IntentResult` | typed command for an owner; the owner's `ok` or `rejected{reason}` |
 | `ConfigSection` | one component's slice of the config, passed via `apply(section)` |

@@ -206,16 +206,20 @@ away from the control loop's core:
   connection, turns command frames into intents through the dispatcher, sends responses,
   and keeps the link state. The Wi-Fi and TCP/IP tasks are pinned to this core too, so
   nothing from the network side can preempt the control tick.
+- **Core 0, the IMU reader task:** reads the accelerometer and magnetometer over I2C at
+  50 Hz, below the network task's priority (3 against 5), so the control tick never waits
+  on the bus.
 - **Core 1, the control task:** the control loop's fixed-rate tick (axes, trajectory
   executor, safety).
 
-Three hand-offs connect them:
+Four hand-offs connect them:
 
 - a queue of intents to the control task (network requests, and local commands such as
   the bench console's);
 - a queue of results back to the network task, carrying only the results of network
   requests;
-- the link state, an atomic value the control task reads into each tick's inputs.
+- the link state, an atomic value the control task reads into each tick's inputs;
+- the latest IMU sample, copied under a spinlock by the control loop's `ImuSensor::read()`.
 
 The loops themselves (`runtime`: socket shell, network loop, control runner) are
 portable; the tasks, queues, and core pinning are a platform concern (`platform_esp32`).

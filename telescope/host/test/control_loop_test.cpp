@@ -11,9 +11,11 @@
 #include "core/supervisor/safety_supervisor.hpp"
 #include "core/trajectory/trajectory_executor.hpp"
 #include "fakes/fake_digital_input.hpp"
+#include "fakes/fake_imu_sensor.hpp"
 #include "fakes/fake_pulse_capture.hpp"
 #include "fakes/fake_pwm_output.hpp"
 #include "feedback_360_sample.hpp"
+#include "imu_sample.hpp"
 
 #include <gtest/gtest.h>
 
@@ -66,15 +68,13 @@ constexpr core::ControlLoopConfig_t CONFIG{
                              {.maxRateDps = 20.0, .maxAccelDps2 = 40.0}}},
                    .imuImplausibleTimeoutUs = 500'000,
                    .settleTimeoutUs = 2'000'000},
+    .imu = {.gravityToleranceG = 0.1, .filterTimeConstantUs = 100'000, .staleTimeoutUs = 200'000},
     .axes = {AXIS_CONFIG, AXIS_CONFIG, AXIS_CONFIG},
     .shapers = {SHAPER_CONFIG, SHAPER_CONFIG, SHAPER_CONFIG},
 };
 
-/// Inputs from outside the tick: link up, IMU plausible, tube well above the horizon.
-constexpr core::TickInputs_t INPUTS{.link = core::LinkState::CONNECTED,
-                                    .otaFailed = false,
-                                    .tubeElevationDeg = 45.0,
-                                    .imuPlausible = true};
+/// Inputs from outside the tick: link up.
+constexpr core::TickInputs_t INPUTS{.link = core::LinkState::CONNECTED, .otaFailed = false};
 
 /// A trajectory point.
 ///
@@ -118,7 +118,7 @@ protected:
     submit(intent);
   }
 
-  /// Feed each axis's sample, run one tick, and advance the clock.
+  /// Feed each axis's sample and the IMU's, run one tick, and advance the clock.
   ///
   /// @return this tick's intent results.
   std::vector<core::IntentResult_t> tick()
@@ -131,6 +131,9 @@ protected:
         m_captures.at(a).setSample(test::feedback360Sample(shaftDeg, m_nowUs));
       }
     }
+    m_imu.setSample(m_tubeElevationDeg
+                        ? std::optional{test::imuSampleAt(*m_tubeElevationDeg, m_nowUs)}
+                        : std::nullopt);
     const std::span<const core::IntentResult_t> results{m_loop.tick(m_nowUs, m_inputs)};
     for (std::size_t a{}; a < core::AXIS_COUNT; ++a)
     {
@@ -206,6 +209,7 @@ protected:
   test::FakeDigitalInput m_elHigh;                                 ///< El high switch.
   test::FakeDigitalInput m_focusLow;                               ///< Focus low switch.
   test::FakeDigitalInput m_focusHigh;                              ///< Focus high switch.
+  test::FakeImuSensor m_imu;                                       ///< Tube IMU.
   core::ControlLoop m_loop{CONFIG,
                            {.az = {.capture = m_captures.at(AZ), .pwm = m_pwms.at(AZ)},
                             .el = {.capture = m_captures.at(EL), .pwm = m_pwms.at(EL)},
@@ -213,12 +217,14 @@ protected:
                             .elLow = m_elLow,
                             .elHigh = m_elHigh,
                             .focusLow = m_focusLow,
-                            .focusHigh = m_focusHigh}}; ///< The control loop under test.
-  core::TickInputs_t m_inputs{INPUTS};                  ///< Inputs for the next tick.
-  std::array<double, core::AXIS_COUNT> m_plantDeg{};    ///< Plant shaft angle per axis.
-  std::array<bool, core::AXIS_COUNT> m_feedbackLost{};  ///< Axes with no new samples.
-  uint64_t m_nowUs{1'000'000};                          ///< Time of the next tick, in µs.
-  uint64_t m_lastNowUs{};                               ///< Time of the last tick, in µs.
+                            .focusHigh = m_focusHigh,
+                            .imu = m_imu}};            ///< The control loop under test.
+  std::optional<double> m_tubeElevationDeg{45.0};      ///< Next IMU sample, in degrees, or none.
+  core::TickInputs_t m_inputs{INPUTS};                 ///< Inputs for the next tick.
+  std::array<double, core::AXIS_COUNT> m_plantDeg{};   ///< Plant shaft angle per axis.
+  std::array<bool, core::AXIS_COUNT> m_feedbackLost{}; ///< Axes with no new samples.
+  uint64_t m_nowUs{1'000'000};                         ///< Time of the next tick, in µs.
+  uint64_t m_lastNowUs{};                              ///< Time of the last tick, in µs.
 };
 
 // --- Tick order and results ---
@@ -325,6 +331,54 @@ TEST_F(ControlLoopTest, ClearFaultIsDecidedWithThisTicksFeedback)
   EXPECT_EQ(mode(), Mode::HOLD);
   // Nothing moves after the fault until a new command.
   EXPECT_EQ(lastPwm(FOCUS).kind, test::PwmCall_t::Kind::STOP);
+}
+
+// --- IMU ---
+
+TEST_F(ControlLoopTest, ImuSnapshotIsPublished)
+{
+  m_tubeElevationDeg = 30.0;
+  ticks(1);
+  EXPECT_NEAR(snapshot().imu.tubeElevationDeg, 30.0, 1e-9);
+  EXPECT_TRUE(snapshot().imu.plausible);
+}
+
+TEST_F(ControlLoopTest, HorizonUsesFilteredImu)
+{
+  submit(core::ManualMoveIntent_t{.target = core::AzElRate_t{.azDps = 0.0, .elDps = 0.0}});
+  ticks(1);
+  ASSERT_EQ(mode(), Mode::MANUAL);
+  ASSERT_TRUE(snapshot().supervisor.permits.at(EL).allowNegative);
+
+  // Samples every other tick (20 ms), as from the real sensor.
+  bool sawFilteredAboveLimit{};
+  for (int i{}; i < 20; ++i)
+  {
+    m_tubeElevationDeg = std::nullopt;
+    ticks(1);
+    m_tubeElevationDeg = 5.0;
+    ticks(1);
+    const bool aboveLimit{snapshot().imu.tubeElevationDeg > 10.0};
+    sawFilteredAboveLimit = sawFilteredAboveLimit || aboveLimit;
+    EXPECT_EQ(snapshot().supervisor.permits.at(EL).allowNegative, aboveLimit) << i;
+    EXPECT_TRUE(snapshot().supervisor.permits.at(EL).allowPositive);
+  }
+  EXPECT_TRUE(sawFilteredAboveLimit);
+  EXPECT_LE(snapshot().imu.tubeElevationDeg, 10.0);
+}
+
+TEST_F(ControlLoopTest, SilentImuFaults)
+{
+  ticks(1);
+  m_tubeElevationDeg = std::nullopt;
+  // Stale after 200 ms, then tolerated for 500 ms.
+  ticks(70);
+  EXPECT_FALSE(snapshot().imu.plausible);
+  EXPECT_EQ(mode(), Mode::HOLD);
+  ticks(5);
+  ASSERT_EQ(mode(), Mode::FAULT);
+  EXPECT_EQ(snapshot().supervisor.faultReason,
+            (core::FaultReason_t{.kind = core::FaultKind::IMU_IMPLAUSIBLE, .axis = std::nullopt}));
 }
 
 // --- Two-owner sequencing ---

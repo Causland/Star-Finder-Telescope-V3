@@ -6,6 +6,7 @@
 #include "core/axis/axis.hpp"
 #include "core/axis_id.hpp"
 #include "core/az_el.hpp"
+#include "core/imu/imu.hpp"
 #include "core/permit.hpp"
 #include "core/setpoint/setpoint.hpp"
 #include "core/setpoint/shaper.hpp"
@@ -82,14 +83,14 @@ double positionOf(const ShaperOutput_t& shaped, double measuredDeg)
 } // namespace
 
 ControlLoop::ControlLoop(const ControlLoopConfig_t& config, const ControlLoopHardware& hardware)
-    : m_supervisor{config.supervisor},
+    : m_supervisor{config.supervisor}, m_imu{config.imu},
       m_shapers{Shaper{config.shapers.at(AZ)}, Shaper{config.shapers.at(EL)},
                 Shaper{config.shapers.at(FOCUS)}},
       m_axes{Axis{config.axes.at(AZ), hardware.az.capture, hardware.az.pwm},
              Axis{config.axes.at(EL), hardware.el.capture, hardware.el.pwm},
              Axis{config.axes.at(FOCUS), hardware.focus.capture, hardware.focus.pwm}},
       m_elLow{hardware.elLow}, m_elHigh{hardware.elHigh}, m_focusLow{hardware.focusLow},
-      m_focusHigh{hardware.focusHigh}
+      m_focusHigh{hardware.focusHigh}, m_imuSensor{hardware.imu}
 {
 }
 
@@ -116,6 +117,7 @@ std::span<const IntentResult_t> ControlLoop::tick(uint64_t nowUs, const TickInpu
   const std::span<const SupervisorRequest> requests{drainIntents(nowUs)};
 
   // 2. Read inputs.
+  const ImuSnapshot_t imu{m_imu.step(nowUs, m_imuSensor.read())};
   std::array<bool, AXIS_COUNT> feedbackOk{};
   for (std::size_t a{}; a < AXIS_COUNT; ++a)
   {
@@ -131,8 +133,8 @@ std::span<const IntentResult_t> ControlLoop::tick(uint64_t nowUs, const TickInpu
   const SupervisorInputs supervisorInputs{
       .feedbackOk = feedbackOk,
       .limits = limits,
-      .tubeElevationDeg = inputs.tubeElevationDeg,
-      .imuPlausible = inputs.imuPlausible,
+      .tubeElevationDeg = imu.tubeElevationDeg,
+      .imuPlausible = imu.plausible,
       .link = inputs.link,
       .trajectoryBufferEmpty = m_executor.empty(),
       .trajectoryEndReached = m_executor.endReached(nowUs),
@@ -177,6 +179,7 @@ std::span<const IntentResult_t> ControlLoop::tick(uint64_t nowUs, const TickInpu
   m_snapshot.nowUs = nowUs;
   m_snapshot.supervisor = out;
   m_snapshot.trajectory = m_executor.snapshot(nowUs);
+  m_snapshot.imu = imu;
   m_snapshot.manual = m_manual.snapshot();
   m_snapshot.focusTargetDeg = m_focus.snapshot();
 

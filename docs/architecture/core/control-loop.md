@@ -90,9 +90,8 @@ until the next tick; this list is the reply slots.
 components built so far. Intents: `TrajectoryAppend`, `StartTrajectory`,
 `AbortTrajectory`, `ManualMove` (rate or go-to), `StopManual`, `Focus`, `ClearFault`.
 Not yet: `ConfigSet`, `ConfigReset`, `ConfigSave` (config store), and `OtaBegin`
-(OTA). Until the [IMU](imu.md) component exists, tube elevation and plausibility come
-in with the link and OTA snapshots as `TickInputs_t`, the per-tick inputs from outside
-the tick.
+(OTA). The link and OTA snapshots come in as `TickInputs_t`, the per-tick inputs from
+outside the tick.
 
 Details the steps above leave open:
 
@@ -174,6 +173,8 @@ with an ideal plant: each axis's feedback reads its previous shaped position):
   supervisor step of the same tick (not yet: no config store);
 - a refused focus move in Fault leaves no target to move after `ClearFault`;
 - a limit switch blocks its direction and appears in the axis snapshot;
+- the horizon limit acts on the filtered IMU elevation, and an IMU that goes silent
+  faults;
 - clear flags: trajectory end and Fault clear the buffer; Fault clears the focus
   target;
 - queue overflow returns `busy`;

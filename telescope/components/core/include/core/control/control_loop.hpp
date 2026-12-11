@@ -6,8 +6,10 @@
 #include "core/axis/axis.hpp"
 #include "core/axis_id.hpp"
 #include "core/hw/digital_input.hpp"
+#include "core/hw/imu_sensor.hpp"
 #include "core/hw/pulse_capture.hpp"
 #include "core/hw/pwm_output.hpp"
+#include "core/imu/imu.hpp"
 #include "core/link_state.hpp"
 #include "core/reject_reason.hpp"
 #include "core/setpoint/focus_control.hpp"
@@ -92,16 +94,12 @@ struct IntentResult_t
   uint64_t nowUs{};     ///< The deciding tick's time, in µs.
 };
 
-/// Inputs from outside the tick, read once per tick (step 2).
-///
-/// Link and OTA are snapshots of components outside the tick. Tube elevation and its
-/// plausibility stand in for the IMU component until it is built.
+/// Inputs from outside the tick, read once per tick (step 2): snapshots of the link and OTA,
+/// which run outside it.
 struct TickInputs_t
 {
   LinkState link{LinkState::DISCONNECTED}; ///< Latest link state.
   bool otaFailed{};                        ///< The OTA session failed.
-  double tubeElevationDeg{};               ///< Tube elevation from the IMU, in degrees.
-  bool imuPlausible{};                     ///< False when `tubeElevationDeg` cannot be trusted.
 };
 
 /// One consistent set of the tick's state, published at the end of each tick.
@@ -112,6 +110,7 @@ struct ControlSnapshot_t
   std::array<AxisSnapshot_t, AXIS_COUNT> axes;   ///< Per axis, indexed by `AxisId`.
   std::array<ShaperOutput_t, AXIS_COUNT> shaped; ///< Per axis shaped setpoint and settled.
   TrajectorySnapshot_t trajectory{};             ///< Trajectory buffer state.
+  ImuSnapshot_t imu;                             ///< Raw vectors, tube elevation, plausibility.
   std::optional<ManualTarget> manual;            ///< Current manual move, or none.
   std::optional<double> focusTargetDeg;          ///< Current focus target, in degrees, or none.
   uint32_t overruns{};                           ///< Ticks reported as overrun since boot.
@@ -121,6 +120,7 @@ struct ControlSnapshot_t
 struct ControlLoopConfig_t
 {
   SupervisorConfig_t supervisor;                  ///< Safety supervisor.
+  ImuConfig_t imu;                                ///< Tube elevation.
   std::array<AxisConfig_t, AXIS_COUNT> axes;      ///< Per axis, indexed by `AxisId`.
   std::array<ShaperConfig_t, AXIS_COUNT> shapers; ///< Per axis, indexed by `AxisId`.
 };
@@ -142,6 +142,7 @@ struct ControlLoopHardware
   DigitalInput& elHigh;    ///< Elevation high limit switch.
   DigitalInput& focusLow;  ///< Focus low limit switch.
   DigitalInput& focusHigh; ///< Focus high limit switch.
+  ImuSensor& imu;          ///< Tube accelerometer and magnetometer.
 };
 
 /// Runs one control tick in a fixed order (docs/architecture/core/control-loop.md).
@@ -206,6 +207,7 @@ private:
   std::optional<AzEl_t> azElTarget(uint64_t nowUs, Mode mode);
 
   SafetySupervisor m_supervisor;            ///< Mode and permits.
+  Imu m_imu;                                ///< Tube elevation.
   TrajectoryExecutor m_executor;            ///< Trajectory buffer.
   ManualControl m_manual;                   ///< Manual az/el target.
   FocusControl m_focus;                     ///< Focus target.
@@ -215,6 +217,7 @@ private:
   DigitalInput& m_elHigh;                   ///< Elevation high limit switch.
   DigitalInput& m_focusLow;                 ///< Focus low limit switch.
   DigitalInput& m_focusHigh;                ///< Focus high limit switch.
+  ImuSensor& m_imuSensor;                   ///< Tube accelerometer and magnetometer.
 
   std::array<Intent_t, INTENT_QUEUE_CAPACITY> m_queue;               ///< Intents for the next tick.
   std::size_t m_queued{};                                            ///< Number of queued intents.

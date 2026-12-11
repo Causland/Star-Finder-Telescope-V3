@@ -13,6 +13,8 @@ set(core_srcs
   src/axis/shaft_unwrapper.cpp
   src/control/control_loop.cpp
   src/dispatch/command_dispatcher.cpp
+  src/imu/axis_map.cpp
+  src/imu/imu.cpp
   src/link/framing.cpp
   src/link/link_monitor.cpp
   src/setpoint/focus_control.cpp

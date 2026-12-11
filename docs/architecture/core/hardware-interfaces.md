@@ -22,7 +22,7 @@ Units: time in µs of telescope clock (`now`), angles in degrees, pulse widths i
 | `PulseCapture` | [Axis](axis.md) | MCPWM capture | Mount physics output (Feedback 360 duty) |
 | `DigitalInput` | [Safety supervisor](safety-supervisor.md) (via control loop) | GPIO | Switch at a configured axis position |
 | `ByteStream` | [GPS](gps.md) | UART | Scripted NMEA |
-| `ImuSensor` | [IMU](imu.md) | I2C driver | Derived from true orientation + noise |
+| `ImuSensor` | [IMU](imu.md) | Reader task over two I2C drivers | Derived from true orientation + noise |
 | `CameraSensor` | [Camera service](camera-service.md) | `spi_master` + `i2c_master` (OV2640 tables) | Generated JPEG frames |
 | `Clock` | Scheduler, composition root (they pass `now` to the [control loop](control-loop.md)) | `esp_timer` | Linux monotonic clock |
 | `SettingsStore` | [Config store](config-store.md) | NVS (one blob) | Plain file |
@@ -96,15 +96,22 @@ class ByteStream {
 
 ## ImuSensor
 
-One magnetometer + accelerometer sample in calibrated units.
+Latest accelerometer + magnetometer sample in calibrated units, in the
+[tube frame](imu.md#owned-state).
 
 ```cpp
-struct ImuSample_t { Vec3_t magUT; Vec3_t accelG; uint64_t atUs; };
+struct ImuSample_t { Vec3_t accelG; std::optional<Vec3_t> magUT; uint64_t atUs; };
 class ImuSensor {
-  virtual std::optional<ImuSample_t> read() = 0;  // nullopt: bus error / not ready
+  virtual std::optional<ImuSample_t> read() = 0;  // nullopt: no sample yet
 };
 ```
 
+- `read()` never blocks: the control tick calls it. It returns the same sample until a
+  newer one is read; staleness is judged by the [IMU](imu.md) from `atUs`, the time of
+  the accelerometer reading.
+- `magUT` is none when only the magnetometer failed.
+- **ESP32:** `ImuReader`, a task that reads the MPU-6050 and QMC5883P at 50 Hz, applies
+  their mounting, and keeps the latest sample.
 - **Fake:** scripted samples, including bus errors and accelerations far from 1 g.
 
 ## CameraSensor

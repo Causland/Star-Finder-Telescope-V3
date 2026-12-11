@@ -5,8 +5,8 @@ and elevation are real Parallax Feedback 360s through the firmware's drivers. Fo
 **virtual servo**: software that moves a simulated shaft along the measured speed curve
 and reports it as Feedback 360 duty. Without it the supervisor would see no feedback on
 that axis and fault at once. The elevation limit switches are real; focus's read open.
-A magnetometer on I2C is read by the `mag` command; it does not feed the loop yet. Link
-state, tube elevation, and IMU plausibility are console settings. It is not part of the
+The accelerometer and magnetometer on I2C feed the loop through the firmware's reader task;
+the console can override the tube elevation and the link state. It is not part of the
 firmware image.
 
 It runs on the same runtime as the firmware (`esp32::Runtime`): the control loop on
@@ -36,10 +36,25 @@ on its floating control line. Elevation reuses the azimuth servo's measured conf
 Normally-open, no external resistor (internal pull-up; pressed reads low). An unwired
 switch reads open. A jumper from the pin to GND stands in for a held switch.
 
-Magnetometer (GY-271 board with a QMC5883P): VCC to 3V3, GND to GND, SDA to GPIO 21,
-SCL to GPIO 22; DRDY unconnected; no external pull-ups (the bus enables the internal
-ones). Without it the bench still runs: boot prints
-`magnetometer: no QMC5883P at 0x2C (...)` and `mag` prints `mag,none`.
+The IMU is two boards on one I2C bus:
+
+| Board | VCC | GND | SDA | SCL | Unconnected |
+| --- | --- | --- | --- | --- | --- |
+| GY-521 (MPU-6050 accelerometer, 0x68) | 3V3 | GND | GPIO 21 | GPIO 22 | AD0, INT |
+| GY-271 (QMC5883P magnetometer, 0x2C) | 3V3 | GND | GPIO 21 | GPIO 22 | DRDY |
+
+Add no pull-ups: both boards carry their own, which do the work at 400 kHz (the ESP32's
+internal ones are too weak alone).
+
+The bench runs without either board. Boot prints
+`accelerometer: no MPU-6050 at 0x68 (...)` or `magnetometer: no QMC5883P at 0x2C (...)`,
+and that sensor is not tried again until a reboot. Without the accelerometer the IMU is
+implausible and the bench faults soon after boot: `tube 45`, then `clear`.
+
+Each sensor's mounting is an axis string in `sdkconfig.defaults`
+(`CONFIG_TELESCOPE_IMU_ACCEL_AXES`, `CONFIG_TELESCOPE_IMU_MAG_AXES`): the signed chip axis
+along tube x, y, and z. Both default to the identity, `"+x,+y,+z"`; check 13 finds the
+real ones.
 
 ## Build and run
 
@@ -73,22 +88,25 @@ and 180°/s², el and focus 30°/s and 60°/s².
 | `abort` | AbortTrajectory |
 | `clear` | ClearFault |
 | `focus <deg>`, `jog <deg>` | Focus go-to or jog (virtual axis) |
-| `tube <deg>` | Tube elevation the IMU reports (default 45; horizon at 10, release at 12) |
-| `imu ok\|bad` | IMU plausibility; `bad` for over 0.5 s faults |
+| `tube <deg>` | Force the tube elevation the IMU reports, instead of the sensors' (horizon at 10, release at 12). It passes through the elevation filter, so a change takes a few tenths of a second |
+| `imu ok\|bad\|real` | Where IMU samples come from: `real` (default) the sensors, `ok` the forced elevation (45 until `tube` sets it), `bad` none, which faults after ≈ 0.7 s (0.2 s to go stale, then 0.5 s) |
 | `link auto\|up\|silent\|down` | Link state the supervisor sees: `auto` (default) follows the real Wi-Fi link, the rest override it. With no client, `auto` means disconnected, so Manual drops to Hold; use `link up` for console-only runs |
 | `stream <hz>`, `status` | CSV rows |
-| `mag [count] [hz]` | Read the magnetometer `count` times (1–1000, default 1) at `hz` (1–50, default 10): `mag,x_ut,y_ut,z_ut,norm_ut` in the chip's axes, or `mag,none` (absent, I2C error, overflow, or the sensor lost its configuration and is being reconfigured). Runs on the console |
+| `sample [count] [hz]` | Print the sensors' latest sample `count` times (1–1000, default 1) at `hz` (1–50, default 10), whatever `imu` selects: `sample,ax_g,ay_g,az_g,mx_ut,my_ut,mz_ut` in the tube frame, or `sample,none` before the first one. The magnetometer fields are empty when it gave no reading (absent, I2C error, overflow, or being reconfigured). If the accelerometer stops answering, the last sample repeats; `imu_ok` shows that |
 
 CSV columns: `t_ms, mode, az_deg, az_sp, az_dps, az_pulse, az_ok, el_deg, el_sp,
-el_pulse, el_ok, el_low, el_high, el_perm, focus_deg, focus_sp, buffered, to_end_ms, tick_us`. `*_sp` is
+el_pulse, el_ok, el_low, el_high, el_perm, tube_deg, imu_ok, focus_deg, focus_sp, buffered,
+to_end_ms, tick_us`. `*_sp` is
 the shaped setpoint (empty while idle); `*_pulse` is the pulse sent (empty while
 stopped); `el_low` and `el_high` are the limit switches (1 = pressed); `el_perm` is the supervisor's elevation permit: `off` (no pulses), or the
-directions allowed (`+`, `-`, `+-`, or `0` for none); `tick_us` is how long the tick
+directions allowed (`+`, `-`, `+-`, or `0` for none); `tube_deg` is the filtered tube
+elevation and `imu_ok` its plausibility; `tick_us` is how long the tick
 took.
 
 ## Checks
 
-Without a Wi-Fi client, run `link up` first.
+Without a Wi-Fi client, run `link up` first. Checks 1–12 assume a forced elevation: run
+`tube 45`, and `clear` if the bench has already faulted.
 
 1. **Hold.** After boot: `status` shows `hold`, no `az_pulse`, `tick_us` well under
    10 000.
@@ -109,8 +127,9 @@ Without a Wi-Fi client, run `link up` first.
    in the same row the angle stops updating, and pulses stop. `clear` while it is out →
    `fault_active`; reconnect, `clear` → `mode,hold`.
 7. **Link loss.** `link up`, `rate 30`, `link down`: `mode,hold`. `link up`. With no client, `link auto` gives the same `hold`.
-8. **Horizon.** `rate 0 -10` (el down), `tube 9`: `el_sp` stops moving down at once
-   while az is free, and `el_perm` is `+`; `tube 13` releases it. Elevation is a real
+8. **Horizon.** `rate 0 -10` (el down), `tube 9`: once `tube_deg` falls to 10
+   (≈ 0.4 s), `el_sp` stops moving down while az is free, and `el_perm` is `+`; `tube 13`
+   releases it once `tube_deg` passes 12. Elevation is a real
    servo, so this gates real motion.
 9. **Focus.** `focus 90`, `jog -45`: the virtual focus axis moves in Hold and settles.
 10. **Elevation.** `tube 45`, `imu ok`, `stream 20`, `goto 0 90`: `mode,manual`, `el_sp`
@@ -123,12 +142,32 @@ Without a Wi-Fi client, run `link up` first.
     The high switch mirrors it with `-`. Tap one switch: no run shorter than a tick.
     Press both: `mode,fault,limit_switch_stuck`; `clear` while held →
     `fault_active`; released, `clear` → `hold`. Unplug a switch and press it: it reads 0.
-12. **Magnetometer.** Unwired: the boot line above, `status` still ticks, `mag` →
-    `mag,none`. Wired, flat and ≥ 30 cm from the servos: `mag 20 10` reads 25–65 µT,
-    steady to within 1 µT. Turned through a full turn about the vertical: the field along
-    the vertical stays within ±3 µT and the rest traces a circle. SDA pulled during
-    `mag 100 10`: `mag,none`, no hang, readings resume on replug. A strong magnet at the
-    chip: `mag,none` (overflow), never a clipped value.
+12. **Magnetometer.** Wired, flat and ≥ 30 cm from the servos: `sample 20 10` shows a
+    field of 25–65 µT, steady to within 1 µT. Turned through a full turn about the
+    vertical: the field along the vertical stays within ±3 µT and the rest traces a circle.
+    A strong magnet at the chip: empty magnetometer fields (overflow), never a clipped
+    value.
+13. **IMU.** Tape both boards to one rigid piece, such as a ruler, whose long edge stands
+    for the tube. Mark its sky end. `imu real`, `link up`, `stream 20`.
+    - *Boot:* no `accelerometer:` or `magnetometer:` line. `sample 5 10` at rest: |a| ≈ 1 g.
+    - *Accelerometer mounting,* with the identity string, so `sample` shows chip axes. Sky
+      end straight up: the axis at ±1 g is tube x, with that sign. Flat, elevation-axis side
+      up: the axis at ±1 g is tube y. Tube z is the third axis, signed so the map is a
+      rotation: the permutation's parity (+1 even, −1 odd) times the three signs is +1.
+    - *Magnetometer mounting,* the same way against Earth's field, which points down in the
+      northern hemisphere. Turn the ruler one full turn about the vertical during
+      `sample 300 10`, first sky end up (tube x), then tube y up. The axis that stays
+      constant is that tube axis, signed so it reads negative.
+    - *After setting both strings* (delete `build/sdkconfig` so `sdkconfig.defaults` is
+      read again): sky end up reads `ax_g` ≈ +1 and `mx_ut` negative; tube y up reads
+      `ay_g` ≈ +1 and `my_ut` negative.
+    - *Horizon:* in Manual (`rate 0 0`), lower the sky end from 45° to 5°: `tube_deg`
+      follows, and `el_perm` goes from `+-` to `+` at 10. Past 12 on the way up it returns
+      to `+-`. Sky end below level: `tube_deg` is negative.
+    - *Shaking* for 0.3 s: `tube_deg` jumps by no more than 5°, with no fault.
+    - *Power loss:* pull the GY-521's VCC for 3 s: `imu_ok` 0 within ≈ 0.2 s, then
+      `fault,imu_implausible` 0.5 s later. Replugged, `imu_ok` returns to 1 with no reboot,
+      and `clear` → `hold`.
 
 ## Measured (2026-12-06, real elevation)
 
@@ -154,7 +193,8 @@ Check 11, one microswitch moved between GPIO 32 and 33, and a jumper to GND as t
 | Both pressed | `fault,limit_switch_stuck` in the first row with both at 1; `clear` held → `fault_active`; released, `clear` → `hold` |
 | Wire unplugged | Pressed: `el_low` stayed 0 for 16 s (normally-open failure mode) |
 
-Check 12, GY-271 with a QMC5883P (2026-12-09):
+Check 12, GY-271 with a QMC5883P (2026-12-09), read by the `mag` command that `sample` has
+since replaced:
 
 | Step | Result |
 | --- | --- |

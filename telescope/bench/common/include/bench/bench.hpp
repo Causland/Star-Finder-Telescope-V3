@@ -8,7 +8,6 @@
 #include "esp32/mcpwm_pulse_capture.hpp"
 #include "esp32/mcpwm_pwm_output.hpp"
 
-#include <driver/i2c_master.h>
 #include <freertos/FreeRTOS.h>
 
 #include <cstdint>
@@ -84,12 +83,6 @@ struct BenchServos
 ///
 /// @return the drivers, which live for the whole program.
 BenchServos startServoDrivers();
-
-/// Create the I2C master bus on port 0, with the internal pull-ups. Call once; aborts on a
-/// driver error.
-///
-/// @return the bus, which lives for the whole program.
-i2c_master_bus_handle_t startI2cBus();
 
 /// The telescope clock.
 ///

@@ -2,9 +2,9 @@
 /// Control-loop bench: runs core::ControlLoop at 100 Hz on the ESP32. Azimuth and elevation
 /// are real Feedback 360s through the firmware's drivers; focus is a virtual servo, so the
 /// supervisor sees healthy feedback on every axis. The elevation limit switches are real;
-/// focus's read open. Commands on the serial console become intents; results, mode changes,
-/// and CSV rows are printed. It runs on the shared runtime (esp32::Runtime), so the Wi-Fi
-/// command link serves it too. See ../README.md.
+/// focus's read open. The IMU is real, with a console override. Commands on the serial console
+/// become intents; results, mode changes, and CSV rows are printed. It runs on the shared runtime
+/// (esp32::Runtime), so the Wi-Fi command link serves it too. See ../README.md.
 
 #include "bench/bench.hpp"
 #include "bench/console.hpp"
@@ -14,6 +14,7 @@
 #include "core/control/control_loop.hpp"
 #include "core/dispatch/command_dispatcher.hpp"
 #include "core/hw/digital_input.hpp"
+#include "core/hw/imu_sensor.hpp"
 #include "core/hw/pulse_capture.hpp"
 #include "core/hw/pwm_output.hpp"
 #include "core/link_state.hpp"
@@ -25,8 +26,11 @@
 #include "core/trajectory/trajectory_executor.hpp"
 #include "core/vec3.hpp"
 #include "esp32/gpio_digital_input.hpp"
+#include "esp32/i2c_bus.hpp"
+#include "esp32/imu_reader.hpp"
 #include "esp32/mcpwm_pulse_capture.hpp"
 #include "esp32/mcpwm_pwm_output.hpp"
+#include "esp32/mpu6050.hpp"
 #include "esp32/qmc5883p.hpp"
 #include "esp32/runtime.hpp"
 #include "esp32/wifi_ap.hpp"
@@ -45,6 +49,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <numbers>
 #include <optional>
 #include <span>
 
@@ -76,6 +81,7 @@ constexpr core::ControlLoopConfig_t CONFIG{
                              {.maxRateDps = 30.0, .maxAccelDps2 = 60.0}}},
                    .imuImplausibleTimeoutUs = 500'000,
                    .settleTimeoutUs = 5'000'000},
+    .imu = {.gravityToleranceG = 0.1, .filterTimeConstantUs = 100'000, .staleTimeoutUs = 200'000},
     .axes = {AXIS_CONFIG, AXIS_CONFIG, AXIS_CONFIG},
     .shapers = {SHAPER_CONFIG, SHAPER_CONFIG, SHAPER_CONFIG},
 };
@@ -178,6 +184,57 @@ public:
   [[nodiscard]] bool active() override { return false; }
 };
 
+/// Where the bench's IMU samples come from.
+enum class ImuMode : uint8_t
+{
+  REAL,   ///< The sensors.
+  FORCED, ///< A tube elevation set from the console.
+  BAD,    ///< None, as if the accelerometer stopped answering.
+};
+
+/// The real IMU with a console override. `read` runs in the control task; the setters in the
+/// console task.
+class BenchImu final : public core::ImuSensor
+{
+public:
+  /// @param[in] sensor the real IMU; must outlive this object.
+  explicit BenchImu(core::ImuSensor& sensor) : m_sensor{sensor} {}
+
+  [[nodiscard]] std::optional<core::ImuSample_t> read() override
+  {
+    switch (m_mode.load())
+    {
+    case ImuMode::REAL:
+      return m_sensor.read();
+    case ImuMode::FORCED:
+    {
+      const double rad{m_forcedDeg.load() * std::numbers::pi / 180.0};
+      return core::ImuSample_t{.accelG = {.x = std::sin(rad), .y = 0.0, .z = std::cos(rad)},
+                               .magUT = std::nullopt,
+                               .atUs = nowUs()};
+    }
+    case ImuMode::BAD:
+      return std::nullopt;
+    }
+    return std::nullopt;
+  }
+
+  /// Choose where samples come from.
+  void setMode(ImuMode mode) { m_mode.store(mode); }
+
+  /// Report this tube elevation, in degrees, instead of the sensors'.
+  void force(double tubeDeg)
+  {
+    m_forcedDeg.store(tubeDeg);
+    m_mode.store(ImuMode::FORCED);
+  }
+
+private:
+  core::ImuSensor& m_sensor;                  ///< The real IMU.
+  std::atomic<ImuMode> m_mode{ImuMode::REAL}; ///< Where samples come from.
+  std::atomic<double> m_forcedDeg{45.0};      ///< Elevation reported in `FORCED`, in degrees.
+};
+
 /// Name of a mode, for printing.
 const char* modeName(core::Mode mode)
 {
@@ -256,7 +313,7 @@ const char* reasonName(core::RejectReason reason)
 /// CSV columns.
 constexpr const char* CSV_HEADER{
     "t_ms,mode,az_deg,az_sp,az_dps,az_pulse,az_ok,el_deg,el_sp,el_pulse,el_ok,el_low,el_high,"
-    "el_perm,"
+    "el_perm,tube_deg,imu_ok,"
     "focus_deg,focus_sp,buffered,to_end_ms,tick_us\n"};
 
 /// The bench: drivers, a virtual focus servo, the control loop on the shared runtime (which also
@@ -266,16 +323,20 @@ class Bench final : public esp32::ControlHooks
 {
 public:
   /// @param[in] servos the az and el servo drivers.
-  /// @param[in] i2cBus the bus the magnetometer is on.
-  Bench(const bench::BenchServos& servos, i2c_master_bus_handle_t i2cBus)
-      : m_mag{i2cBus}, m_loop{CONFIG,
-                              {.az = {.capture = servos.az.capture, .pwm = servos.az.pwm},
-                               .el = {.capture = servos.el.capture, .pwm = servos.el.pwm},
-                               .focus = {.capture = m_focusServo, .pwm = m_focusServo},
-                               .elLow = m_elLow,
-                               .elHigh = m_elHigh,
-                               .focusLow = m_open,
-                               .focusHigh = m_open}},
+  /// @param[in] i2cBus the bus the accelerometer and magnetometer are on.
+  /// @param[in] mounting how those sensors are mounted.
+  Bench(const bench::BenchServos& servos, i2c_master_bus_handle_t i2cBus,
+        const esp32::ImuMounting_t& mounting)
+      : m_accel{i2cBus}, m_mag{i2cBus}, m_imuReader{m_accel, m_mag, mounting},
+        m_loop{CONFIG,
+               {.az = {.capture = servos.az.capture, .pwm = servos.az.pwm},
+                .el = {.capture = servos.el.capture, .pwm = servos.el.pwm},
+                .focus = {.capture = m_focusServo, .pwm = m_focusServo},
+                .elLow = m_elLow,
+                .elHigh = m_elHigh,
+                .focusLow = m_open,
+                .focusHigh = m_open,
+                .imu = m_imu}},
         m_dispatcher{esp_app_get_description()->version}, m_runtime{m_loop, *this, m_dispatcher}
   {
   }
@@ -286,11 +347,17 @@ public:
     m_printer.start();
     ESP_ERROR_CHECK(m_elLow.init());
     ESP_ERROR_CHECK(m_elHigh.init());
+    if (const esp_err_t err{m_accel.init()}; err != ESP_OK)
+    {
+      std::printf("accelerometer: no MPU-6050 at 0x%02X (%s)\n",
+                  static_cast<unsigned>(esp32::MPU6050_ADDRESS), esp_err_to_name(err));
+    }
     if (const esp_err_t err{m_mag.init()}; err != ESP_OK)
     {
       std::printf("magnetometer: no QMC5883P at 0x%02X (%s)\n",
                   static_cast<unsigned>(esp32::QMC5883P_ADDRESS), esp_err_to_name(err));
     }
+    m_imuReader.start();
     esp32::startWifiAp();
     m_runtime.start();
     startConsole();
@@ -315,10 +382,7 @@ public:
       link = core::LinkState::DISCONNECTED;
       break;
     }
-    return {.link = link,
-            .otaFailed = false,
-            .tubeElevationDeg = m_tubeDeg.load(),
-            .imuPlausible = m_imuOk.load()};
+    return {.link = link, .otaFailed = false};
   }
 
   void ticked(const core::ControlSnapshot_t& snap,
@@ -366,16 +430,19 @@ private:
     console.add(*this, "clear", "ClearFault: Fault -> Hold.", "", &Bench::cmdClear);
     console.add(*this, "focus", "Focus go-to (virtual focus axis).", "<deg>", &Bench::cmdFocus);
     console.add(*this, "jog", "Focus jog from the measured focus angle.", "<deg>", &Bench::cmdJog);
-    console.add(*this, "tube", "Set the tube elevation the IMU would report (horizon at 10).",
+    console.add(*this, "tube",
+                "Force the tube elevation the IMU reports (horizon at 10); imu real undoes it.",
                 "<deg>", &Bench::cmdTube);
-    console.add(*this, "imu", "Make the IMU plausible or not.", "ok|bad", &Bench::cmdImu);
+    console.add(*this, "imu",
+                "IMU source: the real sensors, the forced elevation (ok), or no samples (bad).",
+                "ok|bad|real", &Bench::cmdImu);
     console.add(
         *this, "link",
         "Set the link state the supervisor sees: auto follows the real link (no Wi-Fi client "
         "means disconnected; use up for console-only runs), or force one.",
         "auto|up|silent|down", &Bench::cmdLink);
-    console.add(*this, "mag", "Read the magnetometer: count readings at hz.",
-                "[count 1-1000] [hz 1-50]", &Bench::cmdMag);
+    console.add(*this, "sample", "Print the real IMU's latest sample, count times at hz.",
+                "[count 1-1000] [hz 1-50]", &Bench::cmdSample);
     m_printer.addCommands(console);
     console.start();
   }
@@ -536,18 +603,31 @@ private:
       std::printf("usage: tube <deg>\n");
       return 1;
     }
-    m_tubeDeg.store(*deg);
+    m_imu.force(*deg);
     return 0;
   }
 
   int cmdImu(int argc, char** argv)
   {
-    if (argc != 2 || (std::strcmp(argv[1], "ok") != 0 && std::strcmp(argv[1], "bad") != 0))
+    std::optional<ImuMode> mode{};
+    if (argc == 2 && std::strcmp(argv[1], "ok") == 0)
     {
-      std::printf("usage: imu ok|bad\n");
+      mode = ImuMode::FORCED;
+    }
+    else if (argc == 2 && std::strcmp(argv[1], "bad") == 0)
+    {
+      mode = ImuMode::BAD;
+    }
+    else if (argc == 2 && std::strcmp(argv[1], "real") == 0)
+    {
+      mode = ImuMode::REAL;
+    }
+    if (!mode)
+    {
+      std::printf("usage: imu ok|bad|real\n");
       return 1;
     }
-    m_imuOk.store(std::strcmp(argv[1], "ok") == 0);
+    m_imu.setMode(*mode);
     return 0;
   }
 
@@ -579,16 +659,16 @@ private:
     return 0;
   }
 
-  int cmdMag(int argc, char** argv)
+  int cmdSample(int argc, char** argv)
   {
     const std::optional<uint32_t> count{argc >= 2 ? parseU32(argv[1]) : 1U};
     const std::optional<uint32_t> hz{argc == 3 ? parseU32(argv[2]) : 10U};
     if (!count || !hz || argc > 3 || *count < 1 || *count > 1000 || *hz < 1 || *hz > 50)
     {
-      std::printf("usage: mag [count 1-1000] [hz 1-50]\n");
+      std::printf("usage: sample [count 1-1000] [hz 1-50]\n");
       return 1;
     }
-    std::printf("mag,x_ut,y_ut,z_ut,norm_ut\n");
+    std::printf("sample,ax_g,ay_g,az_g,mx_ut,my_ut,mz_ut\n");
     TickType_t wake{xTaskGetTickCount()};
     for (uint32_t i{}; i < *count; ++i)
     {
@@ -596,15 +676,21 @@ private:
       {
         vTaskDelayUntil(&wake, pdMS_TO_TICKS(1000 / *hz));
       }
-      if (const std::optional<core::Vec3_t> field{m_mag.read()})
+      const std::optional<core::ImuSample_t> sample{m_imuReader.read()};
+      if (!sample)
       {
-        std::printf(
-            "mag,%.2f,%.2f,%.2f,%.2f\n", field->x, field->y, field->z,
-            std::sqrt((field->x * field->x) + (field->y * field->y) + (field->z * field->z)));
+        std::printf("sample,none\n");
+        continue;
+      }
+      const core::Vec3_t& accel{sample->accelG};
+      std::printf("sample,%.3f,%.3f,%.3f,", accel.x, accel.y, accel.z);
+      if (const std::optional<core::Vec3_t>& field{sample->magUT})
+      {
+        std::printf("%.2f,%.2f,%.2f\n", field->x, field->y, field->z);
       }
       else
       {
-        std::printf("mag,none\n");
+        std::printf(",,\n");
       }
     }
     return 0;
@@ -670,20 +756,24 @@ private:
                             }};
     const std::optional<core::Setpoint_t>& az{snap.shaped.at(AZ).setpoint};
     m_printer.post(
-        "%llu,%s,%.2f,%s,%.2f,%s,%d,%.2f,%s,%s,%d,%d,%d,%s,%.2f,%s,%u,%lld,%u\n",
+        "%llu,%s,%.2f,%s,%.2f,%s,%d,%.2f,%s,%s,%d,%d,%d,%s,%.2f,%d,%.2f,%s,%u,%lld,%u\n",
         static_cast<unsigned long long>(snap.nowUs / 1000), modeName(snap.supervisor.mode),
         snap.axes.at(AZ).angleDeg, setpointText(snap.shaped.at(AZ)).data(),
         az ? az->velocityDps : 0.0, pulseText(snap.axes.at(AZ)).data(),
         snap.axes.at(AZ).feedbackOk ? 1 : 0, snap.axes.at(EL).angleDeg,
         setpointText(snap.shaped.at(EL)).data(), pulseText(snap.axes.at(EL)).data(),
         snap.axes.at(EL).feedbackOk ? 1 : 0, m_elLow.active() ? 1 : 0, m_elHigh.active() ? 1 : 0,
-        permitText(snap.supervisor.permits.at(EL)).data(), snap.axes.at(FOCUS).angleDeg,
+        permitText(snap.supervisor.permits.at(EL)).data(), snap.imu.tubeElevationDeg,
+        snap.imu.plausible ? 1 : 0, snap.axes.at(FOCUS).angleDeg,
         setpointText(snap.shaped.at(FOCUS)).data(), static_cast<unsigned>(snap.trajectory.buffered),
         static_cast<long long>(snap.trajectory.timeToEndUs / 1000), static_cast<unsigned>(tickUs));
   }
 
   VirtualServo m_focusServo{AXIS_CONFIG.output};         ///< Simulated focus servo.
-  esp32::Qmc5883p m_mag;                                 ///< Magnetometer; console task only.
+  esp32::Mpu6050 m_accel;                                ///< Accelerometer; `m_imuReader` only.
+  esp32::Qmc5883p m_mag;                                 ///< Magnetometer; `m_imuReader` only.
+  esp32::ImuReader m_imuReader;                          ///< The real IMU.
+  BenchImu m_imu{m_imuReader};                           ///< The IMU the control loop reads.
   esp32::GpioDigitalInput m_elLow{EL_LOW_SWITCH_GPIO};   ///< Elevation low limit switch.
   esp32::GpioDigitalInput m_elHigh{EL_HIGH_SWITCH_GPIO}; ///< Elevation high limit switch.
   OpenSwitch m_open;                                     ///< The focus limit switches.
@@ -697,8 +787,6 @@ private:
   std::optional<core::FaultReason_t> m_lastFault; ///< Last fault printed; control task only.
 
   std::atomic<LinkMode> m_linkMode{LinkMode::AUTO}; ///< Link override from the console.
-  std::atomic<double> m_tubeDeg{45.0};              ///< Tube elevation the IMU reports, in degrees.
-  std::atomic<bool> m_imuOk{true};                  ///< IMU plausible.
   std::atomic<double> m_azDeg{};                    ///< Az position for new commands.
   std::atomic<double> m_elDeg{};                    ///< El position for new commands.
 
@@ -710,7 +798,9 @@ private:
 /// ESP-IDF application entry point.
 extern "C" void app_main()
 {
-  static Bench app{bench::startServoDrivers(), bench::startI2cBus()};
+  static Bench app{bench::startServoDrivers(),
+                   esp32::startI2cBus(bench::I2C_SDA_GPIO, bench::I2C_SCL_GPIO),
+                   esp32::imuMountingFromConfig()};
   app.start();
   std::printf("Control-loop bench ready: az servo on GPIO %d/%d, el servo on GPIO %d/%d; "
               "focus virtual. Type 'help'.\n",
