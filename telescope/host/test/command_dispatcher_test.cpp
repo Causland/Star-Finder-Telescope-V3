@@ -4,6 +4,7 @@
 
 #include "core/dispatch/command_dispatcher.hpp"
 #include "core/reject_reason.hpp"
+#include "core/telemetry/telemetry.hpp"
 #include "proto/command.pb.h"
 
 #include <gtest/gtest.h>
@@ -158,7 +159,8 @@ protected:
     return m_dispatcher.complete({.tag = intent->tag, .result = result, .nowUs = tickUs});
   }
 
-  core::CommandDispatcher m_dispatcher{"v1.2.3-4-gabcdef"}; ///< Under test.
+  core::Telemetry m_telemetry{"v"}; ///< Owner of the telemetry rate.
+  core::CommandDispatcher m_dispatcher{"v1.2.3-4-gabcdef", m_telemetry}; ///< Under test.
 };
 
 /// The `which_result` of a response, or 0 for none.
@@ -233,7 +235,7 @@ TEST_F(CommandDispatcherTest, AcceptedResultIsAccepted)
 
 TEST_F(CommandDispatcherTest, HelloFirstRejectsAndCounts)
 {
-  core::CommandDispatcher dispatcher{"v"};
+  core::CommandDispatcher dispatcher{"v", m_telemetry};
   // cppcheck-suppress ignoredReturnValue ; false positive: it initializes `response`.
   const starfinder_Response response{dispatcher.helloFirst(42)};
   EXPECT_EQ(response.which_result, starfinder_Response_rejected_tag);
@@ -278,6 +280,30 @@ TEST_F(CommandDispatcherTest, PingIsAcceptedWithTheDispatchersTime)
   EXPECT_EQ(timeOf(response), 700U);
 }
 
+TEST_F(CommandDispatcherTest, SetTelemetryRateIsAcceptedAtOnce)
+{
+  starfinder_Request req{request(starfinder_Request_set_telemetry_rate_tag)};
+  req.command.set_telemetry_rate.rate_hz = 20.0F;
+
+  const std::optional<starfinder_Response> response{immediate(700, req)};
+
+  EXPECT_EQ(resultOf(response), starfinder_Response_accepted_tag);
+  EXPECT_EQ(timeOf(response), 700U);
+  EXPECT_FLOAT_EQ(m_telemetry.rateHz(), 20.0F);
+  EXPECT_FALSE(m_dispatcher.inFlight());
+}
+
+TEST_F(CommandDispatcherTest, SetTelemetryRateOutOfRangeNamesTheField)
+{
+  starfinder_Request req{request(starfinder_Request_set_telemetry_rate_tag)};
+  req.command.set_telemetry_rate.rate_hz = 0.0F;
+
+  EXPECT_EQ(rejectionOf(immediate(700, req)),
+            (std::pair<starfinder_RejectReason, std::string_view>{
+                starfinder_RejectReason_REJECT_REASON_INVALID, "rate_hz"}));
+  EXPECT_FLOAT_EQ(m_telemetry.rateHz(), core::DEFAULT_TELEMETRY_RATE_HZ);
+}
+
 TEST_F(CommandDispatcherTest, EmptyCommandIsInvalid)
 {
   EXPECT_EQ(rejectionOf(immediate(700, request(0))),
@@ -287,8 +313,7 @@ TEST_F(CommandDispatcherTest, EmptyCommandIsInvalid)
 
 TEST_F(CommandDispatcherTest, UnsupportedRequestsAreRefusedByName)
 {
-  const std::array<std::pair<pb_size_t, std::string_view>, 8> cases{{
-      {starfinder_Request_set_telemetry_rate_tag, "set_telemetry_rate"},
+  const std::array<std::pair<pb_size_t, std::string_view>, 7> cases{{
       {starfinder_Request_live_view_tag, "live_view"},
       {starfinder_Request_capture_tag, "capture"},
       {starfinder_Request_config_get_tag, "config_get"},
@@ -328,7 +353,8 @@ TEST_F(CommandDispatcherTest, CountersCountRequestsAndRejections)
 
 TEST(CommandDispatcherStandaloneTest, LongFirmwareVersionIsTruncated)
 {
-  core::CommandDispatcher dispatcher{std::string(60, 'x')};
+  core::Telemetry telemetry{"v"};
+  core::CommandDispatcher dispatcher{std::string(60, 'x'), telemetry};
   const core::DispatchOutcome outcome{
       dispatcher.handle(500, request(starfinder_Request_hello_tag))};
   const auto* response{std::get_if<starfinder_Response>(&outcome)};

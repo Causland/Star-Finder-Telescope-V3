@@ -20,7 +20,9 @@ It validates **shape** (field ranges, sizes, required fields). It does not check
 
 ## Contract
 
-A pure translator: it holds no reference to the control loop and does no I/O.
+A translator: it holds no reference to the control loop and does no I/O. The one owner it
+calls directly is [telemetry](telemetry.md), for `SetTelemetryRate`: both run on the network
+side, so no hand-off is needed.
 
 **Operations:**
 
@@ -51,8 +53,7 @@ decided (D14): the control loop on one core, the network task on the other.
 Queued requests touch control-loop state, so they are applied between ticks, never
 during one. A request whose owner this firmware does not have yet is answered at once
 with `rejected{unsupported: <request name>}`. It is not validated and never queued.
-Today that is `SetTelemetryRate`, `LiveView`, `Capture`, the `Config*` requests, and
-`OtaBegin`. A request type this firmware does not know (e.g. from a newer protocol) is
+Today that is `LiveView`, `Capture`, the `Config*` requests, and `OtaBegin`. A request type this firmware does not know (e.g. from a newer protocol) is
 answered the same way, with an empty name. Owners of each command are listed in the
 [overview](00-overview.md#command-owners).
 
@@ -113,7 +114,8 @@ refusals passed through `complete`.
   - `ManualMove`: no variant → `move`; non-finite go-to angle or rate → that field
     (`go_to.az_deg`, `rate.el_deg_s`, …). Rates and angles are not bounded here: the
     shaper caps rates and the supervisor's permits guard angles;
-  - `Focus`: no variant → `move`; non-finite `go_to_deg` or `jog_deg` → that field.
+  - `Focus`: no variant → `move`; non-finite `go_to_deg` or `jog_deg` → that field;
+  - `SetTelemetryRate`: telemetry checks the rate → `rate_hz`.
 - Owner refusals map one-to-one to the wire reason of the same name, with no detail.
 - Hello-first is connection state: the link tracks it and answers through `helloFirst(now)`, `rejected{hello_first}`.
 - `OtaBegin` is queued for the supervisor's gate (Hold only). On acceptance, the

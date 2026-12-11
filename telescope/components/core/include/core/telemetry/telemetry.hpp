@@ -1,5 +1,5 @@
 /// @file
-/// Telemetry: builds the periodic state message from published snapshots.
+/// Telemetry: decides when the periodic state message is due and builds it from snapshots.
 
 #pragma once
 
@@ -10,23 +10,53 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
+#include <optional>
 #include <span>
 #include <string_view>
 
 namespace core
 {
 
-/// Builds the telemetry message (docs/architecture/core/telemetry.md).
+/// @name Telemetry rates
+/// The rate at boot and the accepted range, in messages per second. Constants until the config
+/// store exists.
+/// @{
+inline constexpr float DEFAULT_TELEMETRY_RATE_HZ{10.0F};
+inline constexpr float MIN_TELEMETRY_RATE_HZ{1.0F};
+inline constexpr float MAX_TELEMETRY_RATE_HZ{50.0F};
+/// @}
+
+/// Paces and builds the telemetry message (docs/architecture/core/telemetry.md).
 ///
-/// Pure: it reads only the snapshots it is given, so every field of one message describes the
-/// same control tick. No I/O, no clock reads, no heap.
+/// It reads only the snapshots it is given, so every field of one message describes the same
+/// control tick. No I/O, no clock reads, no heap. Not thread-safe.
 class Telemetry
 {
 public:
-  /// Create a builder.
+  /// Create a builder at the default rate, with its first message due.
   ///
   /// @param[in] firmwareVersion the running image's version; truncated to fit the wire field.
   explicit Telemetry(std::string_view firmwareVersion);
+
+  /// Whether a message is due now. A true answer uses up the period; a late call gets one
+  /// message, not one per missed period.
+  ///
+  /// @param[in] nowUs the current telescope time, in µs.
+  ///
+  /// @return true once per period.
+  [[nodiscard]] bool due(uint64_t nowUs);
+
+  /// Change the rate, starting with the period already running.
+  ///
+  /// @param[in] rateHz messages per second, in [`MIN_TELEMETRY_RATE_HZ`,
+  ///            `MAX_TELEMETRY_RATE_HZ`].
+  ///
+  /// @return nothing, or the name of the bad request field; the rate is then unchanged.
+  [[nodiscard]] std::expected<void, std::string_view> setRate(float rateHz);
+
+  /// @copydoc m_rateHz
+  [[nodiscard]] float rateHz() const;
 
   /// Build one message. Fields whose owner does not exist yet (GPS, config, log forwarder,
   /// OTA) stay unset.
@@ -43,6 +73,8 @@ public:
 private:
   /// Terminated version string.
   std::array<char, sizeof(starfinder_SystemState::firmware_version)> m_firmwareVersion{};
+  float m_rateHz{DEFAULT_TELEMETRY_RATE_HZ}; ///< Messages per second.
+  std::optional<uint64_t> m_lastUs;          ///< When the last message was due, in µs, or none.
 };
 
 /// Encode a message as one datagram, with no length prefix.

@@ -1,5 +1,5 @@
 /// @file
-/// Telemetry: the mapping from snapshots to the wire message, and its encoding.
+/// Telemetry: pacing, the mapping from snapshots to the wire message, and its encoding.
 
 #include "core/telemetry/telemetry.hpp"
 
@@ -12,6 +12,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <span>
 #include <string_view>
 
@@ -116,6 +117,37 @@ starfinder_AxisState toWire(const AxisSnapshot_t& axis)
 Telemetry::Telemetry(std::string_view firmwareVersion)
 {
   copyTruncated(m_firmwareVersion, firmwareVersion);
+}
+
+/// @details
+/// A call less than one period late keeps the schedule, so lateness does not add up. A later
+/// one restarts the schedule from now, dropping the missed messages.
+bool Telemetry::due(uint64_t nowUs)
+{
+  const auto periodUs{static_cast<uint64_t>(1'000'000.0F / m_rateHz)};
+  if (m_lastUs && nowUs < *m_lastUs + periodUs)
+  {
+    return false;
+  }
+  const bool onSchedule{m_lastUs && nowUs < *m_lastUs + (2 * periodUs)};
+  m_lastUs = onSchedule ? *m_lastUs + periodUs : nowUs;
+  return true;
+}
+
+std::expected<void, std::string_view> Telemetry::setRate(float rateHz)
+{
+  // Written so that NaN, which fails every comparison, is refused too.
+  if (!(rateHz >= MIN_TELEMETRY_RATE_HZ && rateHz <= MAX_TELEMETRY_RATE_HZ))
+  {
+    return std::unexpected{"rate_hz"};
+  }
+  m_rateHz = rateHz;
+  return {};
+}
+
+float Telemetry::rateHz() const
+{
+  return m_rateHz;
 }
 
 /// @details

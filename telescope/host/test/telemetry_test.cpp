@@ -15,6 +15,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
+#include <limits>
 #include <span>
 #include <string>
 #include <string_view>
@@ -273,6 +275,70 @@ TEST_F(TelemetryTest, EncodedMessageHasNoLengthPrefix)
   ASSERT_TRUE(pb_decode(&stream, &starfinder_Telemetry_msg, &decoded));
   EXPECT_EQ(decoded.telescope_time_us, 5'000'000U);
   EXPECT_EQ(decoded.mode, starfinder_Mode_MODE_MANUAL);
+}
+
+// ----- Rate -------------------------------------------------------------------------------
+
+TEST_F(TelemetryTest, FirstCallIsDue)
+{
+  EXPECT_TRUE(m_telemetry.due(1'000'000));
+  EXPECT_FALSE(m_telemetry.due(1'000'000));
+}
+
+TEST_F(TelemetryTest, DueOncePerPeriod)
+{
+  ASSERT_TRUE(m_telemetry.due(1'000'000));
+
+  EXPECT_FALSE(m_telemetry.due(1'099'999));
+  EXPECT_TRUE(m_telemetry.due(1'100'000));
+}
+
+TEST_F(TelemetryTest, LatenessDoesNotAddUp)
+{
+  ASSERT_TRUE(m_telemetry.due(1'000'000));
+
+  EXPECT_TRUE(m_telemetry.due(1'105'000));
+  EXPECT_FALSE(m_telemetry.due(1'199'999));
+  EXPECT_TRUE(m_telemetry.due(1'200'000));
+}
+
+TEST_F(TelemetryTest, LateCallSendsOneMessageNotABurst)
+{
+  ASSERT_TRUE(m_telemetry.due(1'000'000));
+
+  EXPECT_TRUE(m_telemetry.due(1'950'000));
+  EXPECT_FALSE(m_telemetry.due(1'950'001));
+  EXPECT_FALSE(m_telemetry.due(2'049'999));
+  EXPECT_TRUE(m_telemetry.due(2'050'000));
+}
+
+TEST_F(TelemetryTest, NewRateTakesEffectAtOnce)
+{
+  ASSERT_TRUE(m_telemetry.due(1'000'000));
+
+  ASSERT_TRUE(m_telemetry.setRate(50.0F).has_value());
+
+  EXPECT_TRUE(m_telemetry.due(1'020'000));
+}
+
+TEST_F(TelemetryTest, AcceptsTheBounds)
+{
+  for (const float rateHz : {1.0F, 50.0F})
+  {
+    EXPECT_TRUE(m_telemetry.setRate(rateHz).has_value());
+    EXPECT_FLOAT_EQ(m_telemetry.rateHz(), rateHz);
+  }
+}
+
+TEST_F(TelemetryTest, RejectsRatesOutsideTheBounds)
+{
+  for (const float rateHz : {0.0F, -1.0F, 0.9F, 50.1F, std::numeric_limits<float>::quiet_NaN(),
+                             std::numeric_limits<float>::infinity()})
+  {
+    const std::expected<void, std::string_view> result{m_telemetry.setRate(rateHz)};
+    EXPECT_EQ(result.error_or("accepted"), "rate_hz") << rateHz;
+    EXPECT_FLOAT_EQ(m_telemetry.rateHz(), 10.0F);
+  }
 }
 
 } // namespace

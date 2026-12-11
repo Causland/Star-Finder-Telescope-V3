@@ -5,6 +5,7 @@
 #include "core/link/framing.hpp"
 #include "core/link/link_snapshot.hpp"
 #include "core/link_state.hpp"
+#include "core/telemetry/telemetry.hpp"
 #include "proto/command.pb.h"
 #include "runtime/command_server.hpp"
 #include "runtime/network_loop.hpp"
@@ -279,9 +280,10 @@ protected:
     return client;
   }
 
-  runtime::CommandServer m_server;                     ///< Real socket shell.
-  core::CommandDispatcher m_dispatcher{"v-test"};      ///< Real dispatcher.
-  runtime::NetworkLoop m_loop{m_server, m_dispatcher}; ///< Under test.
+  runtime::CommandServer m_server;                             ///< Real socket shell.
+  core::Telemetry m_telemetry{"v-test"};                       ///< Owner of the telemetry rate.
+  core::CommandDispatcher m_dispatcher{"v-test", m_telemetry}; ///< Real dispatcher.
+  runtime::NetworkLoop m_loop{m_server, m_dispatcher};         ///< Under test.
 };
 
 TEST_F(NetworkLoopTest, HelloIsAnsweredWithVersions)

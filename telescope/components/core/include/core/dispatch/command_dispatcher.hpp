@@ -4,6 +4,7 @@
 #pragma once
 
 #include "core/control/control_loop.hpp"
+#include "core/telemetry/telemetry.hpp"
 #include "proto/command.pb.h"
 
 #include <array>
@@ -32,10 +33,10 @@ struct DispatcherSnapshot_t
 /// Validates each request's shape and gets it answered
 /// (docs/architecture/core/command-dispatcher.md).
 ///
-/// A pure translator: it holds no reference to the control loop. Immediate requests are
-/// answered by `handle`; queued ones become an `Intent_t` that the caller submits, and the
-/// control loop's `IntentResult_t` comes back through `complete`. One request is in flight
-/// at a time. No I/O, no clock reads, no heap.
+/// A translator: it holds no reference to the control loop. Immediate requests are answered by
+/// `handle`, asking the owner directly where there is one (telemetry); queued ones become an
+/// `Intent_t` that the caller submits, and the control loop's `IntentResult_t` comes back through
+/// `complete`. One request is in flight at a time. No I/O, no clock reads, no heap.
 ///
 /// The in-flight request ends only through `complete` or `busy`; there is no reset. If the
 /// connection drops after `submit`, the caller still passes that tick's result to
@@ -47,7 +48,8 @@ public:
   ///
   /// @param[in] firmwareVersion the running image's version for `HelloReply`; truncated to
   ///            fit.
-  explicit CommandDispatcher(std::string_view firmwareVersion);
+  /// @param[in] telemetry owner of the telemetry rate; must outlive the dispatcher.
+  CommandDispatcher(std::string_view firmwareVersion, Telemetry& telemetry);
 
   /// Validate a request and answer it now, or turn it into an intent.
   ///
@@ -114,6 +116,7 @@ private:
   starfinder_Response reject(uint64_t nowUs, starfinder_RejectReason reason,
                              std::string_view detail = {});
 
+  Telemetry& m_telemetry;                                      ///< Owner of the telemetry rate.
   std::array<char, FIRMWARE_VERSION_SIZE> m_firmwareVersion{}; ///< Terminated version string.
   uint32_t m_nextTag{1};                                       ///< Tag of the next queued request.
   std::optional<uint32_t> m_inFlightTag;                       ///< Tag in flight, or none.

@@ -242,7 +242,8 @@ DispatchOutcome CommandDispatcher::queue(uint64_t nowUs, const Message& message)
   return Intent_t{.tag = tag, .body = *body};
 }
 
-CommandDispatcher::CommandDispatcher(std::string_view firmwareVersion)
+CommandDispatcher::CommandDispatcher(std::string_view firmwareVersion, Telemetry& telemetry)
+    : m_telemetry{telemetry}
 {
   copyTruncated(m_firmwareVersion, firmwareVersion);
 }
@@ -280,7 +281,11 @@ DispatchOutcome CommandDispatcher::handle(uint64_t nowUs, const starfinder_Reque
   case starfinder_Request_clear_fault_tag:
     return queue(nowUs, request.command.clear_fault);
   case starfinder_Request_set_telemetry_rate_tag:
-    return unsupported("set_telemetry_rate");
+  {
+    const auto set{m_telemetry.setRate(request.command.set_telemetry_rate.rate_hz)};
+    return set ? accepted(nowUs)
+               : reject(nowUs, starfinder_RejectReason_REJECT_REASON_INVALID, set.error());
+  }
   case starfinder_Request_live_view_tag:
     return unsupported("live_view");
   case starfinder_Request_capture_tag:

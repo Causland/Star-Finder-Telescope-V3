@@ -20,8 +20,15 @@ for live state.
 - `due(now) → bool`: true once per period.
 - `assemble(control, link, free heap) → Telemetry`: pure; one message from one consistent
   snapshot set. It takes no `now`: the message carries the time of the tick it describes.
-- `setRate(rate) → IntentResult` for `SetTelemetryRate` (immediate path); rejected
-  outside the configured bounds.
+- `setRate(rate) → nothing | bad field` for `SetTelemetryRate` (immediate path, called by
+  the [dispatcher](command-dispatcher.md)). Outside the bounds it answers `rate_hz`, which
+  becomes `rejected{invalid: rate_hz}`, and the rate stays. A new rate applies to the period
+  already running.
+- `rateHz()`: the current rate.
+
+**Rates:** 10 Hz at boot, 1–50 Hz accepted; constants until the
+[config store](config-store.md) exists. The rate survives a reconnect (`Hello` does not
+reset telescope state) and resets on reboot.
 
 **Inputs:** the snapshots in the field table below and free heap; `now` for `due`.
 
