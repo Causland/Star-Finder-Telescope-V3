@@ -147,15 +147,24 @@ credentials.
 
 ## Test client
 
-`tools/link_client.py` checks the command link against a running telescope. Join the
+`tools/link_client.py` checks the command link and telemetry against a running telescope. Join the
 telescope's Wi-Fi (the SSID and password set in `sdkconfig.local`), then:
 
 ```sh
-python3 tools/link_client.py [--host 192.168.4.1] [--port 8000] [--motion]
+python3 tools/link_client.py [--host 192.168.4.1] [--port 8000] [--motion] [--telemetry SECONDS]
 ```
 
-It needs `protoc` and the Python `protobuf` package, and exits non-zero on the first
-failed check. `--motion` adds manual-move and trajectory checks, for the control bench.
+It needs the Python `protobuf` package and either `protoc` or the Python `grpcio-tools`
+package, and exits non-zero on the first failed check. `--motion` adds manual-move and
+trajectory checks, for the control bench.
+
+`--telemetry SECONDS` sets the rate to 20 Hz, prints one telemetry line per second, and
+checks the stream (rate, sender, time order, mode, no new tick overruns). It listens on UDP
+port 8001. Under WSL's default NAT networking, datagrams do not reach WSL, so run the client
+on Windows instead: `py -m pip install grpcio-tools`, copy `telescope/tools/link_client.py`
+and `proto/` to a folder with the same relative layout, and run
+`py telescope\tools\link_client.py --telemetry 20` there. Windows Firewall must allow Python
+on the telescope's network.
 
 ## Editor setup (clangd)
 
