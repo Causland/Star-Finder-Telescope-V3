@@ -60,8 +60,12 @@ connections have been accepted.
   at once, without waiting for a half-open socket to time out.
 - Learns the ground station address from the command connection and sends all UDP
   streams (telemetry, logs, live view) there. No client → UDP streams are not sent.
-- Never blocks the caller: reads and writes are non-blocking; a full send buffer on
-  UDP drops the datagram and counts it.
+- The UDP sender (`runtime::UdpSender`) is one socket for every stream. The telemetry
+  publisher (`runtime::TelemetryPublisher`) uses it to send each [telemetry](telemetry.md)
+  message as one datagram, without a length prefix, to port 8001 (`TELEMETRY_PORT`) at the
+  current command client's address. A replacement client takes the stream over.
+- Never blocks the caller: reads and writes are non-blocking; a datagram that cannot be
+  sent at once, whatever the reason, is dropped and counted.
 
 **Network loop:** `step(now, results) → intent or none`, run repeatedly on one task;
 `busy(now)` when the returned intent could not be handed to the control loop;
@@ -102,7 +106,9 @@ connections have been accepted.
 | Out | UDP datagrams | from [telemetry](telemetry.md), [log forwarder](log-forwarder.md), [camera service](camera-service.md) |
 | Out | `LinkState` | [supervisor](safety-supervisor.md) (via [control loop](control-loop.md)), [OTA](ota.md) |
 
-**Snapshot:** `LinkState`, connection count, bytes in/out, UDP drops.
+**Snapshot** (`core::LinkSnapshot_t`): `LinkState`, connection count, bytes in/out (TCP and
+UDP together), UDP drops (datagrams that could not be sent). The network loop fills in its
+TCP part; the telemetry publisher adds the UDP sender's bytes and drops.
 
 ## Invariants
 
@@ -140,7 +146,11 @@ connections have been accepted.
   connection, queued requests answered with the tick's time, pipelined requests
   answered in order, `busy`, frame and decode errors closing the connection, a partial
   frame discarded on reconnect, a result for a replaced connection not sent, link state
-  and counters.
+  and counters;
+- telemetry publisher (host, real sockets on `localhost`): a datagram reaches the connected
+  client, nothing is due or sent without a client or before the first control tick, the
+  stream follows a replacement client, a missing listener leaves the command link up, and
+  bytes and drops are counted.
 
 **SIL only:** the socket shell and network loop against the real ground station:
 `ground-core` and `telescope-sim` on `localhost`, including link drop and reconnect

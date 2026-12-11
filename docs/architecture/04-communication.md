@@ -34,8 +34,10 @@ backward-compatible; each side reports its protocol version at connect.
 | Capture | TCP | telescope → ground | Reliable | Full-resolution still, one transfer per capture |
 | OTA | TCP (ground station streams) | ground → telescope | Reliable | Firmware image, written with `esp_ota_ops` |
 
-Framing on TCP channels: length-prefixed protobuf messages. Port numbers are an
-implementation detail (V2 used 8000–8004).
+Framing on TCP channels: length-prefixed protobuf messages. A UDP datagram carries its
+message with no prefix. Port numbers are an implementation detail (V2 used 8000–8004):
+commands use 8000 on the telescope, and telemetry goes to port 8001 at the address the
+command client connected from, one message per datagram.
 
 Why TCP for commands: V2 sent commands over UDP without acknowledgement, so a dropped
 trajectory chunk failed silently. TCP gives delivery and ordering for free, and the

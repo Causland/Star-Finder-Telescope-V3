@@ -208,7 +208,6 @@ void CommandServer::closeClient()
   m_outSent = 0;
 }
 
-// cppcheck-suppress unusedFunction ; used by the host tests, so unused in the firmware build.
 std::optional<uint32_t> CommandServer::clientAddress() const
 {
   if (m_clientFd < 0)
