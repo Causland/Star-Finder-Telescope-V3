@@ -31,6 +31,7 @@ add_executable(core_tests
   safety_supervisor_test.cpp
   shaft_unwrapper_test.cpp
   shaper_test.cpp
+  telemetry_test.cpp
   trajectory_executor_test.cpp)
 target_include_directories(core_tests PRIVATE .)
 target_link_libraries(core_tests PRIVATE core runtime GTest::gmock_main)

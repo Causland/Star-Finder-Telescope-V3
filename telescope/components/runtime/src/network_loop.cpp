@@ -65,12 +65,13 @@ void NetworkLoop::busy(uint64_t nowUs)
   }
 }
 
-LinkSnapshot_t NetworkLoop::snapshot() const
+core::LinkSnapshot_t NetworkLoop::snapshot() const
 {
   return {.state = m_state,
           .connections = m_monitor.connections(),
           .bytesIn = m_server.bytesIn(),
-          .bytesOut = m_server.bytesOut()};
+          .bytesOut = m_server.bytesOut(),
+          .udpDrops = {}};
 }
 
 /// @details

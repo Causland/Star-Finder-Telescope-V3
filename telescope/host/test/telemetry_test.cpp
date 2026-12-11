@@ -1,0 +1,278 @@
+/// @file
+/// Telemetry: each snapshot field lands in its own wire field, and the message encodes.
+
+#include "core/axis_id.hpp"
+#include "core/control/control_loop.hpp"
+#include "core/link/link_snapshot.hpp"
+#include "core/supervisor/safety_supervisor.hpp"
+#include "core/telemetry/telemetry.hpp"
+#include "core/vec3.hpp"
+#include "proto/telemetry.pb.h"
+
+#include <gtest/gtest.h>
+#include <pb_decode.h>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+
+namespace
+{
+
+/// A telemetry builder and the snapshots it reads, all at their defaults.
+class TelemetryTest : public ::testing::Test
+{
+protected:
+  /// The message for the current snapshots.
+  ///
+  /// @return the message.
+  [[nodiscard]] starfinder_Telemetry assemble() const
+  {
+    return m_telemetry.assemble(m_control, m_link, m_freeHeapBytes);
+  }
+
+  core::Telemetry m_telemetry{"v1"}; ///< Under test.
+  core::ControlSnapshot_t m_control; ///< The control loop's snapshot.
+  core::LinkSnapshot_t m_link;       ///< The link's snapshot.
+  uint32_t m_freeHeapBytes{};        ///< Free heap, in bytes.
+};
+
+/// Expects every field of a wire axis to match a snapshot that has a setpoint and an output.
+///
+/// @param[in] wire the wire axis.
+/// @param[in] axis the snapshot.
+void expectAxis(const starfinder_AxisState& wire, const core::AxisSnapshot_t& axis)
+{
+  EXPECT_FLOAT_EQ(wire.angle_deg, static_cast<float>(axis.angleDeg));
+  EXPECT_EQ(wire.epoch, axis.epoch);
+  EXPECT_TRUE(wire.has_setpoint_deg);
+  EXPECT_FLOAT_EQ(wire.setpoint_deg, static_cast<float>(axis.setpointDeg.value_or(-1.0)));
+  EXPECT_TRUE(wire.has_output_pulse_us);
+  EXPECT_EQ(wire.output_pulse_us, axis.outputUs.value_or(0));
+  EXPECT_EQ(wire.feedback_ok, axis.feedbackOk);
+  EXPECT_EQ(wire.limit_low, axis.limitLow);
+  EXPECT_EQ(wire.limit_high, axis.limitHigh);
+}
+
+TEST_F(TelemetryTest, StampsTheTicksTime)
+{
+  m_control.nowUs = 5'000'000;
+
+  EXPECT_EQ(assemble().telescope_time_us, 5'000'000U);
+}
+
+TEST_F(TelemetryTest, MapsEveryMode)
+{
+  const std::array<std::pair<core::Mode, starfinder_Mode>, 5> cases{{
+      {core::Mode::HOLD, starfinder_Mode_MODE_HOLD},
+      {core::Mode::MANUAL, starfinder_Mode_MODE_MANUAL},
+      {core::Mode::TRAJECTORY, starfinder_Mode_MODE_TRAJECTORY},
+      {core::Mode::FAULT, starfinder_Mode_MODE_FAULT},
+      {core::Mode::UPDATING, starfinder_Mode_MODE_UPDATING},
+  }};
+  for (const auto& [mode, wire] : cases)
+  {
+    m_control.supervisor.mode = mode;
+    EXPECT_EQ(assemble().mode, wire);
+  }
+}
+
+TEST_F(TelemetryTest, FaultIsAbsentWithoutACause)
+{
+  EXPECT_FALSE(assemble().has_fault);
+}
+
+TEST_F(TelemetryTest, MapsFaultKindAndAxis)
+{
+  struct Case_t
+  {
+    core::FaultReason_t reason;             ///< The snapshot's cause.
+    starfinder_FaultReason_Kind wireKind{}; ///< Its kind on the wire.
+    starfinder_Axis wireAxis{};             ///< Its axis on the wire.
+  };
+  const std::array<Case_t, 3> cases{{
+      {.reason = {.kind = core::FaultKind::FEEDBACK_LOST, .axis = core::AxisId::EL},
+       .wireKind = starfinder_FaultReason_Kind_KIND_FEEDBACK_LOST,
+       .wireAxis = starfinder_Axis_AXIS_EL},
+      {.reason = {.kind = core::FaultKind::IMU_IMPLAUSIBLE, .axis = {}},
+       .wireKind = starfinder_FaultReason_Kind_KIND_IMU_IMPLAUSIBLE,
+       .wireAxis = starfinder_Axis_AXIS_UNSPECIFIED},
+      {.reason = {.kind = core::FaultKind::LIMIT_SWITCH_STUCK, .axis = core::AxisId::FOCUS},
+       .wireKind = starfinder_FaultReason_Kind_KIND_LIMIT_SWITCH_STUCK,
+       .wireAxis = starfinder_Axis_AXIS_FOCUS},
+  }};
+  for (const Case_t& fault : cases)
+  {
+    m_control.supervisor.faultReason = fault.reason;
+    const starfinder_Telemetry message{assemble()};
+    EXPECT_TRUE(message.has_fault);
+    EXPECT_EQ(message.fault.kind, fault.wireKind);
+    EXPECT_EQ(message.fault.axis, fault.wireAxis);
+  }
+}
+
+TEST_F(TelemetryTest, MapsHorizonLimited)
+{
+  m_control.supervisor.horizonLimited = true;
+
+  EXPECT_TRUE(assemble().horizon_limited);
+}
+
+TEST_F(TelemetryTest, MapsEachAxisToItsOwnField)
+{
+  m_control.axes[core::AZ] = {.angleDeg = 10.5,
+                              .epoch = 1,
+                              .setpointDeg = 11.5,
+                              .outputUs = 1510,
+                              .feedbackOk = true,
+                              .limitLow = false,
+                              .limitHigh = false};
+  m_control.axes[core::EL] = {.angleDeg = 20.5,
+                              .epoch = 2,
+                              .setpointDeg = 21.5,
+                              .outputUs = 1520,
+                              .feedbackOk = false,
+                              .limitLow = true,
+                              .limitHigh = false};
+  m_control.axes[core::FOCUS] = {.angleDeg = -30.5,
+                                 .epoch = 3,
+                                 .setpointDeg = -31.5,
+                                 .outputUs = 1530,
+                                 .feedbackOk = true,
+                                 .limitLow = false,
+                                 .limitHigh = true};
+
+  const starfinder_Telemetry message{assemble()};
+
+  EXPECT_TRUE(message.has_az);
+  EXPECT_TRUE(message.has_el);
+  EXPECT_TRUE(message.has_focus);
+  expectAxis(message.az, m_control.axes[core::AZ]);
+  expectAxis(message.el, m_control.axes[core::EL]);
+  expectAxis(message.focus, m_control.axes[core::FOCUS]);
+}
+
+TEST_F(TelemetryTest, AbsentSetpointAndOutputStayAbsent)
+{
+  const starfinder_Telemetry message{assemble()};
+
+  EXPECT_FALSE(message.az.has_setpoint_deg);
+  EXPECT_FALSE(message.az.has_output_pulse_us);
+}
+
+TEST_F(TelemetryTest, MapsTrajectory)
+{
+  m_control.trajectory = {.id = 7, .buffered = 12, .index = 3, .timeToEndUs = -250};
+
+  const starfinder_Telemetry message{assemble()};
+
+  EXPECT_TRUE(message.has_trajectory);
+  EXPECT_EQ(message.trajectory.trajectory_id, 7U);
+  EXPECT_EQ(message.trajectory.points_buffered, 12U);
+  EXPECT_EQ(message.trajectory.index, 3U);
+  EXPECT_EQ(message.trajectory.time_to_end_us, -250);
+}
+
+TEST_F(TelemetryTest, MapsImu)
+{
+  m_control.imu = {.accelG = core::Vec3_t{.x = 0.1, .y = 0.2, .z = 0.9},
+                   .magUT = core::Vec3_t{.x = 20.0, .y = -5.0, .z = 40.0},
+                   .tubeElevationDeg = 45.0,
+                   .plausible = true};
+
+  const starfinder_Telemetry message{assemble()};
+
+  EXPECT_TRUE(message.has_imu);
+  EXPECT_TRUE(message.imu.has_accel_g);
+  EXPECT_FLOAT_EQ(message.imu.accel_g.x, 0.1F);
+  EXPECT_FLOAT_EQ(message.imu.accel_g.y, 0.2F);
+  EXPECT_FLOAT_EQ(message.imu.accel_g.z, 0.9F);
+  EXPECT_TRUE(message.imu.has_mag_ut);
+  EXPECT_FLOAT_EQ(message.imu.mag_ut.x, 20.0F);
+  EXPECT_FLOAT_EQ(message.imu.mag_ut.y, -5.0F);
+  EXPECT_FLOAT_EQ(message.imu.mag_ut.z, 40.0F);
+  EXPECT_FLOAT_EQ(message.imu.tube_elevation_deg, 45.0F);
+  EXPECT_TRUE(message.imu.plausible);
+}
+
+TEST_F(TelemetryTest, MissingImuVectorsStayAbsent)
+{
+  const starfinder_Telemetry message{assemble()};
+
+  EXPECT_TRUE(message.has_imu);
+  EXPECT_FALSE(message.imu.has_mag_ut);
+  EXPECT_FALSE(message.imu.has_accel_g);
+}
+
+TEST_F(TelemetryTest, MapsSystem)
+{
+  m_link.connections = 3;
+  m_link.bytesIn = 10;
+  m_link.bytesOut = 20;
+  m_link.udpDrops = 4;
+  m_freeHeapBytes = 1234;
+  m_control.overruns = 5;
+
+  const starfinder_Telemetry message{assemble()};
+
+  EXPECT_TRUE(message.has_system);
+  EXPECT_TRUE(message.system.has_link);
+  EXPECT_EQ(message.system.link.reconnects, 2U);
+  EXPECT_EQ(message.system.link.bytes_in, 10U);
+  EXPECT_EQ(message.system.link.bytes_out, 20U);
+  EXPECT_EQ(message.system.link.udp_drops, 4U);
+  EXPECT_EQ(message.system.free_heap_bytes, 1234U);
+  EXPECT_EQ(message.system.tick_overruns, 5U);
+  EXPECT_EQ(std::string_view{message.system.firmware_version}, "v1");
+}
+
+TEST_F(TelemetryTest, NoConnectionsIsNoReconnects)
+{
+  EXPECT_EQ(assemble().system.link.reconnects, 0U);
+}
+
+TEST_F(TelemetryTest, FieldsWithoutAnOwnerStayUnset)
+{
+  const starfinder_Telemetry message{assemble()};
+
+  EXPECT_FALSE(message.has_gps);
+  EXPECT_EQ(message.system.config_source,
+            starfinder_SystemState_ConfigSource_CONFIG_SOURCE_UNSPECIFIED);
+  EXPECT_FALSE(message.system.config_unsaved);
+  EXPECT_EQ(message.system.log_lines_dropped, 0U);
+  EXPECT_FALSE(message.system.ota_confirmed);
+}
+
+TEST_F(TelemetryTest, LongVersionIsTruncated)
+{
+  const core::Telemetry telemetry{std::string(60, 'x')};
+
+  const starfinder_Telemetry message{telemetry.assemble(m_control, m_link, m_freeHeapBytes)};
+
+  EXPECT_EQ(std::string_view{message.system.firmware_version}, std::string(47, 'x'));
+}
+
+TEST_F(TelemetryTest, EncodedMessageHasNoLengthPrefix)
+{
+  m_control.nowUs = 5'000'000;
+  m_control.supervisor.mode = core::Mode::MANUAL;
+  std::array<std::byte, starfinder_Telemetry_size> buffer{};
+
+  const std::span<const std::byte> bytes{core::encodeTelemetry(assemble(), buffer)};
+
+  ASSERT_FALSE(bytes.empty());
+  // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast): std::byte and uint8_t alias.
+  pb_istream_t stream =
+      pb_istream_from_buffer(reinterpret_cast<const pb_byte_t*>(bytes.data()), bytes.size());
+  // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
+  starfinder_Telemetry decoded = starfinder_Telemetry_init_zero;
+  ASSERT_TRUE(pb_decode(&stream, &starfinder_Telemetry_msg, &decoded));
+  EXPECT_EQ(decoded.telescope_time_us, 5'000'000U);
+  EXPECT_EQ(decoded.mode, starfinder_Mode_MODE_MANUAL);
+}
+
+} // namespace

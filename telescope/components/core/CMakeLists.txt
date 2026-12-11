@@ -21,6 +21,7 @@ set(core_srcs
   src/setpoint/manual_control.cpp
   src/setpoint/shaper.cpp
   src/supervisor/safety_supervisor.cpp
+  src/telemetry/telemetry.cpp
   src/trajectory/trajectory_executor.cpp)
 
 if(ESP_PLATFORM)

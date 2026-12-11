@@ -98,8 +98,8 @@ message Vec3
 
 message ImuState
 {
-  Vec3 mag_ut = 1;  // raw magnetometer, µT, sensor frame
-  Vec3 accel_g = 2; // raw accelerometer, g, sensor frame
+  Vec3 mag_ut = 1;  // raw magnetometer, µT, tube frame
+  Vec3 accel_g = 2; // raw accelerometer, g, tube frame
   float tube_elevation_deg = 3; // filtered, relative to the horizon
   bool plausible = 4;
 }
@@ -128,5 +128,5 @@ message LinkStats
   uint32 reconnects = 1;
   uint64 bytes_in = 2;
   uint64 bytes_out = 3;
-  uint32 udp_drops = 4; // datagrams dropped on a full send buffer
+  uint32 udp_drops = 4; // datagrams that could not be sent
 }

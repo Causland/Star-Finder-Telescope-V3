@@ -3,6 +3,7 @@
 
 #include "core/dispatch/command_dispatcher.hpp"
 #include "core/link/framing.hpp"
+#include "core/link/link_snapshot.hpp"
 #include "core/link_state.hpp"
 #include "proto/command.pb.h"
 #include "runtime/command_server.hpp"
@@ -570,7 +571,7 @@ TEST_F(NetworkLoopTest, SnapshotCountsConnectionsAndBytes)
   const auto first{helloClient()};
   const auto second{helloClient()};
 
-  const runtime::LinkSnapshot_t snapshot{m_loop.snapshot()};
+  const core::LinkSnapshot_t snapshot{m_loop.snapshot()};
   EXPECT_EQ(snapshot.connections, 2U);
   EXPECT_EQ(snapshot.bytesIn, first->bytesSent() + second->bytesSent());
   EXPECT_EQ(snapshot.bytesOut, first->bytesRead() + second->bytesRead());

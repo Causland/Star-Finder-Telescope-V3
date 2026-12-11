@@ -18,12 +18,12 @@ for live state.
 **Operations:**
 
 - `due(now) → bool`: true once per period.
-- `assemble(now, snapshots) → Telemetry`: pure; one message from one consistent
-  snapshot set.
+- `assemble(control, link, free heap) → Telemetry`: pure; one message from one consistent
+  snapshot set. It takes no `now`: the message carries the time of the tick it describes.
 - `setRate(rate) → IntentResult` for `SetTelemetryRate` (immediate path); rejected
   outside the configured bounds.
 
-**Inputs:** the snapshots in the field table below, plus `now`.
+**Inputs:** the snapshots in the field table below and free heap; `now` for `due`.
 
 **Output:** a `Telemetry` message to the link's UDP sender.
 
@@ -36,16 +36,17 @@ by the application core design.
 
 | Field | Source |
 | --- | --- |
-| Telescope clock at sample time | `now` |
+| Telescope clock at sample time | `ControlSnapshot_t.nowUs`, the tick's time ([control loop](control-loop.md)) |
 | Operating mode | `SupervisorOutputs_t.mode` ([supervisor](safety-supervisor.md)) |
 | Fault reason (*new*, replaces "fault flags") | `SupervisorOutputs_t.faultReason` |
 | Horizon limited (*new*) | `SupervisorOutputs_t.horizonLimited` |
 | Per axis: angle, epoch, setpoint, output, limit state, feedback ok | `AxisSnapshot_t` ([axis](axis.md)) |
 | Trajectory: ID, points buffered, current index, time to buffer end | `TrajectorySnapshot_t` ([trajectory executor](trajectory-executor.md)) |
 | GPS: fix quality, lat/lon/alt, UTC (if fixed) | GPS snapshot ([GPS](gps.md)) |
-| IMU: raw magnetometer and accelerometer vectors, tube elevation, plausible | `ImuSnapshot_t` ([IMU](imu.md)) |
+| IMU: raw magnetometer and accelerometer vectors (tube frame), tube elevation, plausible | `ImuSnapshot_t` ([IMU](imu.md)) |
+| GPS, config, log, and OTA fields until their components exist | unset: absent, `UNSPECIFIED`, zero, or false |
 | Firmware version | build constant |
-| Uptime | `now` |
+| Uptime | `ControlSnapshot_t.nowUs`: the clock counts from boot |
 | Free heap | `SystemInfo` ([hardware interfaces](hardware-interfaces.md#systeminfo)) |
 | Link stats | link snapshot ([link](link.md)) |
 | Config source (stored or defaults), unsaved changes | config snapshot ([config store](config-store.md)) |

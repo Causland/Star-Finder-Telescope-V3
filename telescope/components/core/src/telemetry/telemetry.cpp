@@ -1,0 +1,190 @@
+/// @file
+/// Telemetry: the mapping from snapshots to the wire message, and its encoding.
+
+#include "core/telemetry/telemetry.hpp"
+
+#include "core/axis_id.hpp"
+#include "core/supervisor/safety_supervisor.hpp"
+#include "core/text.hpp"
+#include "core/vec3.hpp"
+
+#include <pb_encode.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <string_view>
+
+namespace core
+{
+namespace
+{
+
+/// The wire mode with the same name as a core mode.
+///
+/// @param[in] mode the core mode.
+///
+/// @return the wire mode.
+starfinder_Mode toWire(Mode mode)
+{
+  switch (mode)
+  {
+  case Mode::HOLD:
+    return starfinder_Mode_MODE_HOLD;
+  case Mode::MANUAL:
+    return starfinder_Mode_MODE_MANUAL;
+  case Mode::TRAJECTORY:
+    return starfinder_Mode_MODE_TRAJECTORY;
+  case Mode::FAULT:
+    return starfinder_Mode_MODE_FAULT;
+  case Mode::UPDATING:
+    return starfinder_Mode_MODE_UPDATING;
+  }
+  return starfinder_Mode_MODE_UNSPECIFIED; // unreachable: every value handled
+}
+
+/// The wire fault kind with the same name as a core one.
+///
+/// @param[in] kind the core kind.
+///
+/// @return the wire kind.
+starfinder_FaultReason_Kind toWire(FaultKind kind)
+{
+  switch (kind)
+  {
+  case FaultKind::FEEDBACK_LOST:
+    return starfinder_FaultReason_Kind_KIND_FEEDBACK_LOST;
+  case FaultKind::IMU_IMPLAUSIBLE:
+    return starfinder_FaultReason_Kind_KIND_IMU_IMPLAUSIBLE;
+  case FaultKind::LIMIT_SWITCH_STUCK:
+    return starfinder_FaultReason_Kind_KIND_LIMIT_SWITCH_STUCK;
+  }
+  return starfinder_FaultReason_Kind_KIND_UNSPECIFIED; // unreachable: every value handled
+}
+
+/// The wire axis with the same name as a core one.
+///
+/// @param[in] axis the core axis.
+///
+/// @return the wire axis.
+starfinder_Axis toWire(AxisId axis)
+{
+  switch (axis)
+  {
+  case AxisId::AZ:
+    return starfinder_Axis_AXIS_AZ;
+  case AxisId::EL:
+    return starfinder_Axis_AXIS_EL;
+  case AxisId::FOCUS:
+    return starfinder_Axis_AXIS_FOCUS;
+  }
+  return starfinder_Axis_AXIS_UNSPECIFIED; // unreachable: every value handled
+}
+
+/// A vector in the wire's precision.
+///
+/// @param[in] vec the vector.
+///
+/// @return the wire vector.
+starfinder_Vec3 toWire(const Vec3_t& vec)
+{
+  return {.x = static_cast<float>(vec.x),
+          .y = static_cast<float>(vec.y),
+          .z = static_cast<float>(vec.z)};
+}
+
+/// One axis's state; an absent setpoint or output stays absent.
+///
+/// @param[in] axis the axis's snapshot.
+///
+/// @return the wire state.
+starfinder_AxisState toWire(const AxisSnapshot_t& axis)
+{
+  return {.angle_deg = static_cast<float>(axis.angleDeg),
+          .epoch = axis.epoch,
+          .has_setpoint_deg = axis.setpointDeg.has_value(),
+          .setpoint_deg = static_cast<float>(axis.setpointDeg.value_or(0.0)),
+          .has_output_pulse_us = axis.outputUs.has_value(),
+          .output_pulse_us = axis.outputUs.value_or(0),
+          .feedback_ok = axis.feedbackOk,
+          .limit_low = axis.limitLow,
+          .limit_high = axis.limitHigh};
+}
+
+} // namespace
+
+Telemetry::Telemetry(std::string_view firmwareVersion)
+{
+  copyTruncated(m_firmwareVersion, firmwareVersion);
+}
+
+/// @details
+/// The first connection is not a reconnect.
+starfinder_Telemetry Telemetry::assemble(const ControlSnapshot_t& control,
+                                         const LinkSnapshot_t& link, uint32_t freeHeapBytes) const
+{
+  starfinder_Telemetry message = starfinder_Telemetry_init_zero;
+  message.telescope_time_us = control.nowUs;
+
+  message.mode = toWire(control.supervisor.mode);
+  if (const auto& fault{control.supervisor.faultReason})
+  {
+    message.has_fault = true;
+    message.fault.kind = toWire(fault->kind);
+    message.fault.axis = fault->axis ? toWire(*fault->axis) : starfinder_Axis_AXIS_UNSPECIFIED;
+  }
+  message.horizon_limited = control.supervisor.horizonLimited;
+
+  message.has_az = true;
+  message.az = toWire(control.axes[AZ]);
+  message.has_el = true;
+  message.el = toWire(control.axes[EL]);
+  message.has_focus = true;
+  message.focus = toWire(control.axes[FOCUS]);
+
+  message.has_trajectory = true;
+  message.trajectory.trajectory_id = control.trajectory.id;
+  message.trajectory.points_buffered = control.trajectory.buffered;
+  message.trajectory.index = control.trajectory.index;
+  message.trajectory.time_to_end_us = control.trajectory.timeToEndUs;
+
+  message.has_imu = true;
+  if (control.imu.magUT)
+  {
+    message.imu.has_mag_ut = true;
+    message.imu.mag_ut = toWire(*control.imu.magUT);
+  }
+  if (control.imu.accelG)
+  {
+    message.imu.has_accel_g = true;
+    message.imu.accel_g = toWire(*control.imu.accelG);
+  }
+  message.imu.tube_elevation_deg = static_cast<float>(control.imu.tubeElevationDeg);
+  message.imu.plausible = control.imu.plausible;
+
+  message.has_system = true;
+  copyTruncated(message.system.firmware_version, m_firmwareVersion.data());
+  message.system.free_heap_bytes = freeHeapBytes;
+  message.system.has_link = true;
+  message.system.link.reconnects = link.connections > 0 ? link.connections - 1 : 0;
+  message.system.link.bytes_in = link.bytesIn;
+  message.system.link.bytes_out = link.bytesOut;
+  message.system.link.udp_drops = link.udpDrops;
+  message.system.tick_overruns = control.overruns;
+  return message;
+}
+
+std::span<const std::byte> encodeTelemetry(const starfinder_Telemetry& message,
+                                           std::span<std::byte, starfinder_Telemetry_size> out)
+{
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): std::byte and uint8_t alias.
+  pb_ostream_t stream =
+      pb_ostream_from_buffer(reinterpret_cast<pb_byte_t*>(out.data()), out.size());
+  if (!pb_encode(&stream, &starfinder_Telemetry_msg, &message))
+  {
+    return {};
+  }
+  return out.first(stream.bytes_written);
+}
+
+} // namespace core

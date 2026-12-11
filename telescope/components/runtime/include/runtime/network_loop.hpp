@@ -7,6 +7,7 @@
 #include "core/dispatch/command_dispatcher.hpp"
 #include "core/link/framing.hpp"
 #include "core/link/link_monitor.hpp"
+#include "core/link/link_snapshot.hpp"
 #include "core/link_state.hpp"
 #include "proto/command.pb.h"
 #include "runtime/command_server.hpp"
@@ -26,15 +27,6 @@ inline constexpr uint64_t LINK_SILENCE_TIMEOUT_US{3'000'000};
 /// Most request frames one `step` takes. Bounds a pass so the task gets back to waiting and
 /// steps the link monitor even while a client keeps sending; the rest wait for the next pass.
 inline constexpr std::size_t MAX_FRAMES_PER_PASS{8};
-
-/// The link's state and counters after the latest pass.
-struct LinkSnapshot_t
-{
-  core::LinkState state{core::LinkState::DISCONNECTED}; ///< Link state from the monitor.
-  uint32_t connections{};                               ///< Connections accepted so far.
-  uint64_t bytesIn{};                                   ///< Total bytes received.
-  uint64_t bytesOut{};                                  ///< Total bytes sent.
-};
 
 /// Moves command requests from the socket shell to the dispatcher and responses back
 /// (docs/architecture/core/link.md).
@@ -76,8 +68,8 @@ public:
 
   /// The link state and counters after the latest pass.
   ///
-  /// @return the snapshot.
-  [[nodiscard]] LinkSnapshot_t snapshot() const;
+  /// @return the snapshot, with no UDP drops: the loop sends only over TCP.
+  [[nodiscard]] core::LinkSnapshot_t snapshot() const;
 
 private:
   /// What one pass's frame reading produced.

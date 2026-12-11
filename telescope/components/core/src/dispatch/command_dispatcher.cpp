@@ -4,6 +4,7 @@
 #include "core/dispatch/command_dispatcher.hpp"
 
 #include "core/reject_reason.hpp"
+#include "core/text.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -21,17 +22,6 @@ namespace
 {
 static_assert(std::size(starfinder_TrajectoryAppend{}.points) <= MAX_APPEND_POINTS,
               "every wire batch must fit in a TrajectoryAppendIntent_t");
-
-/// Copy a string into a fixed buffer, truncating it to fit and always terminating it.
-///
-/// @param[out] dest the buffer; must not be empty.
-/// @param[in] src the string.
-void copyTruncated(std::span<char> dest, std::string_view src)
-{
-  const std::size_t length{std::min(src.size(), dest.size() - 1)};
-  std::copy_n(src.begin(), length, dest.begin());
-  dest[length] = '\0';
-}
 
 /// An empty response stamped with a time.
 ///
