@@ -136,8 +136,9 @@ bool Telemetry::due(uint64_t nowUs)
 
 std::expected<void, std::string_view> Telemetry::setRate(float rateHz)
 {
-  // Written so that NaN, which fails every comparison, is refused too.
-  if (!(rateHz >= MIN_TELEMETRY_RATE_HZ && rateHz <= MAX_TELEMETRY_RATE_HZ))
+  // NaN fails every comparison, so it is out of range too.
+  const bool inRange{rateHz >= MIN_TELEMETRY_RATE_HZ && rateHz <= MAX_TELEMETRY_RATE_HZ};
+  if (!inRange)
   {
     return std::unexpected{"rate_hz"};
   }
@@ -145,6 +146,7 @@ std::expected<void, std::string_view> Telemetry::setRate(float rateHz)
   return {};
 }
 
+// cppcheck-suppress unusedFunction ; used by the host tests, so unused in the firmware build.
 float Telemetry::rateHz() const
 {
   return m_rateHz;
@@ -210,8 +212,8 @@ std::span<const std::byte> encodeTelemetry(const starfinder_Telemetry& message,
                                            std::span<std::byte, starfinder_Telemetry_size> out)
 {
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): std::byte and uint8_t alias.
-  pb_ostream_t stream =
-      pb_ostream_from_buffer(reinterpret_cast<pb_byte_t*>(out.data()), out.size());
+  auto* buffer{reinterpret_cast<pb_byte_t*>(out.data())};
+  pb_ostream_t stream = pb_ostream_from_buffer(buffer, out.size());
   if (!pb_encode(&stream, &starfinder_Telemetry_msg, &message))
   {
     return {};

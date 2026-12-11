@@ -23,6 +23,7 @@
 #include "core/setpoint/focus_control.hpp"
 #include "core/setpoint/manual_control.hpp"
 #include "core/supervisor/safety_supervisor.hpp"
+#include "core/telemetry/telemetry.hpp"
 #include "core/trajectory/trajectory_executor.hpp"
 #include "core/vec3.hpp"
 #include "esp32/gpio_digital_input.hpp"
@@ -337,7 +338,9 @@ public:
                 .focusLow = m_open,
                 .focusHigh = m_open,
                 .imu = m_imu}},
-        m_dispatcher{esp_app_get_description()->version}, m_runtime{m_loop, *this, m_dispatcher}
+        m_telemetry{esp_app_get_description()->version},
+        m_dispatcher{esp_app_get_description()->version, m_telemetry},
+        m_runtime{m_loop, *this, m_dispatcher, m_telemetry}
   {
   }
 
@@ -778,8 +781,9 @@ private:
   esp32::GpioDigitalInput m_elHigh{EL_HIGH_SWITCH_GPIO}; ///< Elevation high limit switch.
   OpenSwitch m_open;                                     ///< The focus limit switches.
   core::ControlLoop m_loop;                              ///< The control loop; control task only.
-  core::CommandDispatcher m_dispatcher;                  ///< Network requests; network task only.
-  esp32::Runtime m_runtime;                              ///< Control and network tasks.
+  core::Telemetry m_telemetry;          ///< Telemetry pacing and assembly; network task only.
+  core::CommandDispatcher m_dispatcher; ///< Network requests; network task only.
+  esp32::Runtime m_runtime;             ///< Control and network tasks.
 
   uint32_t m_nextTag{};                    ///< Last local tag offset used; console task only.
   uint64_t m_tickStartUs{};                ///< Start of the current tick; control task only.

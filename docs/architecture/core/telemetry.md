@@ -54,7 +54,7 @@ by the application core design.
 | GPS, config, log, and OTA fields until their components exist | unset: absent, `UNSPECIFIED`, zero, or false |
 | Firmware version | build constant |
 | Uptime | `ControlSnapshot_t.nowUs`: the clock counts from boot |
-| Free heap | `SystemInfo` ([hardware interfaces](hardware-interfaces.md#systeminfo)) |
+| Free heap | the runtime, passed as a value |
 | Link stats | link snapshot ([link](link.md)) |
 | Config source (stored or defaults), unsaved changes | config snapshot ([config store](config-store.md)) |
 | Log lines dropped (*new*) | log forwarder snapshot ([log forwarder](log-forwarder.md)) |
@@ -78,7 +78,7 @@ by the application core design.
 ## Methodology
 
 - Snapshots are read from the control loop's published set plus the latest snapshots
-  of components outside the tick (GPS, link, config, log forwarder, OTA, system).
+  of components outside the tick (GPS, link, config, log forwarder, OTA).
 - Proto field bounds are fixed in nanopb `.options`, so the message has a fixed
   maximum size.
 
@@ -93,4 +93,5 @@ by the application core design.
 
 **SIL only:** telemetry stream received by `ground-core` at the set rate.
 
-**Bench only:** nothing.
+**Bench only:** the stream over the real Wi-Fi, checked with
+`telescope/tools/link_client.py --telemetry`.

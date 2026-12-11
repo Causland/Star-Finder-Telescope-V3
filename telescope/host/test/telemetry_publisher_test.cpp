@@ -54,6 +54,11 @@ public:
   /// @param[in] port the port to bind; 0 picks a free one.
   Socket(int type, const char* host, uint16_t port) : m_fd{socket(AF_INET, type, 0)}
   {
+    if (m_fd < 0)
+    {
+      ADD_FAILURE() << "no socket";
+      return;
+    }
     const sockaddr_in addr{addressOf(host, port)};
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): BSD sockets API.
     EXPECT_EQ(bind(m_fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)), 0);
@@ -192,7 +197,10 @@ TEST_F(TelemetryPublisherTest, SendsToTheConnectedClient)
   m_publisher.publish(tickAt(5'000'000), {}, 1234);
 
   const std::optional<starfinder_Telemetry> message{m_receiver->receive()};
-  ASSERT_TRUE(message.has_value());
+  if (!message)
+  {
+    FAIL() << "no datagram";
+  }
   EXPECT_EQ(message->telescope_time_us, 5'000'000U);
   EXPECT_EQ(message->system.free_heap_bytes, 1234U);
 }
@@ -268,7 +276,10 @@ TEST_F(TelemetryPublisherTest, CountsBytesSentOnTopOfTheLinks)
   m_publisher.publish(tickAt(5'100'000), link, 1234);
 
   const std::optional<starfinder_Telemetry> second{m_receiver->receive()};
-  ASSERT_TRUE(second.has_value());
+  if (!second)
+  {
+    FAIL() << "no datagram";
+  }
   EXPECT_EQ(second->system.link.bytes_out, 100U + firstSize);
   EXPECT_EQ(second->system.link.udp_drops, 0U);
 }
@@ -283,7 +294,10 @@ TEST_F(TelemetryPublisherTest, ReportsTheSendersDrops)
   m_publisher.publish(tickAt(5'000'000), {}, 1234);
 
   const std::optional<starfinder_Telemetry> message{m_receiver->receive()};
-  ASSERT_TRUE(message.has_value());
+  if (!message)
+  {
+    FAIL() << "no datagram";
+  }
   EXPECT_EQ(message->system.link.udp_drops, 1U);
 }
 

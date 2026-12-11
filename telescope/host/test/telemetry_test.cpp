@@ -39,8 +39,10 @@ protected:
 
   core::Telemetry m_telemetry{"v1"}; ///< Under test.
   core::ControlSnapshot_t m_control; ///< The control loop's snapshot.
-  core::LinkSnapshot_t m_link;       ///< The link's snapshot.
-  uint32_t m_freeHeapBytes{};        ///< Free heap, in bytes.
+  // cppcheck-suppress unusedStructMember ; false positive: `assemble` reads it.
+  core::LinkSnapshot_t m_link; ///< The link's snapshot.
+  // cppcheck-suppress unusedStructMember ; false positive: `assemble` reads it.
+  uint32_t m_freeHeapBytes{}; ///< Free heap, in bytes.
 };
 
 /// Expects every field of a wire axis to match a snapshot that has a setpoint and an output.
@@ -253,6 +255,7 @@ TEST_F(TelemetryTest, LongVersionIsTruncated)
 {
   const core::Telemetry telemetry{std::string(60, 'x')};
 
+  // cppcheck-suppress ignoredReturnValue ; false positive: it initializes `message`.
   const starfinder_Telemetry message{telemetry.assemble(m_control, m_link, m_freeHeapBytes)};
 
   EXPECT_EQ(std::string_view{message.system.firmware_version}, std::string(47, 'x'));

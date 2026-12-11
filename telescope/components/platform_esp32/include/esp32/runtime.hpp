@@ -7,9 +7,12 @@
 #include "core/dispatch/command_dispatcher.hpp"
 #include "core/link_state.hpp"
 #include "core/reject_reason.hpp"
+#include "core/telemetry/telemetry.hpp"
 #include "runtime/command_server.hpp"
 #include "runtime/control_runner.hpp"
 #include "runtime/network_loop.hpp"
+#include "runtime/telemetry_publisher.hpp"
+#include "runtime/udp_sender.hpp"
 
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
@@ -56,8 +59,9 @@ protected:
 /// The network task (core 0) runs `runtime::NetworkLoop`; the control task (core 1) runs the
 /// control loop at 100 Hz through `runtime::ControlRunner`. Intents cross to the control task
 /// in one queue, results of network requests cross back in another, and the link state is an
-/// atomic the control task reads each tick. It holds the socket buffers, so give it static
-/// storage.
+/// atomic the control task reads each tick. Each tick's snapshot crosses to the network task
+/// under a spinlock, and that task sends telemetry from it after each network pass. It holds the
+/// socket buffers, so give it static storage.
 class Runtime
 {
 public:
@@ -66,17 +70,20 @@ public:
   /// @param[in] loop the control loop; used only by the control task from `start` on.
   /// @param[in] hooks the application's tick hooks.
   /// @param[in] dispatcher the request handler; used only by the network task.
+  /// @param[in] telemetry paces and builds the telemetry messages; used only by the network
+  ///            task.
   ///
-  /// All three must outlive the runtime.
-  Runtime(core::ControlLoop& loop, ControlHooks& hooks, core::CommandDispatcher& dispatcher);
+  /// All four must outlive the runtime.
+  Runtime(core::ControlLoop& loop, ControlHooks& hooks, core::CommandDispatcher& dispatcher,
+          core::Telemetry& telemetry);
   Runtime(const Runtime&) = delete;
   Runtime& operator=(const Runtime&) = delete;
   Runtime(Runtime&&) = delete;
   Runtime& operator=(Runtime&&) = delete;
   ~Runtime() = default;
 
-  /// Create the queues, listen on `runtime::COMMAND_PORT`, and start both tasks. Call once,
-  /// after `startWifiAp`; aborts on any error. The runtime then runs forever.
+  /// Create the queues, listen on `runtime::COMMAND_PORT`, open the UDP socket, and start both
+  /// tasks. Call once, after `startWifiAp`; aborts on any error. The runtime then runs forever.
   void start();
 
   /// Queue a local intent for the control task. Callable from any task once `start` has
@@ -105,20 +112,32 @@ private:
   /// The control task's loop; never returns.
   [[noreturn]] void runControl();
 
+  /// Send a telemetry message if one is due.
+  ///
+  /// @param[in] nowUs the current telescope time, in µs.
+  void publishTelemetry(uint64_t nowUs);
+
   /// Take the next waiting intent, without blocking.
   ///
   /// @return the intent, or none.
   std::optional<core::Intent_t> nextIntent();
 
-  core::ControlLoop& m_loop;             ///< The control loop; control task only.
-  ControlHooks& m_hooks;                 ///< Tick hooks; control task only.
-  core::CommandDispatcher& m_dispatcher; ///< Request handling; network task only.
-  runtime::CommandServer m_server;       ///< Socket shell; network task only.
-  runtime::NetworkLoop m_network;        ///< The command link; network task only.
-  runtime::ControlRunner m_runner;       ///< Feeds intents to the loop; control task only.
-  QueueHandle_t m_intents{};             ///< Intents to the control task.
-  QueueHandle_t m_results{};             ///< Results of network requests to the network task.
+  core::ControlLoop& m_loop;               ///< The control loop; control task only.
+  ControlHooks& m_hooks;                   ///< Tick hooks; control task only.
+  core::CommandDispatcher& m_dispatcher;   ///< Request handling; network task only.
+  runtime::CommandServer m_server;         ///< Socket shell; network task only.
+  runtime::NetworkLoop m_network;          ///< The command link; network task only.
+  runtime::UdpSender m_sender;             ///< UDP socket; network task only.
+  runtime::TelemetryPublisher m_publisher; ///< Telemetry stream; network task only.
+  runtime::ControlRunner m_runner;         ///< Feeds intents to the loop; control task only.
+  QueueHandle_t m_intents{};               ///< Intents to the control task.
+  QueueHandle_t m_results{};               ///< Results of network requests to the network task.
   std::atomic<core::LinkState> m_link{core::LinkState::DISCONNECTED}; ///< Latest link state.
+
+  portMUX_TYPE m_snapshotLock = portMUX_INITIALIZER_UNLOCKED; ///< Guards `m_published`.
+  std::optional<core::ControlSnapshot_t> m_published;         ///< Last tick's snapshot.
+  /// The network task's copy of `m_published`; a member to keep it off that task's stack.
+  std::optional<core::ControlSnapshot_t> m_telemetrySnapshot;
 };
 
 } // namespace esp32

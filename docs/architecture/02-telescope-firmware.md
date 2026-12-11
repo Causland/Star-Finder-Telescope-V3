@@ -44,7 +44,6 @@ Three layers, with dependencies pointing down only:
    - `SettingsStore` — load/save one opaque blob (the config)
    - `FirmwareUpdateTarget` — write, hash, and activate an OTA image; confirm it
    - `LogSource` — log lines from the platform log hook
-   - `SystemInfo` — platform health figures (free heap)
 
    Full list with signature sketches and test fakes:
    [core/hardware-interfaces.md](core/hardware-interfaces.md).
@@ -204,7 +203,8 @@ away from the control loop's core:
 
 - **Core 0, the network task:** the network loop. It accepts the ground station's
   connection, turns command frames into intents through the dispatcher, sends responses,
-  and keeps the link state. The Wi-Fi and TCP/IP tasks are pinned to this core too, so
+  and keeps the link state. After each pass it sends [telemetry](core/telemetry.md) if a
+  message is due. The Wi-Fi and TCP/IP tasks are pinned to this core too, so
   nothing from the network side can preempt the control tick.
 - **Core 0, the IMU reader task:** reads the accelerometer and magnetometer over I2C at
   50 Hz, below the network task's priority (3 against 5), so the control tick never waits
@@ -212,16 +212,19 @@ away from the control loop's core:
 - **Core 1, the control task:** the control loop's fixed-rate tick (axes, trajectory
   executor, safety).
 
-Four hand-offs connect them:
+Five hand-offs connect them:
 
 - a queue of intents to the control task (network requests, and local commands such as
   the bench console's);
 - a queue of results back to the network task, carrying only the results of network
   requests;
 - the link state, an atomic value the control task reads into each tick's inputs;
-- the latest IMU sample, copied under a spinlock by the control loop's `ImuSensor::read()`.
+- the latest IMU sample, copied under a spinlock by the control loop's `ImuSensor::read()`;
+- the control loop's snapshot, copied under a spinlock after each tick and again by the
+  network task when telemetry is due.
 
-The loops themselves (`runtime`: socket shell, network loop, control runner) are
+The loops themselves (`runtime`: socket shell, network loop,
+telemetry publisher, control runner) are
 portable; the tasks, queues, and core pinning are a platform concern (`platform_esp32`).
 Where camera transfer and OTA run is decided when they are built, within the constraints
 below.

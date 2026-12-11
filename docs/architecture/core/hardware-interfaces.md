@@ -28,7 +28,6 @@ Units: time in µs of telescope clock (`now`), angles in degrees, pulse widths i
 | `SettingsStore` | [Config store](config-store.md) | NVS (one blob) | Plain file |
 | `FirmwareUpdateTarget` | [OTA](ota.md) | `esp_ota_ops` | File in a temp directory |
 | `LogSource` | [Log forwarder](log-forwarder.md) | ESP-IDF log hook (`esp_log_set_vprintf`) | Host logging hook |
-| `SystemInfo` | [Telemetry](telemetry.md) | `esp_get_free_heap_size` | Fixed value |
 
 ## PwmOutput
 
@@ -203,18 +202,6 @@ class LogSource {
   [log forwarder](log-forwarder.md).
 - **Fake:** queue of lines the test pushes.
 
-## SystemInfo
-
-Platform health figures for telemetry.
-
-```cpp
-class SystemInfo {
-  virtual std::size_t freeHeap() = 0;
-};
-```
-
-- **Fake:** returns a set value.
-
 ## Not abstracted
 
 - **BSD sockets.** lwIP on ESP32 and Linux expose the same API, so the
@@ -222,4 +209,6 @@ class SystemInfo {
   Everything with decisions (framing, link monitoring) is pure and unit-tested.
 - **Wi-Fi access point bring-up.** One-time platform setup in `main`, with no logic
   shared with the simulator (which uses `localhost`).
+- **Free heap.** One number for [telemetry](telemetry.md), which takes it as a value from
+  the runtime (`esp_get_free_heap_size` on the ESP32).
 - **Reboot.** Called by the composition root after [OTA](ota.md) requests it.

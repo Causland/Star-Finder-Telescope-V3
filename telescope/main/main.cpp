@@ -6,6 +6,7 @@
 #include "core/dispatch/command_dispatcher.hpp"
 #include "core/link_state.hpp"
 #include "core/supervisor/safety_supervisor.hpp"
+#include "core/telemetry/telemetry.hpp"
 #include "esp32/gpio_digital_input.hpp"
 #include "esp32/i2c_bus.hpp"
 #include "esp32/imu_reader.hpp"
@@ -195,8 +196,9 @@ extern "C" void app_main()
                                  .focusHigh = focusHigh,
                                  .imu = imu}};
   static MainHooks hooks;
-  static core::CommandDispatcher dispatcher{version};
-  static esp32::Runtime runtime{loop, hooks, dispatcher};
+  static core::Telemetry telemetry{version};
+  static core::CommandDispatcher dispatcher{version, telemetry};
+  static esp32::Runtime runtime{loop, hooks, dispatcher, telemetry};
 
   esp32::startWifiAp();
   runtime.start();

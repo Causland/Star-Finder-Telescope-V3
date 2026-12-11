@@ -120,8 +120,9 @@ review; change freely.
 - **Execution model, chosen:** one loop per core. Core 0 runs the network task (the
   network loop, beside Wi-Fi and TCP/IP); core 1 runs the control task (the fixed-rate
   control tick). Intents cross to core 1 in one queue, results of network
-  requests cross back in another, and the link state is an atomic the control task reads
-  each tick. Details and constraints in 02.
+  requests cross back in another, the link state is an atomic the control task reads
+  each tick, and each tick's snapshot is copied to the network task under a spinlock for
+  telemetry. Details and constraints in 02.
 - **Considered:** a single thread running a round-robin schedule of non-blocking steps;
   the same with C++ coroutines; a small set of threads per module (V2's approach). Two
   cores need at least one FreeRTOS task each anyway, so "single thread" became one loop
@@ -307,8 +308,8 @@ review; change freely.
   (snapshots, intents, results), never references to each other; config reaches each
   component by value (`apply(section)`); I/O lives in thin shells with no decisions.
   Safety decisions are centralized in the supervisor as per-axis permits. New
-  interfaces `FirmwareUpdateTarget`, `LogSource`, and `SystemInfo` keep OTA, log
-  forwarding, and telemetry free of ESP-IDF.
+  interfaces `FirmwareUpdateTarget` and `LogSource` keep OTA and log forwarding free of
+  ESP-IDF; free heap, the one platform figure telemetry needs, is passed in as a value.
 - **Considered:** components holding references to each other and reading the clock
   and config directly (simpler wiring, but most logic testable only through
   integration tests).

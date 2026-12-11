@@ -4,6 +4,7 @@
 #include "esp32/runtime.hpp"
 
 #include <esp_log.h>
+#include <esp_system.h>
 #include <esp_timer.h>
 #include <freertos/task.h>
 
@@ -94,9 +95,10 @@ uint64_t nowUs()
 
 } // namespace
 
-Runtime::Runtime(core::ControlLoop& loop, ControlHooks& hooks, core::CommandDispatcher& dispatcher)
+Runtime::Runtime(core::ControlLoop& loop, ControlHooks& hooks, core::CommandDispatcher& dispatcher,
+                 core::Telemetry& telemetry)
     : m_loop{loop}, m_hooks{hooks}, m_dispatcher{dispatcher}, m_network{m_server, dispatcher},
-      m_runner{loop}
+      m_publisher{m_server, telemetry, m_sender}, m_runner{loop}
 {
 }
 
@@ -114,6 +116,12 @@ void Runtime::start()
   {
     ESP_LOGE(TAG, "listen on port %u: %s", static_cast<unsigned>(runtime::COMMAND_PORT),
              std::strerror(listening.error()));
+    std::abort();
+  }
+
+  if (const std::expected<void, int> opened{m_sender.open()}; !opened)
+  {
+    ESP_LOGE(TAG, "open the UDP socket: %s", std::strerror(opened.error()));
     std::abort();
   }
 
@@ -187,11 +195,26 @@ void Runtime::runNetwork()
       }
     }
     m_link.store(m_network.snapshot().state);
+    publishTelemetry(now);
   }
 }
 
+void Runtime::publishTelemetry(uint64_t nowUs)
+{
+  if (!m_publisher.due(nowUs))
+  {
+    return;
+  }
+  portENTER_CRITICAL(&m_snapshotLock);
+  m_telemetrySnapshot = m_published;
+  portEXIT_CRITICAL(&m_snapshotLock);
+  m_publisher.publish(m_telemetrySnapshot, m_network.snapshot(), esp_get_free_heap_size());
+}
+
 /// @details A result that does not fit the results queue is dropped. That cannot happen: one
-/// network request is in flight at a time, and local results never go to the queue.
+/// network request is in flight at a time, and local results never go to the queue. The snapshot
+/// crosses under a spinlock rather than in a queue because it is not trivially copyable; the
+/// network task holds the lock only for a copy, so the tick never waits on the network.
 void Runtime::runControl()
 {
   TickType_t wake{xTaskGetTickCount()};
@@ -213,6 +236,9 @@ void Runtime::runControl()
         (void)xQueueSend(m_results, &queued, 0);
       }
     }
+    portENTER_CRITICAL(&m_snapshotLock);
+    m_published = m_loop.snapshot();
+    portEXIT_CRITICAL(&m_snapshotLock);
     m_hooks.ticked(m_loop.snapshot(), results);
   }
 }
