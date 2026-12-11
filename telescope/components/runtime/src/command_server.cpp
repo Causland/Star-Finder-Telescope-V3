@@ -79,6 +79,7 @@ std::expected<void, int> CommandServer::listen(uint16_t port)
   return {};
 }
 
+// cppcheck-suppress unusedFunction ; used by the host tests, so unused in the firmware build.
 uint16_t CommandServer::port() const
 {
   return m_port;
@@ -207,6 +208,7 @@ void CommandServer::closeClient()
   m_outSent = 0;
 }
 
+// cppcheck-suppress unusedFunction ; used by the host tests, so unused in the firmware build.
 std::optional<uint32_t> CommandServer::clientAddress() const
 {
   if (m_clientFd < 0)

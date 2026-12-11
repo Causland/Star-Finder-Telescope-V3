@@ -57,6 +57,7 @@ std::optional<core::Intent_t> NetworkLoop::step(uint64_t nowUs,
 
 void NetworkLoop::busy(uint64_t nowUs)
 {
+  // cppcheck-suppress ignoredReturnValue ; false positive: it initializes `response`.
   const starfinder_Response response{m_dispatcher.busy(nowUs)};
   if (m_inFlightConnection == m_connection)
   {

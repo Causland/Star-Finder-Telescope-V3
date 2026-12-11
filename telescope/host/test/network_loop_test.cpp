@@ -134,6 +134,7 @@ public:
   /// Sends one request frame.
   ///
   /// @param[in] req the request.
+  // cppcheck-suppress functionStatic ; false positive: it calls the non-static overload.
   void send(const starfinder_Request& req) { send(frameOf(req)); }
 
   /// Reads one response frame, waiting up to the read timeout.

@@ -14,9 +14,11 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <optional>
 #include <vector>
 
@@ -87,10 +89,7 @@ protected:
                                      })};
     m_nowUs += 10'000;
     std::vector<uint32_t> tags;
-    for (const auto& r : results)
-    {
-      tags.push_back(r.tag);
-    }
+    std::ranges::transform(results, std::back_inserter(tags), &core::IntentResult_t::tag);
     return tags;
   }
 

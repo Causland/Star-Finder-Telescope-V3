@@ -22,12 +22,18 @@ for build in host esp32; do
   mkdir -p "${out}/${build}-cache"
   failed=0
   # Check project sources only: ignore ESP-IDF, fetched dependencies, and generated files.
+  # The googletest library defines the TEST macros, which cppcheck otherwise reports as syntax
+  # errors; the tests they define are called by GoogleTest, so they look unused.
+  # Cached results ignore changes to these options: delete ${out}/*-cache after editing them.
   cppcheck --enable=all \
+           --check-level=exhaustive \
            --std=c++26 \
+           --library=googletest \
            --inline-suppr \
            --suppress=missingIncludeSystem \
            --suppress=unmatchedSuppression \
            --suppress='*:*/_deps/*' \
+           --suppress='unusedFunction:*host/test/*_test.cpp' \
            ${IDF_PATH:+--suppress="*:${IDF_PATH}/*"} \
            ${IDF_PATH:+-i"${IDF_PATH}"} \
            -ibuild -imanaged_components \

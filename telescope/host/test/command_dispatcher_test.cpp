@@ -234,6 +234,7 @@ TEST_F(CommandDispatcherTest, AcceptedResultIsAccepted)
 TEST_F(CommandDispatcherTest, HelloFirstRejectsAndCounts)
 {
   core::CommandDispatcher dispatcher{"v"};
+  // cppcheck-suppress ignoredReturnValue ; false positive: it initializes `response`.
   const starfinder_Response response{dispatcher.helloFirst(42)};
   EXPECT_EQ(response.which_result, starfinder_Response_rejected_tag);
   EXPECT_EQ(response.result.rejected.reason, starfinder_RejectReason_REJECT_REASON_HELLO_FIRST);
@@ -469,14 +470,14 @@ TEST_F(CommandDispatcherTest, AppendBecomesAnIntentWithDoublePoints)
   const auto intent{as<core::TrajectoryAppendIntent_t>(bodyOf(queued(700, req)))};
 
   ASSERT_TRUE(intent);
-  const core::TrajectoryAppendIntent_t append{intent.value_or(core::TrajectoryAppendIntent_t{})};
-  EXPECT_EQ(append.id, 7U);
-  EXPECT_EQ(append.count, 2U);
-  EXPECT_EQ(append.points[0].azDeg, 10.5);
-  EXPECT_EQ(append.points[0].elDeg, 45.25);
-  EXPECT_EQ(append.points[1].tUs, 2'000'000U);
-  EXPECT_EQ(append.points[1].azDeg, 11.0);
-  EXPECT_EQ(append.points[1].elDeg, 45.5);
+  const core::TrajectoryAppendIntent_t body{intent.value_or(core::TrajectoryAppendIntent_t{})};
+  EXPECT_EQ(body.id, 7U);
+  EXPECT_EQ(body.count, 2U);
+  EXPECT_EQ(body.points[0].azDeg, 10.5);
+  EXPECT_EQ(body.points[0].elDeg, 45.25);
+  EXPECT_EQ(body.points[1].tUs, 2'000'000U);
+  EXPECT_EQ(body.points[1].azDeg, 11.0);
+  EXPECT_EQ(body.points[1].elDeg, 45.5);
   EXPECT_TRUE(m_dispatcher.inFlight());
 }
 

@@ -3,6 +3,7 @@
 
 #include "core/trajectory/trajectory_executor.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -62,12 +63,10 @@ RequestResult TrajectoryExecutor::append(uint64_t nowUs, uint32_t id,
     return {};
   }
 
-  for (const TrajectoryPoint_t& point : points)
+  if (std::ranges::any_of(points,
+                          [nowUs](const TrajectoryPoint_t& point) { return point.tUs <= nowUs; }))
   {
-    if (point.tUs <= nowUs)
-    {
-      return std::unexpected{RejectReason::POINT_IN_PAST};
-    }
+    return std::unexpected{RejectReason::POINT_IN_PAST};
   }
   for (std::size_t i{1}; i < points.size(); ++i)
   {

@@ -72,8 +72,9 @@ protected:
   void tick() { m_nowUs += TICK_US; }
 
   test::FakePulseCapture m_capture; ///< Feedback the axis reads.
-  test::FakePwmOutput m_pwm;        ///< Output the axis drives.
-  uint64_t m_nowUs{1'000};          ///< Current telescope time, in µs.
+  // cppcheck-suppress unusedStructMember ; false positive: the TEST_F bodies use it.
+  test::FakePwmOutput m_pwm; ///< Output the axis drives.
+  uint64_t m_nowUs{1'000};   ///< Current telescope time, in µs.
 };
 
 } // namespace
