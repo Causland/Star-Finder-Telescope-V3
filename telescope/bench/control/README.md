@@ -181,7 +181,10 @@ Without a Wi-Fi client, run `link up` first. Checks 1–12 assume a forced eleva
 | Health | Free heap 125 752 bytes, steady; 0 UDP drops; 0 tick overruns |
 | Fault | The azimuth feedback dropout was reported throughout as `MODE_FAULT`, `KIND_FEEDBACK_LOST`, `AXIS_AZ` |
 
-Network task stack with telemetry: not measured yet.
+Network task stack, measured with a temporary `uxTaskGetStackHighWaterMark` log over the same
+run: 6 996 of 20 480 bytes never used (13.2 KiB peak, as the client connected and telemetry
+started), so `NETWORK_STACK` keeps its size. The deeper path seen before, a `TrajectoryAppend`
+(about 14.5 KiB), was not measured with telemetry: the azimuth fault blocks `--motion`.
 
 ## Measured (2026-12-06, real elevation)
 
