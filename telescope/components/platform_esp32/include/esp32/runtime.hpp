@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "core/config/config_store.hpp"
 #include "core/control/control_loop.hpp"
 #include "core/dispatch/command_dispatcher.hpp"
 #include "core/link_state.hpp"
@@ -72,10 +73,12 @@ public:
   /// @param[in] dispatcher the request handler; used only by the network task.
   /// @param[in] telemetry paces and builds the telemetry messages; used only by the network
   ///            task.
+  /// @param[in] config the config store; its boot-time network values are read here, then it
+  ///            is used only by the network task.
   ///
-  /// All four must outlive the runtime.
+  /// All five must outlive the runtime.
   Runtime(core::ControlLoop& loop, ControlHooks& hooks, core::CommandDispatcher& dispatcher,
-          core::Telemetry& telemetry);
+          core::Telemetry& telemetry, core::ConfigStore& config);
   Runtime(const Runtime&) = delete;
   Runtime& operator=(const Runtime&) = delete;
   Runtime(Runtime&&) = delete;

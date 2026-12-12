@@ -130,27 +130,36 @@ review; change freely.
 - The loops are portable (`runtime`); tasks, queues, and pinning live in `platform_esp32`,
   so the simulator runs the same loops without them.
 
-### D15. Persistent JSON config on the telescope — Decided
+### D15. Persistent protobuf config on the telescope — Decided
 
 - **Chosen:** tunable parameters (PID gains, calibration, gear ratios, limits, rates)
-  defined once in a firmware parameter table (type, default, hard bounds,
-  live/reboot); stored as a single JSON blob in ESP-IDF NVS behind a
-  `SettingsStore` interface; `ConfigGet` returns JSON, `ConfigSet` merges, validates,
-  and applies live where possible (saving is separate, see D20); `ConfigReset`
-  restores defaults.
-  Compiled-in defaults if nothing valid is stored. Hard safety bounds stay compiled
-  in; config can only tighten them.
+  defined once in a firmware parameter table (hard bounds, live/reboot) over a
+  protobuf `Config` message (`proto/config.proto`), which is both the wire format of
+  `ConfigGet`/`ConfigSet` and the blob stored in ESP-IDF NVS behind a `SettingsStore`
+  interface (one key). `ConfigGet` returns the whole `Config`; `ConfigSet` takes a
+  partial one (field presence says what changes), merges, validates, and applies live
+  where possible (saving is separate, see D20); `ConfigReset` restores defaults.
+  Compiled-in defaults, from the composition root, if nothing valid is stored. Hard
+  safety bounds stay compiled in; config can only tighten them.
 - **Considered:**
   - compile-time constants (every tuning change needs an OTA update);
+  - JSON blob in NVS (the first choice): readable, but cJSON allocates on every parse
+    (breaks the no-heap rule) and left ESP-IDF 6 for the component registry, and the
+    document (~2.5 KB) is several times the protobuf's size; a non-allocating tokenizer
+    still leaves the serializer to write;
+  - flat `key=value` text (tiny parser, but an invented format the ground station must
+    also implement, as large as JSON);
   - JSON file on LittleFS (extra component, ~20–30 KB code, its own partition; no
     other use for a filesystem, since camera captures stream from the ArduCAM FIFO);
   - NVS with one key per parameter (multi-key updates are not atomic across a power
-    cut);
-  - protobuf blob in NVS (compact, but not readable when debugging and differs from
-    the wire JSON).
-- **Why:** tune at runtime against live telemetry; OTA only for software changes. NVS
-  is already required by Wi-Fi, so storage adds no dependency. The simulator
-  implements `SettingsStore` with a file.
+    cut).
+- **Why:** tune at runtime against live telemetry; OTA only for software changes.
+  Protobuf is already in both toolchains (nanopb, prost), has a fixed size known at
+  build time and no heap, and handles version skew: a stored blob from another build
+  loads, unknown fields skipped and missing ones defaulted. The costs: the stored blob
+  is not readable text, and a parameter appears in three places (proto field, section
+  struct, table row). NVS is already required by Wi-Fi, so storage adds no dependency.
+  The simulator implements `SettingsStore` with a file.
 
 ### D16. Unlimited azimuth rotation — Decided
 

@@ -154,13 +154,18 @@ Loads and saves the configuration as one opaque blob.
 
 ```cpp
 class SettingsStore {
-  virtual std::optional<std::string> load() = 0;   // nullopt: nothing stored / read error
-  virtual Status save(std::string_view blob) = 0;  // atomic: old or new, never partial
+  // Bytes read into `buffer`; none: nothing stored, too large, or read error.
+  virtual std::optional<std::size_t> load(std::span<std::byte> buffer) = 0;
+  // Atomic: old or new, never partial. Error: a platform code for the log.
+  virtual std::expected<void, int> save(std::span<const std::byte> blob) = 0;
 };
 ```
 
-- **ESP32:** one NVS key. **Sim:** a file, which a scenario can pre-populate.
-- **Fake:** in-memory string; can be set to fail `save` or return corrupt text.
+- **ESP32:** `esp32::NvsSettingsStore`, one NVS blob (namespace `telescope`, key
+  `config`); logs each save's size and time. **Sim:** a file, which a scenario can
+  pre-populate.
+- **Fake:** `test::FakeSettingsStore`, in-memory bytes; can be set to fail `save` or
+  hold garbage.
 
 ## FirmwareUpdateTarget
 

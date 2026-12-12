@@ -96,9 +96,10 @@ uint64_t nowUs()
 } // namespace
 
 Runtime::Runtime(core::ControlLoop& loop, ControlHooks& hooks, core::CommandDispatcher& dispatcher,
-                 core::Telemetry& telemetry)
-    : m_loop{loop}, m_hooks{hooks}, m_dispatcher{dispatcher}, m_network{m_server, dispatcher},
-      m_publisher{m_server, telemetry, m_sender}, m_runner{loop}
+                 core::Telemetry& telemetry, core::ConfigStore& config)
+    : m_loop{loop}, m_hooks{hooks}, m_dispatcher{dispatcher},
+      m_network{m_server, dispatcher, config.current().network.linkSilenceTimeoutUs},
+      m_publisher{m_server, telemetry, m_sender, config}, m_runner{loop}
 {
 }
 

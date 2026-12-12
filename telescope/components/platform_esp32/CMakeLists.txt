@@ -7,6 +7,7 @@ idf_component_register(SRCS src/gpio_digital_input.cpp
                             src/mcpwm_pulse_capture.cpp
                             src/mcpwm_pwm_output.cpp
                             src/mpu6050.cpp
+                            src/nvs_settings_store.cpp
                             src/qmc5883p.cpp
                             src/runtime.cpp
                             src/wifi_ap.cpp

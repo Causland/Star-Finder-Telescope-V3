@@ -8,7 +8,6 @@
 #include <esp_log.h>
 #include <esp_netif.h>
 #include <esp_wifi.h>
-#include <nvs_flash.h>
 #include <sdkconfig.h>
 
 #include <algorithm>
@@ -45,27 +44,11 @@ static_assert(!SSID.empty() && SSID.size() <= sizeof(wifi_ap_config_t::ssid),
 static_assert(PASSWORD.size() < sizeof(wifi_ap_config_t::password),
               "CONFIG_TELESCOPE_WIFI_PASSWORD must be at most 63 characters");
 
-// NOLINTBEGIN(misc-const-correctness): ESP_ERROR_CHECK declares a non-const local.
-
-/// Start NVS, which the Wi-Fi driver keeps calibration data in. A partition that is full or
-/// from a newer NVS format is erased and started again.
-void startNvs()
-{
-  esp_err_t err{nvs_flash_init()};
-  if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND)
-  {
-    ESP_LOGW(TAG, "erasing NVS: %s", esp_err_to_name(err));
-    ESP_ERROR_CHECK(nvs_flash_erase());
-    err = nvs_flash_init();
-  }
-  ESP_ERROR_CHECK(err);
-}
-
 } // namespace
 
+// NOLINTBEGIN(misc-const-correctness): ESP_ERROR_CHECK declares a non-const local.
 void startWifiAp()
 {
-  startNvs();
   ESP_ERROR_CHECK(esp_netif_init());
   ESP_ERROR_CHECK(esp_event_loop_create_default());
   // The default access point interface is 192.168.4.1/24 with a DHCP server.

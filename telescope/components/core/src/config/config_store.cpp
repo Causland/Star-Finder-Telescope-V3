@@ -12,6 +12,22 @@
 namespace core
 {
 
+const char* sourceName(ConfigSource source)
+{
+  switch (source)
+  {
+  case ConfigSource::STORED:
+    return "STORED";
+  case ConfigSource::NOTHING_STORED:
+    return "NOTHING_STORED";
+  case ConfigSource::UNREADABLE:
+    return "UNREADABLE";
+  case ConfigSource::INVALID:
+    return "INVALID";
+  }
+  return "UNKNOWN"; // unreachable: every value handled
+}
+
 ConfigStore::ConfigStore(const Config_t& defaults, SettingsStore& settings)
     : m_defaults{defaults}, m_settings{settings}, m_boot{load()}, m_current{m_boot}
 {
@@ -63,6 +79,7 @@ void ConfigStore::discard()
 
 std::expected<void, int> ConfigStore::save()
 {
+  // cppcheck-suppress ignoredReturnValue ; false positive: it initializes `wire`.
   const starfinder_Config wire{toWire(m_current)};
   pb_ostream_t stream{pb_ostream_from_buffer(m_blob.data(), m_blob.size())};
   // The buffer holds the largest Config, so encoding cannot fail.

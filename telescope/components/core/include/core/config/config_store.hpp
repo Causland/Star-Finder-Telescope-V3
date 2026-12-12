@@ -25,6 +25,13 @@ enum class ConfigSource : uint8_t
   INVALID,        ///< Defaults: a stored value breaks a bound or rule (`invalidField()`).
 };
 
+/// The name of a config source, for the boot log.
+///
+/// @param[in] source the source.
+///
+/// @return its enumerator's name, such as "NOTHING_STORED".
+[[nodiscard]] const char* sourceName(ConfigSource source);
+
 /// What telemetry reports about the configuration.
 struct ConfigSnapshot_t
 {

@@ -47,8 +47,9 @@ Order within a tick:
 4. **Apply decisions.** For each accepted intent, call its second owner in a fixed
    order: manual control (`set`/`clear`), focus control (`set`), OTA (`start`). An
    accepted `SaveConfig` has no second owner in the tick: the dispatcher writes the
-   config when the result reaches it, so the flash write stays out of the tick. The second owner's result is the response; a refusal by
-   the supervisor is the response without calling it. Then apply the clear flags
+   config when the result reaches it, so the flash write stays out of the tick. The
+   second owner's result is the response; a refusal by the supervisor is the response
+   without calling it. Then apply the clear flags
    (executor `clear()`, focus `clear()`). Every result is stamped with this tick's
    `now` and goes back through its reply slot.
 5. **Select setpoint source by mode:** Trajectory → executor `setpoint(now)`;
@@ -60,7 +61,8 @@ Order within a tick:
 8. **Write outputs.** Each axis writes `PwmOutput` (pulse or `stop()`).
 9. **Publish snapshots.** One consistent set: `SupervisorOutputs_t`, three
    `AxisSnapshot_t`s, `TrajectorySnapshot_t`, `ImuSnapshot_t`, manual and focus state,
-   config snapshot (including the serialized JSON for `ConfigGet`), tick overruns.
+   tick overruns. The config is not in the set: the [config store](config-store.md)
+   lives on the network task and answers `ConfigGet` itself.
 
 **Inputs:**
 
@@ -119,8 +121,7 @@ Details the steps above leave open:
   three hand-offs, and whichever execution model is chosen only has to make these
   safe (e.g. a lock-free queue and double-buffered snapshots):
   - **intents in:** `submit` into the intent queue, results back through reply slots;
-  - **snapshots out:** the published set (step 9), including the config JSON that
-    `ConfigGet` reads;
+  - **snapshots out:** the published set (step 9);
   - **snapshots in:** the latest snapshots of components outside the tick (link, OTA),
     read once in step 2.
 

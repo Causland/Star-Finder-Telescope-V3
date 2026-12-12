@@ -277,8 +277,8 @@ TEST_F(TelemetryTest, LongVersionIsTruncated)
 {
   const core::Telemetry telemetry{std::string(60, 'x'), 10.0F};
 
-  // cppcheck-suppress ignoredReturnValue ; false positive: it initializes `message`.
   const starfinder_Telemetry message{
+      // cppcheck-suppress ignoredReturnValue ; false positive: it initializes `message`.
       telemetry.assemble(m_control, m_link, m_config, m_freeHeapBytes)};
 
   EXPECT_EQ(std::string_view{message.system.firmware_version}, std::string(47, 'x'));

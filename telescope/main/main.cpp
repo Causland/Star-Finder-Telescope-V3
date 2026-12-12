@@ -2,6 +2,8 @@
 /// ESP32 entry point and composition root.
 
 #include "core/axis/axis.hpp"
+#include "core/config/config.hpp"
+#include "core/config/config_store.hpp"
 #include "core/control/control_loop.hpp"
 #include "core/dispatch/command_dispatcher.hpp"
 #include "core/link_state.hpp"
@@ -13,6 +15,7 @@
 #include "esp32/mcpwm_pulse_capture.hpp"
 #include "esp32/mcpwm_pwm_output.hpp"
 #include "esp32/mpu6050.hpp"
+#include "esp32/nvs_settings_store.hpp"
 #include "esp32/qmc5883p.hpp"
 #include "esp32/runtime.hpp"
 #include "esp32/wifi_ap.hpp"
@@ -50,8 +53,8 @@ constexpr int I2C_SCL{22};
 /// MCPWM group shared by every axis.
 constexpr int MCPWM_GROUP{0};
 
-// Provisional configuration: the servo bench calibration on every axis (gear ratio 1). The
-// config store's defaults replace these.
+// Provisional defaults: the servo bench calibration on every axis (gear ratio 1). The config
+// store boots from what was saved, or from these when nothing valid is stored.
 
 /// Every axis: the bench servo (see bench/common/include/bench/bench.hpp).
 constexpr core::AxisConfig_t AXIS_CONFIG{
@@ -75,7 +78,7 @@ constexpr core::AxisConfig_t AXIS_CONFIG{
 /// Shaper settle tolerance: the hold band.
 constexpr core::ShaperConfig_t SHAPER_CONFIG{.settleToleranceDeg = AXIS_CONFIG.holdBandDeg};
 
-/// Control loop configuration (bench values, provisional).
+/// Control loop defaults (bench values, provisional).
 constexpr core::ControlLoopConfig_t CONFIG{
     .supervisor = {.horizonLimitDeg = 10.0,
                    .horizonHysteresisDeg = 2.0,
@@ -87,6 +90,12 @@ constexpr core::ControlLoopConfig_t CONFIG{
     .imu = {.gravityToleranceG = 0.1, .filterTimeConstantUs = 100'000, .staleTimeoutUs = 200'000},
     .axes = {AXIS_CONFIG, AXIS_CONFIG, AXIS_CONFIG},
     .shapers = {SHAPER_CONFIG, SHAPER_CONFIG, SHAPER_CONFIG},
+};
+
+/// Every tunable's default: the control loop's, plus the network side's boot values.
+constexpr core::Config_t DEFAULTS{
+    .control = CONFIG,
+    .network = {.telemetryRateHz = 10.0F, .linkSilenceTimeoutUs = 3'000'000},
 };
 
 /// Name of a mode, for logging.
@@ -139,6 +148,19 @@ extern "C" void app_main()
   const char* version = esp_app_get_description()->version;
   ESP_LOGI(TAG, "Telescope firmware %s", version);
 
+  esp32::startNvs();
+  static esp32::NvsSettingsStore settings;
+  static core::ConfigStore config{DEFAULTS, settings};
+  if (const auto& field{config.invalidField()})
+  {
+    ESP_LOGW(TAG, "config: %s (%s), booting on defaults",
+             core::sourceName(config.snapshot().source), field->data());
+  }
+  else
+  {
+    ESP_LOGI(TAG, "config: %s", core::sourceName(config.snapshot().source));
+  }
+
   static esp32::McpwmPwmOutput azPwm{pins::AZ_CONTROL, MCPWM_GROUP};
   static esp32::McpwmPwmOutput elPwm{pins::EL_CONTROL, MCPWM_GROUP};
   static esp32::McpwmPwmOutput focusPwm{pins::FOCUS_CONTROL, MCPWM_GROUP};
@@ -186,7 +208,7 @@ extern "C" void app_main()
   }
   imu.start();
 
-  static core::ControlLoop loop{CONFIG,
+  static core::ControlLoop loop{config.current().control,
                                 {.az = {.capture = azCapture, .pwm = azPwm},
                                  .el = {.capture = elCapture, .pwm = elPwm},
                                  .focus = {.capture = focusCapture, .pwm = focusPwm},
@@ -196,9 +218,9 @@ extern "C" void app_main()
                                  .focusHigh = focusHigh,
                                  .imu = imu}};
   static MainHooks hooks;
-  static core::Telemetry telemetry{version};
-  static core::CommandDispatcher dispatcher{version, telemetry};
-  static esp32::Runtime runtime{loop, hooks, dispatcher, telemetry};
+  static core::Telemetry telemetry{version, config.current().network.telemetryRateHz};
+  static core::CommandDispatcher dispatcher{version, telemetry, config};
+  static esp32::Runtime runtime{loop, hooks, dispatcher, telemetry, config};
 
   esp32::startWifiAp();
   runtime.start();

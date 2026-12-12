@@ -188,4 +188,13 @@ TEST_F(ConfigStoreTest, FailedSaveKeepsUnsaved)
   EXPECT_DOUBLE_EQ(kp(store, core::AZ), 0.02);
 }
 
+TEST(ConfigSource, NamesForTheBootLog)
+{
+  EXPECT_EQ(std::string_view{core::sourceName(core::ConfigSource::STORED)}, "STORED");
+  EXPECT_EQ(std::string_view{core::sourceName(core::ConfigSource::NOTHING_STORED)},
+            "NOTHING_STORED");
+  EXPECT_EQ(std::string_view{core::sourceName(core::ConfigSource::UNREADABLE)}, "UNREADABLE");
+  EXPECT_EQ(std::string_view{core::sourceName(core::ConfigSource::INVALID)}, "INVALID");
+}
+
 } // namespace

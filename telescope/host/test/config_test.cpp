@@ -75,6 +75,7 @@ TEST(Config, WireRoundTripKeepsEveryValue)
 
 TEST(Config, ToWireMarksEveryFieldPresent)
 {
+  // cppcheck-suppress ignoredReturnValue ; false positive: it initializes `wire`.
   const starfinder_Config wire{core::toWire(test::validConfig())};
   EXPECT_TRUE(wire.has_az);
   EXPECT_TRUE(wire.az.has_feedback);

@@ -236,6 +236,8 @@ constexpr std::tuple AXIS_PARAMS{
 };
 
 // The rows of the single sections, in the wire message's field order.
+// The accessors are generic: merge and toWire call them on non-const arguments.
+// cppcheck-suppress-begin constParameterReference
 constexpr std::tuple GLOBAL_PARAMS{
     // Tighten only: the upper bound is the loosest allowed.
     Param{.name = "supervisor.horizon_limit_deg",
@@ -324,6 +326,7 @@ constexpr std::tuple GLOBAL_PARAMS{
                             w.network.link_silence_timeout_us);
           }},
 };
+// cppcheck-suppress-end constParameterReference
 
 /// Call `visit(param, axis, prefix)` for every row, per-axis rows once per axis, in the wire
 /// message's field order, until it returns true.
@@ -355,11 +358,8 @@ bool forEachParam(const Visit& visit)
 consteval std::size_t longestPath()
 {
   std::size_t longest{};
-  std::size_t longestAxis{};
-  for (const std::string_view name : AXIS_NAMES)
-  {
-    longestAxis = std::max(longestAxis, name.size() + 1);
-  }
+  const std::size_t longestAxis{std::ranges::max(AXIS_NAMES, {}, &std::string_view::size).size() +
+                                1};
   std::apply([&](const auto&... param)
              { ((longest = std::max(longest, longestAxis + param.name.size())), ...); },
              AXIS_PARAMS);

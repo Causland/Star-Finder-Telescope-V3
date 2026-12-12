@@ -60,8 +60,9 @@ The schemas in `proto/` are authoritative; this section summarizes them.
   trajectory (`abort trajectory first`).
 - `Focus` — jog or go-to axis angle.
 - `CameraConfig`, `LiveView` (on/off/rate), `Capture`
-- `ConfigGet` — returns the full effective configuration (JSON).
-- `ConfigSet` — full or partial JSON; validated and applied live (RAM only).
+- `ConfigGet` — returns the full effective configuration (`Config` message).
+- `ConfigSet` — a partial `Config` (only the fields to change); validated and applied
+  live (RAM only), or rejected whole naming the field.
 - `ConfigSave` — write the current config to NVS; refused while an axis is moving.
 - `ConfigReset` — restore compiled-in defaults (RAM; `ConfigSave` to persist).
 - `ClearFault`
@@ -88,9 +89,11 @@ owning component (e.g. `abort trajectory first`, `axes moving`). Owners per comm
 
 Field-by-field sources: [core/telemetry.md](core/telemetry.md#field-table).
 
-The configuration itself is a JSON document carried as a string field inside the
-protobuf `ConfigGet`/`ConfigSet` messages. It is the same text the telescope stores;
-protobuf still frames and versions the command.
+The configuration itself is the protobuf `Config` message (`proto/config.proto`),
+carried inside `ConfigGet`/`ConfigSet` and their replies. It is the same message the
+telescope stores in NVS. Every scalar is `optional`, so a partial `ConfigSet` says
+which fields it changes; a rejection names the first bad field by its path
+(`az.pid.kp`).
 
 ## Link loss
 

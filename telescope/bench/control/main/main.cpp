@@ -11,6 +11,8 @@
 #include "bench/csv_printer.hpp"
 #include "core/axis/axis.hpp"
 #include "core/axis_id.hpp"
+#include "core/config/config.hpp"
+#include "core/config/config_store.hpp"
 #include "core/control/control_loop.hpp"
 #include "core/dispatch/command_dispatcher.hpp"
 #include "core/hw/digital_input.hpp"
@@ -32,6 +34,7 @@
 #include "esp32/mcpwm_pulse_capture.hpp"
 #include "esp32/mcpwm_pwm_output.hpp"
 #include "esp32/mpu6050.hpp"
+#include "esp32/nvs_settings_store.hpp"
 #include "esp32/qmc5883p.hpp"
 #include "esp32/runtime.hpp"
 #include "esp32/wifi_ap.hpp"
@@ -72,7 +75,7 @@ constexpr int EL_HIGH_SWITCH_GPIO{33};
 /// Feedback 360 period (datasheet), in µs.
 constexpr uint32_t FEEDBACK_PERIOD_US{1100};
 
-/// Bench configuration: every axis is the bench servo. Caps are shaft degrees: az as the
+/// Bench defaults: every axis is the bench servo. Caps are shaft degrees: az as the
 /// servo bench default; el and focus slower, so they are easy to tell apart in the CSV.
 constexpr core::ControlLoopConfig_t CONFIG{
     .supervisor = {.horizonLimitDeg = 10.0,
@@ -85,6 +88,12 @@ constexpr core::ControlLoopConfig_t CONFIG{
     .imu = {.gravityToleranceG = 0.1, .filterTimeConstantUs = 100'000, .staleTimeoutUs = 200'000},
     .axes = {AXIS_CONFIG, AXIS_CONFIG, AXIS_CONFIG},
     .shapers = {SHAPER_CONFIG, SHAPER_CONFIG, SHAPER_CONFIG},
+};
+
+/// Every tunable's default: the control loop's, plus the network side's boot values.
+constexpr core::Config_t DEFAULTS{
+    .control = CONFIG,
+    .network = {.telemetryRateHz = 10.0F, .linkSilenceTimeoutUs = 3'000'000},
 };
 
 /// Start of a `track` or `point` trajectory after the command, in µs: time for the
@@ -326,10 +335,11 @@ public:
   /// @param[in] servos the az and el servo drivers.
   /// @param[in] i2cBus the bus the accelerometer and magnetometer are on.
   /// @param[in] mounting how those sensors are mounted.
+  /// @param[in] config the loaded config store; must outlive the bench.
   Bench(const bench::BenchServos& servos, i2c_master_bus_handle_t i2cBus,
-        const esp32::ImuMounting_t& mounting)
+        const esp32::ImuMounting_t& mounting, core::ConfigStore& config)
       : m_accel{i2cBus}, m_mag{i2cBus}, m_imuReader{m_accel, m_mag, mounting},
-        m_loop{CONFIG,
+        m_loop{config.current().control,
                {.az = {.capture = servos.az.capture, .pwm = servos.az.pwm},
                 .el = {.capture = servos.el.capture, .pwm = servos.el.pwm},
                 .focus = {.capture = m_focusServo, .pwm = m_focusServo},
@@ -338,9 +348,9 @@ public:
                 .focusLow = m_open,
                 .focusHigh = m_open,
                 .imu = m_imu}},
-        m_telemetry{esp_app_get_description()->version},
-        m_dispatcher{esp_app_get_description()->version, m_telemetry},
-        m_runtime{m_loop, *this, m_dispatcher, m_telemetry}
+        m_telemetry{esp_app_get_description()->version, config.current().network.telemetryRateHz},
+        m_dispatcher{esp_app_get_description()->version, m_telemetry, config},
+        m_runtime{m_loop, *this, m_dispatcher, m_telemetry, config}
   {
   }
 
@@ -802,9 +812,21 @@ private:
 /// ESP-IDF application entry point.
 extern "C" void app_main()
 {
+  esp32::startNvs();
+  static esp32::NvsSettingsStore settings;
+  static core::ConfigStore config{DEFAULTS, settings};
+  if (const auto& field{config.invalidField()})
+  {
+    std::printf("config: %s (%s), booting on defaults\n",
+                core::sourceName(config.snapshot().source), field->data());
+  }
+  else
+  {
+    std::printf("config: %s\n", core::sourceName(config.snapshot().source));
+  }
   static Bench app{bench::startServoDrivers(),
                    esp32::startI2cBus(bench::I2C_SDA_GPIO, bench::I2C_SCL_GPIO),
-                   esp32::imuMountingFromConfig()};
+                   esp32::imuMountingFromConfig(), config};
   app.start();
   std::printf("Control-loop bench ready: az servo on GPIO %d/%d, el servo on GPIO %d/%d; "
               "focus virtual. Type 'help'.\n",

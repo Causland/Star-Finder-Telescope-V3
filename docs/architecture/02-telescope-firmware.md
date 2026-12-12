@@ -94,7 +94,7 @@ owned state, contract, invariants, variation points, methodology, and testing.
 | **IMU** | Samples magnetometer + accelerometer; exposes raw (calibrated-units) readings. One piece of orientation math on board: tube elevation from the gravity vector, used only by the safety supervisor for the horizon limit (see Safety rules). Everything else is done on the ground. |
 | **Camera service** | Live-view mode (small JPEG frames, best effort) and capture mode (full-resolution still, reliable transfer); sensor settings. |
 | **Log forwarder** | Forwards log lines from `LogSource` over the link (V2 feature); drops the oldest when its queue is full and counts drops. |
-| **Config store** | Loads, validates, persists, and serves the JSON configuration (see Configuration below). |
+| **Config store** | Loads, validates, persists, and serves the configuration (a protobuf `Config`) (see Configuration below). |
 | **OTA** | Receives a firmware image streamed by the ground station over TCP, writes it through `FirmwareUpdateTarget` (ESP-IDF's `esp_ota_ops` on the ESP32, which validates the image and its built-in SHA-256), checks it against the size and hash announced in `OtaBegin`, switches partitions, reboots. With app rollback enabled, the new image must confirm itself healthy (e.g. once the ground station connects) or the bootloader reverts to the previous one (V2 feature, reworked). |
 
 ## Operating modes
@@ -153,28 +153,31 @@ slew-rate and acceleration caps, focus speeds, telemetry rate, camera defaults.
 Anything a module would otherwise hard-code as a tunable belongs here.
 
 **Parameter table (source of truth).** The firmware defines every parameter once:
-name, type, default, hard bounds, and whether it applies live or after reboot. The
-table drives defaults, validation, JSON generation, and parsing.
+its field path, hard bounds, and whether it applies live or after reboot. The table
+drives validation, merging, and conversion to the wire message. Defaults come from
+the composition root.
 
-**Storage.** The whole config is stored as **one JSON blob in ESP-IDF NVS**, behind
-the `SettingsStore` interface. NVS is already required by the Wi-Fi driver, so it
-adds no dependency or partition; it is power-safe and wear-levelled. One blob
-rather than one key per parameter, because a single-key write is atomic: a power cut
-mid-update leaves the previous config intact. JSON (via ESP-IDF's bundled cJSON)
-rather than a binary format, so the stored blob is the same text that goes over the
-wire and is readable when debugging.
+**Storage.** The whole config is stored as **one protobuf blob in ESP-IDF NVS**
+(the `Config` message of `proto/config.proto`), behind the `SettingsStore` interface.
+NVS is already required by the Wi-Fi driver, so it adds no dependency or partition;
+it is power-safe and wear-levelled. One blob rather than one key per parameter,
+because a single-key write is atomic: a power cut mid-update leaves the previous
+config intact. Protobuf rather than JSON (D15): the stored blob is the same message
+that goes over the wire, fixed in size and parsed without the heap.
 
 No filesystem is needed: camera captures stream straight from the ArduCAM's own
 frame buffer to the ground station, and OTA uses its own partitions.
 
 **Lifecycle:**
 
-- **Boot:** load the blob; if it is missing or invalid, use compiled-in defaults
-  and report that in telemetry. The telescope always boots into a usable state.
-- **Query:** `ConfigGet` returns the full effective config as JSON, so the ground
-  station can download, display, diff, and save it.
-- **Change:** `ConfigSet` takes a JSON document (full or partial; partial is merged
-  into the current config). The telescope validates the merged result and applies it
+- **Boot:** load the blob; if it is missing, does not decode, or fails validation,
+  use compiled-in defaults, report that in telemetry, and log why. Fields missing
+  from a stored blob take their defaults. The telescope always boots into a usable
+  state.
+- **Query:** `ConfigGet` returns the full effective config as a `Config` message, so
+  the ground station can download, display, diff, and save it.
+- **Change:** `ConfigSet` takes a `Config` message with only the fields to change,
+  merged into the current config. The telescope validates the merged result and applies it
   in RAM only. Invalid input is rejected as a whole with a reason, and nothing
   changes. Telemetry reports whether there are unsaved changes.
 - **Save:** `ConfigSave` writes the current config to NVS. Saving is separate because
@@ -183,8 +186,9 @@ frame buffer to the ground station, and OTA uses its own partitions.
   during live tuning. `ConfigSave` is refused while an axis is moving (Manual or
   Trajectory mode, or a focus move in progress).
 - **Apply:** values apply live (e.g. new PID gains take effect on the next control
-  tick). A key that cannot change at runtime is marked as "applies after reboot",
-  and the response says so.
+  tick). A value that cannot change at runtime (gear ratio, direction, duty
+  calibration, the network's boot values) is marked as "applies after reboot", and
+  the response says so (`ConfigSetReply.reboot_required`).
 - **Reset:** `ConfigReset` restores compiled-in defaults (in RAM; `ConfigSave` to
   persist them).
 
