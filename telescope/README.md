@@ -166,6 +166,28 @@ and `proto/` to a folder with the same relative layout, and run
 `py telescope\tools\link_client.py --telemetry 20` there. Windows Firewall must allow Python
 on the telescope's network.
 
+### Reading and changing the config
+
+The config options replace the checks. The client sends `Hello`, then runs the options given
+in this order: `--config-reset`, `--config-set PATH=VALUE [PATH=VALUE ...]` (one `ConfigSet`
+with every pair), `--save`, `--config-get`. It prints one line per response and exits 1 on
+the first rejection; an unknown path or a bad value exits before connecting. Paths name
+fields of `proto/config.proto` (`az.pid.kp`, `supervisor.horizon_limit_deg`, ...); booleans
+are `true` or `false`.
+
+```sh
+python3 tools/link_client.py --config-set az.pid.kp=0.012 --save
+# set: accepted
+# save: accepted
+python3 tools/link_client.py --config-get
+# az.feedback.duty_max=0.971
+# ...
+```
+
+A change applies at once, in RAM; `--save` keeps it across a reboot (refused while an axis
+moves). A value that applies only at boot says `set: accepted, reboot required`. A rejected
+change names the field: `set: rejected REJECT_REASON_CONFIG_INVALID az.pid.kp`.
+
 ## Editor setup (clangd)
 
 `.clangd` points clangd at the right compile database for each directory:

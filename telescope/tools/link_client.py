@@ -6,6 +6,10 @@ non-zero on the first failure. --motion adds ManualMove and trajectory checks, w
 the control bench (a firmware whose axes are healthy). --telemetry SECONDS watches the
 telemetry stream; under WSL's NAT networking it must run on Windows, because datagrams do not
 reach WSL.
+
+The config options (--config-reset, --config-set, --save, --config-get) replace the checks:
+the client sends Hello, then runs those given in that order, prints one line per response,
+and exits 1 on the first rejection. Paths name Config fields, such as az.pid.kp.
 """
 
 import argparse
@@ -20,6 +24,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from google.protobuf.descriptor import FieldDescriptor
 from google.protobuf.internal.decoder import _DecodeVarint32
 from google.protobuf.internal.encoder import _VarintBytes
 
@@ -33,7 +38,7 @@ class CheckFailed(Exception):
 
 
 def generate_protocol(out_dir):
-    """Generate and import starfinder's command_pb2 and telemetry_pb2 from proto/."""
+    """Generate and import starfinder's command_pb2, telemetry_pb2, and config_pb2 from proto/."""
     protoc = shutil.which("protoc")
     if protoc is not None:
         compiler = [protoc]
@@ -43,7 +48,7 @@ def generate_protocol(out_dir):
         raise SystemExit("protoc not found; install the protobuf compiler, or grpcio-tools with pip")
     # protoc cannot read a UNC path (on Windows, running straight from \\wsl.localhost\...), so
     # compile local copies.
-    names = ["command.proto", "telemetry.proto"]
+    names = ["config.proto", "command.proto", "telemetry.proto"]
     for name in names:
         shutil.copy(PROTO_DIR / name, Path(out_dir) / name)
     subprocess.run(
@@ -51,7 +56,8 @@ def generate_protocol(out_dir):
         check=True,
     )
     sys.path.insert(0, out_dir)
-    return importlib.import_module("command_pb2"), importlib.import_module("telemetry_pb2")
+    return (importlib.import_module("command_pb2"), importlib.import_module("telemetry_pb2"),
+            importlib.import_module("config_pb2"))
 
 
 class Link:
@@ -282,6 +288,114 @@ def telemetry_checks(pb, tpb, host, port, seconds):
     expect(overruns[0] == overruns[-1], f"no new tick overruns ({overruns[0]} to {overruns[-1]})")
 
 
+class ConfigError(Exception):
+    """A --config-set argument names no field or carries a bad value."""
+
+
+def parse_value(field, path, text):
+    """Convert a command-line value to a scalar field's type."""
+    try:
+        if field.cpp_type == FieldDescriptor.CPPTYPE_BOOL:
+            if text not in ("true", "false"):
+                raise ValueError(text)
+            return text == "true"
+        if field.cpp_type in (FieldDescriptor.CPPTYPE_DOUBLE, FieldDescriptor.CPPTYPE_FLOAT):
+            return float(text)
+        value = int(text, 0)
+        if field.cpp_type in (FieldDescriptor.CPPTYPE_UINT32, FieldDescriptor.CPPTYPE_UINT64) \
+                and value < 0:
+            raise ValueError(text)
+        return value
+    except ValueError:
+        raise ConfigError(f"bad value for {path}: {text}") from None
+
+
+def config_changes(cpb, pairs):
+    """A partial Config from PATH=VALUE strings; raises ConfigError on a bad one."""
+    config = cpb.Config()
+    for pair in pairs:
+        path, sep, text = pair.partition("=")
+        if not sep:
+            raise ConfigError(f"expected PATH=VALUE, got {pair}")
+        message = config
+        parts = path.split(".")
+        for i, part in enumerate(parts):
+            field = message.DESCRIPTOR.fields_by_name.get(part)
+            leaf = i == len(parts) - 1
+            if field is None or leaf != (field.message_type is None):
+                raise ConfigError(f"unknown field {path}")
+            if not leaf:
+                message = getattr(message, part)
+        try:
+            setattr(message, parts[-1], parse_value(field, path, text))
+        except ValueError:  # out of the field's integer range
+            raise ConfigError(f"bad value for {path}: {text}") from None
+    return config
+
+
+def config_lines(message, prefix=""):
+    """One path=value line per field present, sorted by path."""
+    lines = []
+    for field, value in message.ListFields():
+        path = f"{prefix}{field.name}"
+        if field.message_type is not None:
+            lines.extend(config_lines(value, f"{path}."))
+        elif field.cpp_type == FieldDescriptor.CPPTYPE_BOOL:
+            lines.append(f"{path}={'true' if value else 'false'}")
+        elif field.cpp_type in (FieldDescriptor.CPPTYPE_DOUBLE, FieldDescriptor.CPPTYPE_FLOAT):
+            lines.append(f"{path}={value:.9g}")
+        else:
+            lines.append(f"{path}={value}")
+    return sorted(lines)
+
+
+def report(pb, what, response, expected):
+    """Print one response line; return False if it was a rejection."""
+    kind = response.WhichOneof("result")
+    if kind == "rejected":
+        detail = f" {response.rejected.detail}" if response.rejected.detail else ""
+        print(f"{what}: rejected {reason_name(pb, response)}{detail}")
+        return False
+    if kind != expected:
+        raise CheckFailed(f"{what}: unexpected reply {kind}")
+    note = ""
+    if kind == "config_set" and response.config_set.reboot_required:
+        note = ", reboot required"
+    print(f"{what}: accepted{note}")
+    return True
+
+
+def config_commands(pb, host, port, args, changes):
+    """Run the config options in order; return the exit status."""
+    link = Link(pb, host, port)
+    try:
+        hello = link.call(request(pb, hello=pb.Hello(protocol_version=1)))
+        if hello.WhichOneof("result") != "hello":
+            raise CheckFailed(f"Hello: expected a hello reply, got {hello.WhichOneof('result')}")
+        if args.config_reset:
+            r = link.call(request(pb, config_reset=pb.ConfigReset()))
+            if not report(pb, "reset", r, "config_set"):
+                return 1
+        if changes is not None:
+            r = link.call(request(pb, config_set=pb.ConfigSet(config=changes)))
+            if not report(pb, "set", r, "config_set"):
+                return 1
+        if args.save:
+            r = link.call(request(pb, config_save=pb.ConfigSave()))
+            if not report(pb, "save", r, "accepted"):
+                return 1
+        if args.config_get:
+            r = link.call(request(pb, config_get=pb.ConfigGet()))
+            if r.WhichOneof("result") != "config_get":
+                report(pb, "get", r, "config_get")
+                return 1
+            for line in config_lines(r.config_get.config):
+                print(line)
+    finally:
+        link.close()
+    return 0
+
+
 def positive_seconds(text):
     """An argparse type: a finite duration greater than zero."""
     seconds = float(text)
@@ -301,10 +415,34 @@ def main():
         "--telemetry", type=positive_seconds, metavar="SECONDS",
         help="also watch the telemetry stream for this long",
     )
+    parser.add_argument("--config-get", action="store_true", help="print every config value")
+    parser.add_argument(
+        "--config-set", nargs="+", metavar="PATH=VALUE",
+        help="change config values in one ConfigSet (RAM only; add --save to keep them)",
+    )
+    parser.add_argument(
+        "--config-reset", action="store_true", help="restore the default config (RAM only)"
+    )
+    parser.add_argument("--save", action="store_true", help="save the current config")
     args = parser.parse_args()
+    config_mode = args.config_get or args.config_set or args.config_reset or args.save
 
     with tempfile.TemporaryDirectory() as tmp:
-        pb, tpb = generate_protocol(tmp)
+        pb, tpb, cpb = generate_protocol(tmp)
+        if config_mode:
+            try:
+                changes = config_changes(cpb, args.config_set) if args.config_set else None
+            except ConfigError as error:
+                print(f"error: {error}", file=sys.stderr)
+                return 2
+            try:
+                return config_commands(pb, args.host, args.port, args, changes)
+            except CheckFailed as failure:
+                print(f"FAIL: {failure}", file=sys.stderr)
+                return 1
+            except OSError as error:
+                print(f"FAIL: cannot talk to {args.host}:{args.port}: {error}", file=sys.stderr)
+                return 1
         try:
             protocol_checks(pb, args.host, args.port)
             if args.telemetry:
