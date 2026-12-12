@@ -12,6 +12,7 @@ set(core_srcs
   src/axis/pid_controller.cpp
   src/axis/shaft_unwrapper.cpp
   src/config/config.cpp
+  src/config/config_store.cpp
   src/control/control_loop.cpp
   src/dispatch/command_dispatcher.cpp
   src/imu/axis_map.cpp
