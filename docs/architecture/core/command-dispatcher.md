@@ -53,7 +53,7 @@ decided (D14): the control loop on one core, the network task on the other.
 Queued requests touch control-loop state, so they are applied between ticks, never
 during one. A request whose owner this firmware does not have yet is answered at once
 with `rejected{unsupported: <request name>}`. It is not validated and never queued.
-Today that is `LiveView`, `Capture`, the `Config*` requests, and `OtaBegin`. A request type this firmware does not know (e.g. from a newer protocol) is
+Today that is `LiveView`, `Capture`, and `OtaBegin`. A request type this firmware does not know (e.g. from a newer protocol) is
 answered the same way, with an empty name. Owners of each command are listed in the
 [overview](00-overview.md#command-owners).
 
@@ -121,8 +121,20 @@ refusals passed through `complete`.
 - `OtaBegin` is queued for the supervisor's gate (Hold only). On acceptance, the
   control loop starts the [OTA](ota.md) session with the announced size and hash in
   the same tick; the session's result is the response.
-- `ConfigSet`/`ConfigReset` are queued, because applying new sections to control
-  components must happen between ticks.
+- `ConfigGet` is answered at once from the [config store](config-store.md), which
+  lives on the network task beside the dispatcher: the whole effective `Config`.
+- `ConfigSet` without a `config` → `config_invalid: config`. Otherwise the config store
+  merges it onto the current config and validates the whole result; a broken bound or
+  rule → `config_invalid: <field path>` (e.g. `az.pid.kp`), at once. A valid result is
+  staged and queued as `ApplyConfig`, because applying new sections to control
+  components must happen between ticks. `ConfigReset` stages the defaults the same way.
+  On completion an accepted apply is committed to the store (even if the connection has
+  dropped: the tick applied it) and answered `config_set{reboot_required}`; a refusal
+  or `busy` discards it.
+- `ConfigSave` is queued as `SaveConfig` for the supervisor's `CONFIG_SAVE` gate (no
+  axis moving). On an accepted result the dispatcher's `complete` writes the config
+  through `SettingsStore`; a failed write → `save_failed`. The write blocks on flash,
+  so it runs on the network task, never in the tick.
 
 ## Testing
 
@@ -136,6 +148,9 @@ to `complete`:
 - every owner refusal maps to its wire reason;
 - `busy` rejects the in-flight request; stale, repeated, and foreign tags give no
   response;
+- config: `ConfigGet` returns every field; `ConfigSet` out of bounds names the field;
+  an apply is committed only on an accepted result, discarded on a refusal or `busy`;
+  `ConfigSave` writes only after the gate, and a failed write keeps "unsaved";
 - counters, tags, and a long firmware version truncated to fit;
 - a request is in flight only between `handle` and its `complete` or `busy`.
 

@@ -3,6 +3,7 @@
 
 #include "core/dispatch/command_dispatcher.hpp"
 
+#include "core/config/config.hpp"
 #include "core/reject_reason.hpp"
 #include "core/text.hpp"
 
@@ -237,13 +238,37 @@ DispatchOutcome CommandDispatcher::queue(uint64_t nowUs, const Message& message)
   {
     return reject(nowUs, starfinder_RejectReason_REJECT_REASON_INVALID, body.error());
   }
-  const uint32_t tag{m_nextTag++};
-  m_inFlightTag = tag;
-  return Intent_t{.tag = tag, .body = *body};
+  return putInFlight(*body, InFlightKind::PLAIN);
 }
 
-CommandDispatcher::CommandDispatcher(std::string_view firmwareVersion, Telemetry& telemetry)
-    : m_telemetry{telemetry}
+Intent_t CommandDispatcher::putInFlight(const IntentBody& body, InFlightKind kind)
+{
+  const uint32_t tag{m_nextTag++};
+  m_inFlight = InFlight_t{.tag = tag, .kind = kind};
+  return Intent_t{.tag = tag, .body = body};
+}
+
+/// @details
+/// The store validates the whole merged config, so the tick only ever receives a valid one.
+/// The staged config is committed or discarded when the tick's result comes back.
+DispatchOutcome CommandDispatcher::configSet(uint64_t nowUs, const starfinder_ConfigSet& set)
+{
+  if (!set.has_config)
+  {
+    return reject(nowUs, starfinder_RejectReason_REJECT_REASON_CONFIG_INVALID, "config");
+  }
+  const auto staged{m_config.stage(set.config)};
+  if (!staged)
+  {
+    return reject(nowUs, starfinder_RejectReason_REJECT_REASON_CONFIG_INVALID,
+                  staged.error().data());
+  }
+  return putInFlight(ApplyConfigIntent_t{.config = staged->control}, InFlightKind::APPLY_CONFIG);
+}
+
+CommandDispatcher::CommandDispatcher(std::string_view firmwareVersion, Telemetry& telemetry,
+                                     ConfigStore& config)
+    : m_telemetry{telemetry}, m_config{config}
 {
   copyTruncated(m_firmwareVersion, firmwareVersion);
 }
@@ -291,13 +316,20 @@ DispatchOutcome CommandDispatcher::handle(uint64_t nowUs, const starfinder_Reque
   case starfinder_Request_capture_tag:
     return unsupported("capture");
   case starfinder_Request_config_get_tag:
-    return unsupported("config_get");
+  {
+    starfinder_Response response{stamped(nowUs)};
+    response.which_result = starfinder_Response_config_get_tag;
+    response.result.config_get.has_config = true;
+    response.result.config_get.config = toWire(m_config.current());
+    return response;
+  }
   case starfinder_Request_config_set_tag:
-    return unsupported("config_set");
-  case starfinder_Request_config_save_tag:
-    return unsupported("config_save");
+    return configSet(nowUs, request.command.config_set);
   case starfinder_Request_config_reset_tag:
-    return unsupported("config_reset");
+    return putInFlight(ApplyConfigIntent_t{.config = m_config.stageDefaults().control},
+                       InFlightKind::APPLY_CONFIG);
+  case starfinder_Request_config_save_tag:
+    return putInFlight(SaveConfigIntent_t{}, InFlightKind::SAVE_CONFIG);
   case starfinder_Request_ota_begin_tag:
     return unsupported("ota_begin");
   default:
@@ -312,18 +344,56 @@ DispatchOutcome CommandDispatcher::handle(uint64_t nowUs, const starfinder_Reque
 /// response carries the deciding tick's time, not the time `handle` was called.
 std::optional<starfinder_Response> CommandDispatcher::complete(const IntentResult_t& result)
 {
-  if (m_inFlightTag != result.tag)
+  if (!m_inFlight || m_inFlight->tag != result.tag)
   {
     return std::nullopt;
   }
-  m_inFlightTag.reset();
+  const InFlightKind kind{m_inFlight->kind};
+  m_inFlight.reset();
+  if (kind != InFlightKind::PLAIN)
+  {
+    return completeConfig(kind, result);
+  }
   return result.result ? accepted(result.nowUs)
                        : reject(result.nowUs, toWire(result.result.error()));
 }
 
+/// @details
+/// The tick applied an accepted change, so it is committed even when nobody hears the
+/// response (the connection dropped). The save runs here, after the supervisor's gate, and
+/// not in the tick, so the flash write stays out of core's control step.
+starfinder_Response CommandDispatcher::completeConfig(InFlightKind kind,
+                                                      const IntentResult_t& result)
+{
+  if (!result.result)
+  {
+    if (kind == InFlightKind::APPLY_CONFIG)
+    {
+      m_config.discard();
+    }
+    return reject(result.nowUs, toWire(result.result.error()));
+  }
+  if (kind == InFlightKind::APPLY_CONFIG)
+  {
+    starfinder_Response response{stamped(result.nowUs)};
+    response.which_result = starfinder_Response_config_set_tag;
+    response.result.config_set.reboot_required = m_config.commit();
+    return response;
+  }
+  if (!m_config.save())
+  {
+    return reject(result.nowUs, starfinder_RejectReason_REJECT_REASON_SAVE_FAILED);
+  }
+  return accepted(result.nowUs);
+}
+
 starfinder_Response CommandDispatcher::busy(uint64_t nowUs)
 {
-  m_inFlightTag.reset();
+  if (m_inFlight && m_inFlight->kind == InFlightKind::APPLY_CONFIG)
+  {
+    m_config.discard();
+  }
+  m_inFlight.reset();
   return reject(nowUs, starfinder_RejectReason_REJECT_REASON_BUSY);
 }
 
@@ -335,7 +405,7 @@ starfinder_Response CommandDispatcher::helloFirst(uint64_t nowUs)
 
 bool CommandDispatcher::inFlight() const
 {
-  return m_inFlightTag.has_value();
+  return m_inFlight.has_value();
 }
 
 DispatcherSnapshot_t CommandDispatcher::snapshot() const

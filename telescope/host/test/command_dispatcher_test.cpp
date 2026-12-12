@@ -2,9 +2,14 @@
 /// CommandDispatcher validates request shape, answers immediate requests, and turns queued
 /// ones into intents whose results become responses.
 
+#include "config_sample.hpp"
+#include "core/axis_id.hpp"
+#include "core/config/config.hpp"
+#include "core/config/config_store.hpp"
 #include "core/dispatch/command_dispatcher.hpp"
 #include "core/reject_reason.hpp"
 #include "core/telemetry/telemetry.hpp"
+#include "fakes/fake_settings_store.hpp"
 #include "proto/command.pb.h"
 
 #include <gtest/gtest.h>
@@ -111,6 +116,36 @@ starfinder_Request focus(pb_size_t whichMove, float deg)
   return req;
 }
 
+/// A `ConfigSet` request carrying `config` (has_config set).
+///
+/// @param[in] config the partial config.
+///
+/// @return the request.
+starfinder_Request configSet(const starfinder_Config& config)
+{
+  starfinder_Request req{request(starfinder_Request_config_set_tag)};
+  req.command.config_set.has_config = true;
+  req.command.config_set.config = config;
+  return req;
+}
+
+/// A partial config setting one axis's `pid.kp`.
+///
+/// @param[in] axis the axis's index (`core::AZ` or `core::EL`).
+/// @param[in] kp the gain.
+///
+/// @return the config.
+starfinder_Config kpConfig(std::size_t axis, double kp)
+{
+  starfinder_Config config starfinder_Config_init_zero;
+  starfinder_AxisConfig& wire{axis == core::AZ ? config.az : config.el};
+  (axis == core::AZ ? config.has_az : config.has_el) = true;
+  wire.has_pid = true;
+  wire.pid.has_kp = true;
+  wire.pid.kp = kp;
+  return config;
+}
+
 /// A dispatcher and helpers that read its outcomes without unchecked access.
 class CommandDispatcherTest : public ::testing::Test
 {
@@ -159,8 +194,20 @@ protected:
     return m_dispatcher.complete({.tag = intent->tag, .result = result, .nowUs = tickUs});
   }
 
-  core::Telemetry m_telemetry{"v"}; ///< Owner of the telemetry rate.
-  core::CommandDispatcher m_dispatcher{"v1.2.3-4-gabcdef", m_telemetry}; ///< Under test.
+  /// `pid.kp` of an axis in the store's current config.
+  ///
+  /// @param[in] axis the axis's index.
+  ///
+  /// @return the gain.
+  [[nodiscard]] double currentKp(std::size_t axis) const
+  {
+    return m_config.current().control.axes.at(axis).pid.kP;
+  }
+
+  core::Telemetry m_telemetry{"v"};                            ///< Owner of the telemetry rate.
+  test::FakeSettingsStore m_settings;                          ///< Config storage.
+  core::ConfigStore m_config{test::validConfig(), m_settings}; ///< The config store.
+  core::CommandDispatcher m_dispatcher{"v1.2.3-4-gabcdef", m_telemetry, m_config}; ///< Under test.
 };
 
 /// The `which_result` of a response, or 0 for none.
@@ -187,6 +234,17 @@ rejectionOf(const std::optional<starfinder_Response>& response)
   }
   return std::pair<starfinder_RejectReason, std::string_view>{
       response->result.rejected.reason, std::string_view{response->result.rejected.detail}};
+}
+
+/// The rejection reason of a response, or `UNSPECIFIED` when it is not a rejection.
+///
+/// @param[in] response a response, or none.
+///
+/// @return the reason.
+starfinder_RejectReason reasonOf(const std::optional<starfinder_Response>& response)
+{
+  const auto rejection{rejectionOf(response)};
+  return rejection ? rejection->first : starfinder_RejectReason_REJECT_REASON_UNSPECIFIED;
 }
 
 /// The telescope time of a response, or 0 for none.
@@ -235,7 +293,7 @@ TEST_F(CommandDispatcherTest, AcceptedResultIsAccepted)
 
 TEST_F(CommandDispatcherTest, HelloFirstRejectsAndCounts)
 {
-  core::CommandDispatcher dispatcher{"v", m_telemetry};
+  core::CommandDispatcher dispatcher{"v", m_telemetry, m_config};
   // cppcheck-suppress ignoredReturnValue ; false positive: it initializes `response`.
   const starfinder_Response response{dispatcher.helloFirst(42)};
   EXPECT_EQ(response.which_result, starfinder_Response_rejected_tag);
@@ -313,13 +371,9 @@ TEST_F(CommandDispatcherTest, EmptyCommandIsInvalid)
 
 TEST_F(CommandDispatcherTest, UnsupportedRequestsAreRefusedByName)
 {
-  const std::array<std::pair<pb_size_t, std::string_view>, 7> cases{{
+  const std::array<std::pair<pb_size_t, std::string_view>, 3> cases{{
       {starfinder_Request_live_view_tag, "live_view"},
       {starfinder_Request_capture_tag, "capture"},
-      {starfinder_Request_config_get_tag, "config_get"},
-      {starfinder_Request_config_set_tag, "config_set"},
-      {starfinder_Request_config_save_tag, "config_save"},
-      {starfinder_Request_config_reset_tag, "config_reset"},
       {starfinder_Request_ota_begin_tag, "ota_begin"},
   }};
   for (const auto& [which, name] : cases)
@@ -343,7 +397,7 @@ TEST_F(CommandDispatcherTest, UnknownCommandIsUnsupportedWithoutAName)
 TEST_F(CommandDispatcherTest, CountersCountRequestsAndRejections)
 {
   (void)immediate(700, request(starfinder_Request_ping_tag));
-  (void)immediate(700, request(starfinder_Request_config_get_tag));
+  (void)immediate(700, request(starfinder_Request_live_view_tag));
   (void)immediate(700, request(0));
 
   const core::DispatcherSnapshot_t snapshot{m_dispatcher.snapshot()};
@@ -354,7 +408,9 @@ TEST_F(CommandDispatcherTest, CountersCountRequestsAndRejections)
 TEST(CommandDispatcherStandaloneTest, LongFirmwareVersionIsTruncated)
 {
   core::Telemetry telemetry{"v"};
-  core::CommandDispatcher dispatcher{std::string(60, 'x'), telemetry};
+  test::FakeSettingsStore settings;
+  core::ConfigStore config{test::validConfig(), settings};
+  core::CommandDispatcher dispatcher{std::string(60, 'x'), telemetry, config};
   const core::DispatchOutcome outcome{
       dispatcher.handle(500, request(starfinder_Request_hello_tag))};
   const auto* response{std::get_if<starfinder_Response>(&outcome)};
@@ -684,6 +740,148 @@ TEST_F(CommandDispatcherTest, SecondCompleteWithTheSameTagIsIgnored)
       {.tag = tag, .result = std::unexpected{RejectReason::WRONG_MODE}, .nowUs = 1020}));
   EXPECT_FALSE(m_dispatcher.inFlight());
   EXPECT_EQ(m_dispatcher.snapshot().rejected, 0U);
+}
+
+// --- Configuration ---
+
+TEST_F(CommandDispatcherTest, ConfigGetReturnsTheWholeConfigAtOnce)
+{
+  const std::optional<starfinder_Response> response{
+      immediate(700, request(starfinder_Request_config_get_tag))};
+  ASSERT_EQ(resultOf(response), starfinder_Response_config_get_tag);
+  const starfinder_ConfigGetReply reply{response ? response->result.config_get
+                                                 : starfinder_ConfigGetReply{}};
+  EXPECT_TRUE(reply.has_config);
+  EXPECT_DOUBLE_EQ(reply.config.az.pid.kp, 0.01);
+  EXPECT_TRUE(reply.config.network.has_telemetry_rate_hz);
+  EXPECT_EQ(timeOf(response), 700U);
+  EXPECT_FALSE(m_dispatcher.inFlight());
+}
+
+TEST_F(CommandDispatcherTest, ConfigSetBecomesAnApplyIntent)
+{
+  const std::optional<core::Intent_t> intent{queued(700, configSet(kpConfig(core::EL, 0.02)))};
+  const auto* apply{intent ? std::get_if<core::ApplyConfigIntent_t>(&intent->body) : nullptr};
+  ASSERT_NE(apply, nullptr);
+  EXPECT_DOUBLE_EQ(apply->config.axes.at(core::EL).pid.kP, 0.02);
+  EXPECT_DOUBLE_EQ(currentKp(core::EL), 0.01);
+  EXPECT_TRUE(m_dispatcher.inFlight());
+}
+
+TEST_F(CommandDispatcherTest, ConfigSetOutOfBoundsNamesTheField)
+{
+  EXPECT_EQ(rejectionOf(immediate(700, configSet(kpConfig(core::AZ, 2.0)))),
+            (std::pair<starfinder_RejectReason, std::string_view>{
+                starfinder_RejectReason_REJECT_REASON_CONFIG_INVALID, "az.pid.kp"}));
+  EXPECT_FALSE(m_dispatcher.inFlight());
+}
+
+TEST_F(CommandDispatcherTest, ConfigSetWithoutAConfigIsInvalid)
+{
+  EXPECT_EQ(rejectionOf(immediate(700, request(starfinder_Request_config_set_tag))),
+            (std::pair<starfinder_RejectReason, std::string_view>{
+                starfinder_RejectReason_REJECT_REASON_CONFIG_INVALID, "config"}));
+  EXPECT_FALSE(m_dispatcher.inFlight());
+}
+
+TEST_F(CommandDispatcherTest, CompleteCommitsWhatTheTickApplied)
+{
+  // Also what happens when the connection drops after submit: the caller still completes.
+  const std::optional<starfinder_Response> response{
+      roundTrip(configSet(kpConfig(core::AZ, 0.02)), {}, 900)};
+  ASSERT_EQ(resultOf(response), starfinder_Response_config_set_tag);
+  EXPECT_FALSE(response ? response->result.config_set.reboot_required : true);
+  EXPECT_EQ(timeOf(response), 900U);
+  EXPECT_DOUBLE_EQ(currentKp(core::AZ), 0.02);
+  EXPECT_TRUE(m_config.snapshot().unsaved);
+  EXPECT_FALSE(m_dispatcher.inFlight());
+}
+
+TEST_F(CommandDispatcherTest, RebootValueIsReported)
+{
+  starfinder_Config reversed starfinder_Config_init_zero;
+  reversed.has_az = true;
+  reversed.az.has_reversed = true;
+  reversed.az.reversed = true;
+  const std::optional<starfinder_Response> response{roundTrip(configSet(reversed), {}, 900)};
+  ASSERT_EQ(resultOf(response), starfinder_Response_config_set_tag);
+  EXPECT_TRUE(response ? response->result.config_set.reboot_required : false);
+}
+
+TEST_F(CommandDispatcherTest, BusyDiscardsTheStagedConfig)
+{
+  ASSERT_TRUE(queued(700, configSet(kpConfig(core::AZ, 0.02))));
+  EXPECT_EQ(reasonOf(m_dispatcher.busy(710)), starfinder_RejectReason_REJECT_REASON_BUSY);
+  EXPECT_DOUBLE_EQ(currentKp(core::AZ), 0.01);
+
+  // The next change stages from the unchanged config, not from the discarded one.
+  const std::optional<core::Intent_t> intent{queued(720, configSet(kpConfig(core::EL, 0.03)))};
+  const auto* apply{intent ? std::get_if<core::ApplyConfigIntent_t>(&intent->body) : nullptr};
+  ASSERT_NE(apply, nullptr);
+  EXPECT_DOUBLE_EQ(apply->config.axes.at(core::AZ).pid.kP, 0.01);
+  EXPECT_DOUBLE_EQ(apply->config.axes.at(core::EL).pid.kP, 0.03);
+}
+
+TEST_F(CommandDispatcherTest, RefusedApplyKeepsTheConfig)
+{
+  const std::optional<starfinder_Response> response{roundTrip(
+      configSet(kpConfig(core::AZ, 0.02)), std::unexpected{RejectReason::WRONG_MODE}, 900)};
+  EXPECT_EQ(reasonOf(response), starfinder_RejectReason_REJECT_REASON_WRONG_MODE);
+  EXPECT_DOUBLE_EQ(currentKp(core::AZ), 0.01);
+  EXPECT_FALSE(m_config.snapshot().unsaved);
+}
+
+TEST_F(CommandDispatcherTest, ConfigResetAppliesTheDefaults)
+{
+  ASSERT_EQ(resultOf(roundTrip(configSet(kpConfig(core::AZ, 0.02)), {}, 900)),
+            starfinder_Response_config_set_tag);
+
+  const std::optional<core::Intent_t> intent{
+      queued(1000, request(starfinder_Request_config_reset_tag))};
+  const auto* apply{intent ? std::get_if<core::ApplyConfigIntent_t>(&intent->body) : nullptr};
+  ASSERT_NE(apply, nullptr);
+  EXPECT_DOUBLE_EQ(apply->config.axes.at(core::AZ).pid.kP, 0.01);
+  const std::optional<starfinder_Response> response{
+      m_dispatcher.complete({.tag = intent->tag, .result = {}, .nowUs = 1010})};
+  EXPECT_EQ(resultOf(response), starfinder_Response_config_set_tag);
+  EXPECT_DOUBLE_EQ(currentKp(core::AZ), 0.01);
+}
+
+TEST_F(CommandDispatcherTest, ConfigSaveIsGatedThenWrites)
+{
+  ASSERT_EQ(resultOf(roundTrip(configSet(kpConfig(core::AZ, 0.02)), {}, 900)),
+            starfinder_Response_config_set_tag);
+  const std::optional<core::Intent_t> intent{
+      queued(1000, request(starfinder_Request_config_save_tag))};
+  ASSERT_TRUE(intent && std::holds_alternative<core::SaveConfigIntent_t>(intent->body));
+  EXPECT_EQ(m_settings.saveCount(), 0);
+
+  const std::optional<starfinder_Response> response{
+      m_dispatcher.complete({.tag = intent->tag, .result = {}, .nowUs = 1010})};
+  EXPECT_EQ(resultOf(response), starfinder_Response_accepted_tag);
+  EXPECT_EQ(m_settings.saveCount(), 1);
+  EXPECT_FALSE(m_config.snapshot().unsaved);
+}
+
+TEST_F(CommandDispatcherTest, RefusedSaveDoesNotWrite)
+{
+  const std::optional<starfinder_Response> response{
+      roundTrip(request(starfinder_Request_config_save_tag),
+                std::unexpected{RejectReason::AXES_MOVING}, 900)};
+  EXPECT_EQ(reasonOf(response), starfinder_RejectReason_REJECT_REASON_AXES_MOVING);
+  EXPECT_EQ(m_settings.saveCount(), 0);
+}
+
+TEST_F(CommandDispatcherTest, FailedSaveKeepsUnsaved)
+{
+  ASSERT_EQ(resultOf(roundTrip(configSet(kpConfig(core::AZ, 0.02)), {}, 900)),
+            starfinder_Response_config_set_tag);
+  m_settings.failSaves(true);
+  const std::optional<starfinder_Response> response{
+      roundTrip(request(starfinder_Request_config_save_tag), {}, 1000)};
+  EXPECT_EQ(reasonOf(response), starfinder_RejectReason_REJECT_REASON_SAVE_FAILED);
+  EXPECT_TRUE(m_config.snapshot().unsaved);
+  EXPECT_DOUBLE_EQ(currentKp(core::AZ), 0.02);
 }
 
 } // namespace

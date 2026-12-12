@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "core/config/config_store.hpp"
 #include "core/control/control_loop.hpp"
 #include "core/telemetry/telemetry.hpp"
 #include "proto/command.pb.h"
@@ -34,9 +35,10 @@ struct DispatcherSnapshot_t
 /// (docs/architecture/core/command-dispatcher.md).
 ///
 /// A translator: it holds no reference to the control loop. Immediate requests are answered by
-/// `handle`, asking the owner directly where there is one (telemetry); queued ones become an
-/// `Intent_t` that the caller submits, and the control loop's `IntentResult_t` comes back through
-/// `complete`. One request is in flight at a time. No I/O, no clock reads, no heap.
+/// `handle`, asking the owner directly where there is one (telemetry, the config store); queued
+/// ones become an `Intent_t` that the caller submits, and the control loop's `IntentResult_t`
+/// comes back through `complete`. One request is in flight at a time. No clock reads, no heap;
+/// its only I/O is the config store's save, on completion of an accepted `ConfigSave`.
 ///
 /// The in-flight request ends only through `complete` or `busy`; there is no reset. If the
 /// connection drops after `submit`, the caller still passes that tick's result to
@@ -49,7 +51,8 @@ public:
   /// @param[in] firmwareVersion the running image's version for `HelloReply`; truncated to
   ///            fit.
   /// @param[in] telemetry owner of the telemetry rate; must outlive the dispatcher.
-  CommandDispatcher(std::string_view firmwareVersion, Telemetry& telemetry);
+  /// @param[in] config the config store; must outlive the dispatcher.
+  CommandDispatcher(std::string_view firmwareVersion, Telemetry& telemetry, ConfigStore& config);
 
   /// Validate a request and answer it now, or turn it into an intent.
   ///
@@ -64,12 +67,16 @@ public:
 
   /// The response for the in-flight request's result.
   ///
+  /// An accepted config change is committed to the config store, and a refused one
+  /// discarded; an accepted `ConfigSave` writes the config, which blocks on flash.
+  ///
   /// @param[in] result a result from the control loop's tick.
   ///
   /// @return the response; none when `result.tag` is not the in-flight request's.
   [[nodiscard]] std::optional<starfinder_Response> complete(const IntentResult_t& result);
 
-  /// Refuse the in-flight request because the control loop's queue was full.
+  /// Refuse the in-flight request because the control loop's queue was full. A staged
+  /// config change is discarded.
   ///
   /// Precondition: `inFlight()`.
   ///
@@ -97,6 +104,45 @@ public:
   [[nodiscard]] DispatcherSnapshot_t snapshot() const;
 
 private:
+  /// What the in-flight request does on completion beyond its response.
+  enum class InFlightKind : uint8_t
+  {
+    PLAIN,        ///< Nothing: the result is the response.
+    APPLY_CONFIG, ///< Commit or discard the staged config.
+    SAVE_CONFIG,  ///< Write the config if the supervisor allowed it.
+  };
+
+  /// The in-flight request.
+  struct InFlight_t
+  {
+    uint32_t tag{};                         ///< The intent's tag.
+    InFlightKind kind{InFlightKind::PLAIN}; ///< What completion does.
+  };
+
+  /// Put an intent in flight.
+  ///
+  /// @param[in] body the intent.
+  /// @param[in] kind what completion does.
+  ///
+  /// @return the intent, with a new tag.
+  Intent_t putInFlight(const IntentBody& body, InFlightKind kind);
+
+  /// Answer a `ConfigSet`: stage the merged config and queue it, or reject it.
+  ///
+  /// @param[in] nowUs the current telescope time, in µs.
+  /// @param[in] set the request.
+  ///
+  /// @return `rejected{config_invalid: <field path>}`, or the intent.
+  DispatchOutcome configSet(uint64_t nowUs, const starfinder_ConfigSet& set);
+
+  /// The response for a completed config change or save.
+  ///
+  /// @param[in] kind what the in-flight request was.
+  /// @param[in] result the tick's result.
+  ///
+  /// @return the response.
+  starfinder_Response completeConfig(InFlightKind kind, const IntentResult_t& result);
+
   /// Validate a queued request's shape, then answer it at once or put it in flight.
   ///
   /// @param[in] nowUs the current telescope time, in µs.
@@ -117,9 +163,10 @@ private:
                              std::string_view detail = {});
 
   Telemetry& m_telemetry;                                      ///< Owner of the telemetry rate.
+  ConfigStore& m_config;                                       ///< The configuration.
   std::array<char, FIRMWARE_VERSION_SIZE> m_firmwareVersion{}; ///< Terminated version string.
   uint32_t m_nextTag{1};                                       ///< Tag of the next queued request.
-  std::optional<uint32_t> m_inFlightTag;                       ///< Tag in flight, or none.
+  std::optional<InFlight_t> m_inFlight;                        ///< In flight, or none.
   DispatcherSnapshot_t m_snapshot;                             ///< Counters.
 };
 

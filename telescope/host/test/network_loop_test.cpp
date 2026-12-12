@@ -1,11 +1,14 @@
 /// @file
 /// NetworkLoop: framing, Hello-first, the in-flight rule, and link state over a real socket.
 
+#include "config_sample.hpp"
+#include "core/config/config_store.hpp"
 #include "core/dispatch/command_dispatcher.hpp"
 #include "core/link/framing.hpp"
 #include "core/link/link_snapshot.hpp"
 #include "core/link_state.hpp"
 #include "core/telemetry/telemetry.hpp"
+#include "fakes/fake_settings_store.hpp"
 #include "proto/command.pb.h"
 #include "runtime/command_server.hpp"
 #include "runtime/network_loop.hpp"
@@ -282,8 +285,10 @@ protected:
 
   runtime::CommandServer m_server;                             ///< Real socket shell.
   core::Telemetry m_telemetry{"v-test"};                       ///< Owner of the telemetry rate.
-  core::CommandDispatcher m_dispatcher{"v-test", m_telemetry}; ///< Real dispatcher.
-  runtime::NetworkLoop m_loop{m_server, m_dispatcher};         ///< Under test.
+  test::FakeSettingsStore m_settings;                          ///< Config storage.
+  core::ConfigStore m_config{test::validConfig(), m_settings}; ///< The config store.
+  core::CommandDispatcher m_dispatcher{"v-test", m_telemetry, m_config}; ///< Real dispatcher.
+  runtime::NetworkLoop m_loop{m_server, m_dispatcher};                   ///< Under test.
 };
 
 TEST_F(NetworkLoopTest, HelloIsAnsweredWithVersions)

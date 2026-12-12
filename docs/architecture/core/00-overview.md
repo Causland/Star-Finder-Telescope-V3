@@ -93,8 +93,8 @@ first and the second owner is asked only if it allows the command.
 | `Focus` | queued | supervisor gate → focus control ([setpoint sources](setpoint-sources.md)) |
 | `CameraConfig`, `LiveView`, `Capture` | immediate | [camera service](camera-service.md) |
 | `ConfigGet` | immediate | [config store](config-store.md) |
-| `ConfigSet`, `ConfigReset` | queued | config store |
-| `ConfigSave` | queued | supervisor gate → config store |
+| `ConfigSet`, `ConfigReset` | validated and staged by the config store → queued (control loop applies) → committed on the result | config store |
+| `ConfigSave` | queued | supervisor gate → config store writes on the result |
 | `ClearFault` | queued | supervisor |
 | `OtaBegin` | queued | supervisor gate (Hold → Updating) → [OTA](ota.md) |
 
