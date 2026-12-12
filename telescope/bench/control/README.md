@@ -169,6 +169,20 @@ Without a Wi-Fi client, run `link up` first. Checks 1–12 assume a forced eleva
       `fault,imu_implausible` 0.5 s later. Replugged, `imu_ok` returns to 1 with no reboot,
       and `clear` → `hold`.
 
+## Measured (2026-12-11, telemetry)
+
+`link_client.py --telemetry 20`, run on Windows over the bench's Wi-Fi (firmware e0bb124):
+
+| Check | Result |
+| --- | --- |
+| Protocol, `SetTelemetryRate` 0 / 20 | All passed; 0 → `invalid: rate_hz`, 20 accepted |
+| Rate | 401 datagrams in 20 s at 20 Hz, all from 192.168.4.1, times strictly increasing |
+| IMU, tilted by hand | `tube_el` 5.7 → 27.4° and back; `|accel|` 0.96–1.02 g at rest; `|mag|` 58–63 µT, up to 81 µT while handled near the bench |
+| Health | Free heap 125 752 bytes, steady; 0 UDP drops; 0 tick overruns |
+| Fault | The azimuth feedback dropout was reported throughout as `MODE_FAULT`, `KIND_FEEDBACK_LOST`, `AXIS_AZ` |
+
+Network task stack with telemetry: not measured yet.
+
 ## Measured (2026-12-06, real elevation)
 
 Check 10, with the second Feedback 360 on elevation and the azimuth servo's configuration:

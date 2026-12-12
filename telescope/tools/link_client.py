@@ -41,9 +41,13 @@ def generate_protocol(out_dir):
         compiler = [sys.executable, "-m", "grpc_tools.protoc"]
     else:
         raise SystemExit("protoc not found; install the protobuf compiler, or grpcio-tools with pip")
+    # protoc cannot read a UNC path (on Windows, running straight from \\wsl.localhost\...), so
+    # compile local copies.
+    names = ["command.proto", "telemetry.proto"]
+    for name in names:
+        shutil.copy(PROTO_DIR / name, Path(out_dir) / name)
     subprocess.run(
-        [*compiler, f"--proto_path={PROTO_DIR}", f"--python_out={out_dir}",
-         "command.proto", "telemetry.proto"],
+        [*compiler, f"--proto_path={out_dir}", f"--python_out={out_dir}", *names],
         check=True,
     )
     sys.path.insert(0, out_dir)
