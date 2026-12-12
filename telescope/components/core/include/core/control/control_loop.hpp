@@ -34,6 +34,15 @@ inline constexpr std::size_t INTENT_QUEUE_CAPACITY{MAX_REQUESTS_PER_STEP};
 /// Most points in one `TrajectoryAppend`, as bounded on the wire (`proto/command.options`).
 inline constexpr std::size_t MAX_APPEND_POINTS{32};
 
+/// Configuration sections of the components in the tick.
+struct ControlLoopConfig_t
+{
+  SupervisorConfig_t supervisor;                  ///< Safety supervisor.
+  ImuConfig_t imu;                                ///< Tube elevation.
+  std::array<AxisConfig_t, AXIS_COUNT> axes;      ///< Per axis, indexed by `AxisId`.
+  std::array<ShaperConfig_t, AXIS_COUNT> shapers; ///< Per axis, indexed by `AxisId`.
+};
+
 /// Append points to the trajectory buffer; decided by the executor in step 1.
 struct TrajectoryAppendIntent_t
 {
@@ -74,10 +83,22 @@ struct ClearFaultIntent_t
 {
 };
 
+/// Apply a validated configuration; single owner, applied in step 1.
+struct ApplyConfigIntent_t
+{
+  ControlLoopConfig_t config{}; ///< The whole configuration, already validated.
+};
+
+/// May the configuration be saved now? The supervisor's `CONFIG_SAVE` gate.
+struct SaveConfigIntent_t
+{
+};
+
 /// A command for an owner in the tick.
 using IntentBody =
     std::variant<TrajectoryAppendIntent_t, StartTrajectoryIntent_t, AbortTrajectoryIntent_t,
-                 ManualMoveIntent_t, StopManualIntent_t, FocusIntent_t, ClearFaultIntent_t>;
+                 ManualMoveIntent_t, StopManualIntent_t, FocusIntent_t, ClearFaultIntent_t,
+                 ApplyConfigIntent_t, SaveConfigIntent_t>;
 
 /// A queued intent and the tag its result is returned under.
 struct Intent_t
@@ -85,6 +106,9 @@ struct Intent_t
   uint32_t tag{};  ///< Chosen by the submitter (the dispatcher's request id); echoed back.
   IntentBody body; ///< The command.
 };
+
+// The ESP32 runtime's FreeRTOS intent queue holds 16 intents; keep it at most 16 KiB.
+static_assert(sizeof(Intent_t) <= 1024, "an intent grew past the queue's budget");
 
 /// The result of one intent, stamped with the tick that decided it.
 struct IntentResult_t
@@ -114,15 +138,6 @@ struct ControlSnapshot_t
   std::optional<ManualTarget> manual;            ///< Current manual move, or none.
   std::optional<double> focusTargetDeg;          ///< Current focus target, in degrees, or none.
   uint32_t overruns{};                           ///< Ticks reported as overrun since boot.
-};
-
-/// Configuration sections of the components in the tick.
-struct ControlLoopConfig_t
-{
-  SupervisorConfig_t supervisor;                  ///< Safety supervisor.
-  ImuConfig_t imu;                                ///< Tube elevation.
-  std::array<AxisConfig_t, AXIS_COUNT> axes;      ///< Per axis, indexed by `AxisId`.
-  std::array<ShaperConfig_t, AXIS_COUNT> shapers; ///< Per axis, indexed by `AxisId`.
 };
 
 /// One axis's hardware.
@@ -192,6 +207,11 @@ private:
   ///
   /// @return the requests, in queue order.
   std::span<const SupervisorRequest> drainIntents(uint64_t nowUs);
+
+  /// Step 1: give every component in the tick its section of a new configuration.
+  ///
+  /// @param[in] config the validated configuration.
+  void applyConfig(const ControlLoopConfig_t& config);
 
   /// Step 4: call the second owner of each accepted request, then apply the clear flags.
   ///

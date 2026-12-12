@@ -59,10 +59,15 @@ std::optional<SupervisorRequest> requestFor(const IntentBody& body)
         {
           return SupervisorRequest::CLEAR_FAULT;
         }
+        else if constexpr (std::is_same_v<Intent, SaveConfigIntent_t>)
+        {
+          return SupervisorRequest::CONFIG_SAVE;
+        }
         else
         {
           // A new intent type must be added above, or listed here if it has a single owner.
-          static_assert(std::is_same_v<Intent, TrajectoryAppendIntent_t>);
+          static_assert(std::is_same_v<Intent, TrajectoryAppendIntent_t> ||
+                        std::is_same_v<Intent, ApplyConfigIntent_t>);
           return std::nullopt;
         }
       },
@@ -199,8 +204,9 @@ const ControlSnapshot_t& ControlLoop::snapshot() const
 }
 
 /// @details
-/// `TrajectoryAppend` is answered here, before the supervisor step, so an append and a
-/// `StartTrajectory` in the same burst see a non-empty buffer.
+/// `TrajectoryAppend` and `ApplyConfig` are answered here, before the supervisor step, so an
+/// append and a `StartTrajectory` in the same burst see a non-empty buffer, and a new config
+/// governs this whole tick.
 std::span<const SupervisorRequest> ControlLoop::drainIntents(uint64_t nowUs)
 {
   m_requestCount = 0;
@@ -213,6 +219,10 @@ std::span<const SupervisorRequest> ControlLoop::drainIntents(uint64_t nowUs)
       m_results.at(i).result =
           m_executor.append(nowUs, append->id, std::span{append->points}.first(append->count));
     }
+    else if (const auto* apply{std::get_if<ApplyConfigIntent_t>(&intent.body)})
+    {
+      applyConfig(apply->config);
+    }
     else if (const std::optional<SupervisorRequest> request{requestFor(intent.body)})
     {
       m_requests.at(m_requestCount) = *request;
@@ -221,6 +231,21 @@ std::span<const SupervisorRequest> ControlLoop::drainIntents(uint64_t nowUs)
     }
   }
   return std::span{m_requests}.first(m_requestCount);
+}
+
+/// @details
+/// Each component keeps its state (filters, integrators, the shaped setpoint), so the mode
+/// and position carry through; values each component documents as constructor-only (the
+/// axis's angle reference) stay until the next boot.
+void ControlLoop::applyConfig(const ControlLoopConfig_t& config)
+{
+  m_supervisor.apply(config.supervisor);
+  m_imu.apply(config.imu);
+  for (std::size_t a{}; a < AXIS_COUNT; ++a)
+  {
+    m_axes.at(a).apply(config.axes.at(a));
+    m_shapers.at(a).apply(config.shapers.at(a));
+  }
 }
 
 /// @details

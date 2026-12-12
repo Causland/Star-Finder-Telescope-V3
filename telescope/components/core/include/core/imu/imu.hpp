@@ -41,6 +41,12 @@ public:
   /// @param[in] config the IMU's configuration section.
   explicit Imu(const ImuConfig_t& config);
 
+  /// Replace the configuration; takes effect on the next step. The filtered elevation and
+  /// the sample history stay.
+  ///
+  /// @param[in] config the IMU's configuration section.
+  void apply(const ImuConfig_t& config);
+
   /// Take in this tick's sample. Call once per tick.
   ///
   /// @param[in] nowUs the current telescope time, in µs.

@@ -153,3 +153,13 @@ TEST(Imu, MagnetometerPassesThrough)
 
   EXPECT_FALSE(feed(imu, LEVEL, 20'000).magUT);
 }
+
+TEST(Imu, ApplyChangesTheGravityTolerance)
+{
+  core::Imu imu{CONFIG};
+  const core::Vec3_t heavy{.x = 0.0, .y = 0.0, .z = 1.15};
+  EXPECT_FALSE(feed(imu, heavy, 0).plausible);
+
+  imu.apply({.gravityToleranceG = 0.2, .filterTimeConstantUs = 100'000, .staleTimeoutUs = 200'000});
+  EXPECT_TRUE(feed(imu, heavy, 20'000).plausible);
+}

@@ -28,6 +28,11 @@ double elevationDeg(const Vec3_t& accelG)
 
 Imu::Imu(const ImuConfig_t& config) : m_config{config} {}
 
+void Imu::apply(const ImuConfig_t& config)
+{
+  m_config = config;
+}
+
 /// @details
 /// The tick runs faster than the sensor, so the same sample arrives more than once; its
 /// `atUs` tells, and the filter steps once per sample. A sample can also be slightly newer

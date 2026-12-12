@@ -30,6 +30,9 @@ axes to it, from one axis string per sensor in the build config
 **Step:** `step(now, sample | none) → ImuSnapshot_t`, called by the
 [control loop](control-loop.md) (step 2) with the result of `ImuSensor::read()`.
 
+**Apply:** `apply(ImuConfig_t)`, called by the control loop (step 1) for a new config.
+Takes effect on the next step; the filtered elevation and sample history stay.
+
 **Inputs:**
 
 | Input | Source |

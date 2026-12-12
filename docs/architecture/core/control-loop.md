@@ -31,9 +31,11 @@ component in the tick sees the same `now`.
 Order within a tick:
 
 1. **Drain intents.** Single-owner intents are answered by their owner now:
-   `TrajectoryAppend` → executor; `ConfigSet`, `ConfigReset` → config store, then
-   `apply(section)` on each component whose section changed. Mode requests and gated
-   intents are held for step 3.
+   `TrajectoryAppend` → executor; `ApplyConfig` (from `ConfigSet` or `ConfigReset`,
+   already validated by the [config store](config-store.md)) → `apply(section)` on the
+   supervisor, the IMU, each axis, and each shaper, so the new config governs this whole
+   tick. Mode requests and gated intents (`SaveConfig` → `CONFIG_SAVE`) are held for
+   step 3.
 2. **Read inputs.** Limit switches (`DigitalInput`), IMU sample → [IMU](imu.md) step,
    each [axis](axis.md) `measure` (`PulseCapture` → unwrap → angle, `feedbackOk`),
    and the latest snapshots of components outside the tick: `LinkState`
@@ -43,8 +45,9 @@ Order within a tick:
 3. **Supervisor step.** `step(now, SupervisorInputs)` decides the held intents with
    this tick's inputs → mode, fault reason, permits, intent decisions, clear flags.
 4. **Apply decisions.** For each accepted intent, call its second owner in a fixed
-   order: manual control (`set`/`clear`), focus control (`set`), config store
-   (`save`), OTA (`start`). The second owner's result is the response; a refusal by
+   order: manual control (`set`/`clear`), focus control (`set`), OTA (`start`). An
+   accepted `SaveConfig` has no second owner in the tick: the dispatcher writes the
+   config when the result reaches it, so the flash write stays out of the tick. The second owner's result is the response; a refusal by
    the supervisor is the response without calling it. Then apply the clear flags
    (executor `clear()`, focus `clear()`). Every result is stamped with this tick's
    `now` and goes back through its reply slot.
@@ -88,9 +91,9 @@ until the next tick; this list is the reply slots.
 
 `core::ControlLoop` (`core/control/control_loop.hpp`) implements the tick for the
 components built so far. Intents: `TrajectoryAppend`, `StartTrajectory`,
-`AbortTrajectory`, `ManualMove` (rate or go-to), `StopManual`, `Focus`, `ClearFault`.
-Not yet: `ConfigSet`, `ConfigReset`, `ConfigSave` (config store), and `OtaBegin`
-(OTA). The link and OTA snapshots come in as `TickInputs_t`, the per-tick inputs from
+`AbortTrajectory`, `ManualMove` (rate or go-to), `StopManual`, `Focus`, `ClearFault`,
+`ApplyConfig` (a whole validated `ControlLoopConfig_t`), `SaveConfig` (the save gate).
+Not yet: `OtaBegin` (OTA). The link and OTA snapshots come in as `TickInputs_t`, the per-tick inputs from
 outside the tick.
 
 Details the steps above leave open:
@@ -169,8 +172,8 @@ with an ideal plant: each axis's feedback reads its previous shaped position):
 - two-owner sequencing: `ManualMove` refused by the supervisor never reaches manual
   control; `ClearFault` is decided with the same tick's inputs; accepted `OtaBegin`
   calls OTA `start` in the same tick and its result is the response (not yet: no OTA);
-- `ConfigSet` → `apply(section)` reaches the changed components before the
-  supervisor step of the same tick (not yet: no config store);
+- `ApplyConfig` reaches the components before the supervisor step of the same tick,
+  and keeps the mode and position; `SaveConfig` is refused while an axis moves;
 - a refused focus move in Fault leaves no target to move after `ClearFault`;
 - a limit switch blocks its direction and appears in the axis snapshot;
 - the horizon limit acts on the filtered IMU elevation, and an IMU that goes silent

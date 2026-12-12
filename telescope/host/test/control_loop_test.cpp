@@ -481,6 +481,53 @@ TEST_F(ControlLoopTest, ManualGoToSettlesAndStaysInManual)
   EXPECT_EQ(lastPwm(AZ).kind, test::PwmCall_t::Kind::STOP);
 }
 
+// --- Configuration ---
+
+TEST_F(ControlLoopTest, ApplyConfigIsAcceptedAndTakesEffectThisTick)
+{
+  core::ControlLoopConfig_t config{CONFIG};
+  config.supervisor.caps.at(AZ).maxRateDps = 10.0;
+  submit(core::ApplyConfigIntent_t{.config = config});
+  EXPECT_EQ(tickOne(), std::nullopt);
+
+  submit(core::ManualMoveIntent_t{.target = core::AzElRate_t{.azDps = 50.0, .elDps = 0.0}});
+  for (int i{}; i < 100; ++i)
+  {
+    ticks(1);
+    const std::optional<core::Setpoint_t>& setpoint{snapshot().shaped.at(AZ).setpoint};
+    EXPECT_LE(setpoint ? std::abs(setpoint->velocityDps) : 0.0, 10.0 + 1e-9);
+  }
+  EXPECT_GT(m_plantDeg.at(AZ), 5.0);
+}
+
+TEST_F(ControlLoopTest, SaveConfigIsGatedBySupervisor)
+{
+  submit(core::ManualMoveIntent_t{.target = core::AzElRate_t{.azDps = 10.0, .elDps = 0.0}});
+  ticks(10);
+  submit(core::SaveConfigIntent_t{});
+  EXPECT_EQ(tickOne(), RejectReason::AXES_MOVING);
+
+  submit(core::StopManualIntent_t{});
+  ticks(1);
+  ASSERT_EQ(mode(), Mode::HOLD);
+  submit(core::SaveConfigIntent_t{});
+  EXPECT_EQ(tickOne(), std::nullopt);
+}
+
+TEST_F(ControlLoopTest, ApplyConfigKeepsTheModeAndPosition)
+{
+  submit(core::ManualMoveIntent_t{.target = core::AzElRate_t{.azDps = 10.0, .elDps = 0.0}});
+  ticks(50);
+  const double before{snapshot().axes.at(AZ).angleDeg};
+
+  core::ControlLoopConfig_t config{CONFIG};
+  config.axes.at(AZ).pid.kP = 0.02;
+  submit(core::ApplyConfigIntent_t{.config = config});
+  EXPECT_EQ(tickOne(), std::nullopt);
+  EXPECT_EQ(mode(), Mode::MANUAL);
+  EXPECT_NEAR(snapshot().axes.at(AZ).angleDeg, before, 1.0);
+}
+
 // --- End to end ---
 
 TEST_F(ControlLoopTest, TrajectoryRunsThroughTheBufferAndEndsInHold)
