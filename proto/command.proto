@@ -16,6 +16,8 @@ syntax = "proto3";
 
 package starfinder;
 
+import "config.proto";
+
 // The protocol version each side reports in Hello: the single definition for firmware and
 // ground station. Bump CURRENT when a change needs the other side to know about it. Hello
 // carries the number as uint32, so a peer can report a version this side does not know.
@@ -145,15 +147,18 @@ message Capture
 {
 }
 
-// Returns the full effective configuration as JSON.
+// Returns the full effective configuration: every field of Config present, including values
+// changed since boot that apply only at the next boot.
 message ConfigGet
 {
 }
 
-// Merges full or partial JSON into the configuration and applies it live (RAM only).
+// Merges a partial Config (only the fields set) onto the current configuration, validates the
+// whole result, and applies it live (RAM only), or rejects it all. Answered with ConfigSetReply.
 message ConfigSet
 {
-  string json = 1;
+  reserved 1; // was string json
+  Config config = 2;
 }
 
 // Writes the current configuration to persistent storage. Refused while an axis is moving.
@@ -161,7 +166,7 @@ message ConfigSave
 {
 }
 
-// Restores compiled-in defaults (RAM only; ConfigSave to persist).
+// Restores compiled-in defaults (RAM only; ConfigSave to persist). Answered with ConfigSetReply.
 message ConfigReset
 {
 }
@@ -195,6 +200,7 @@ message Response
     HelloReply hello = 4;
     CaptureReply capture = 5;
     ConfigGetReply config_get = 6;
+    ConfigSetReply config_set = 7;
   }
 }
 
@@ -215,13 +221,20 @@ message CaptureReply
 
 message ConfigGetReply
 {
-  string json = 1;
+  reserved 1; // was string json
+  Config config = 2;
+}
+
+// Answers ConfigSet and ConfigReset once the change is applied.
+message ConfigSetReply
+{
+  bool reboot_required = 1; // a changed value applies only at the next boot
 }
 
 message Rejected
 {
   RejectReason reason = 1;
-  string detail = 2; // optional context: field name, config key
+  string detail = 2; // optional context: field name, config field path
 }
 
 // Why a request was refused. Each value names one documented refusal; `detail` carries the
@@ -252,7 +265,7 @@ enum RejectReason
 
   // Other owners
   REJECT_REASON_OUT_OF_RANGE = 15;   // value outside configured bounds; detail: field name
-  REJECT_REASON_CONFIG_INVALID = 16; // ConfigSet JSON rejected; detail: offending key
+  REJECT_REASON_CONFIG_INVALID = 16; // ConfigSet rejected; detail: field path
   REJECT_REASON_SAVE_FAILED = 17;    // ConfigSave storage write failed
   REJECT_REASON_CAMERA_BUSY = 18;    // capture in progress
   REJECT_REASON_OTA_FAILED = 19;     // OTA session could not start

@@ -1,0 +1,92 @@
+// The telescope's tunable configuration: the payload of ConfigGet and ConfigSet, and the blob
+// stored in NVS. See docs/architecture/core/config-store.md.
+//
+// Every scalar is `optional`, so a partial Config (ConfigSet) says which fields it carries;
+// ConfigGet and the stored blob carry every field. Hard bounds, cross-field rules, and which
+// values apply only at the next boot live in telescope/components/core/src/config/config.cpp.
+//
+// Units are in the field names: `_deg` axis degrees, `_dps` degrees per second, `_dps2` degrees
+// per second squared, `_us` microseconds, `_g` standard gravity, `_hz` per second.
+//
+// Evolution: add fields and messages only; never renumber or reuse a field number. A stored
+// blob from another build loads: unknown fields are skipped and missing ones take defaults.
+syntax = "proto3";
+
+package starfinder;
+
+message Config
+{
+  AxisConfig az = 1;
+  AxisConfig el = 2;
+  AxisConfig focus = 3;
+  SupervisorConfig supervisor = 4;
+  ImuConfig imu = 5;
+  NetworkConfig network = 6;
+}
+
+// One axis: its servo, controller, and the supervisor's caps and shaper tolerance for it.
+message AxisConfig
+{
+  FeedbackConfig feedback = 1;
+  PidConfig pid = 2;
+  OutputConfig output = 3;
+  optional double gear_ratio = 4;           // servo shaft turns per axis turn; reboot
+  optional bool reversed = 5;               // a pulse above center moves toward negative; reboot
+  optional double hold_band_deg = 6;        // 0 turns hold off
+  optional double settle_tolerance_deg = 7; // at least hold_band_deg
+  optional double max_rate_dps = 8;         // supervisor speed cap; tighten only
+  optional double max_accel_dps2 = 9;       // supervisor acceleration cap; tighten only
+}
+
+// Feedback 360 calibration and limits.
+message FeedbackConfig
+{
+  optional double duty_min = 1; // reboot
+  optional double duty_max = 2; // reboot; above duty_min
+  optional uint32 period_min_us = 3;
+  optional uint32 period_max_us = 4; // above period_min_us
+  optional uint64 stale_timeout_us = 5;
+  optional double max_shaft_speed_dps = 6;
+}
+
+// Controller gains, in command units per axis degree.
+message PidConfig
+{
+  optional double kp = 1;
+  optional double ki = 2;
+  optional double kd = 3;
+  optional double integral_limit = 4;
+  optional uint64 derivative_filter_us = 5;
+}
+
+// Servo pulse widths and speed curve.
+message OutputConfig
+{
+  optional uint32 center_us = 1;
+  optional uint32 deadband_us = 2;
+  optional uint32 max_offset_us = 3; // center_us ± max_offset_us stays within 1000–2000 µs
+  optional double min_speed_dps = 4;
+  optional double max_speed_dps = 5; // at least min_speed_dps
+}
+
+message SupervisorConfig
+{
+  optional double horizon_limit_deg = 1; // tighten only
+  optional double horizon_hysteresis_deg = 2;
+  optional uint64 imu_implausible_timeout_us = 3; // tighten only
+  optional uint64 settle_timeout_us = 4;
+}
+
+message ImuConfig
+{
+  optional double gravity_tolerance_g = 1;
+  optional uint64 filter_time_constant_us = 2;
+  optional uint64 stale_timeout_us = 3;
+}
+
+// Read once by the network side, at boot.
+message NetworkConfig
+{
+  optional float telemetry_rate_hz = 1;        // reboot; SetTelemetryRate changes the running rate
+  optional uint64 link_silence_timeout_us = 2; // reboot
+}

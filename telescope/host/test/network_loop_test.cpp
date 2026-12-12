@@ -403,9 +403,11 @@ TEST_F(NetworkLoopTest, OversizeFrameClosesConnection)
 {
   // Sent before the first pass, so the connection is accepted and closed in the same pass.
   const auto client{std::make_unique<Client>(m_server.port())};
-  // Varint of starfinder_Request_size + 1 (2054): 0x86 0x10.
-  static_assert(starfinder_Request_size + 1 == 0x06 + (0x10 << 7));
-  const std::array<std::byte, 2> prefix{std::byte{0x86}, std::byte{0x10}};
+  // Two-byte varint of starfinder_Request_size + 1.
+  constexpr std::size_t OVERSIZE{starfinder_Request_size + 1};
+  static_assert(OVERSIZE >= (1U << 7) && OVERSIZE < (1U << 14));
+  const std::array<std::byte, 2> prefix{std::byte{(OVERSIZE & 0x7FU) | 0x80U},
+                                        std::byte{OVERSIZE >> 7}};
   client->send(prefix);
   EXPECT_FALSE(pass(10).has_value());
   EXPECT_TRUE(client->readsEof());

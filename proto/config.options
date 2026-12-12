@@ -1,0 +1,2 @@
+# nanopb bounds for config.proto. Config has no string, bytes, or repeated field, so nothing
+# needs a bound; this file exists because every proto/<name>.proto has one.

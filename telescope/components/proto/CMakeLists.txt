@@ -41,7 +41,7 @@ FetchContent_Declare(
 FetchContent_MakeAvailable(nanopb)
 
 # One entry per proto/<name>.proto, each with its proto/<name>.options bounds.
-set(proto_names command telemetry log camera)
+set(proto_names config command telemetry log camera)
 cmake_path(ABSOLUTE_PATH CMAKE_CURRENT_LIST_DIR NORMALIZE OUTPUT_VARIABLE component_dir)
 cmake_path(APPEND component_dir ../../../proto OUTPUT_VARIABLE proto_dir)
 cmake_path(NORMAL_PATH proto_dir)
@@ -50,6 +50,10 @@ file(MAKE_DIRECTORY ${generated_dir}/proto)
 
 set(proto_srcs ${nanopb_SOURCE_DIR}/pb_common.c ${nanopb_SOURCE_DIR}/pb_encode.c
                ${nanopb_SOURCE_DIR}/pb_decode.c)
+# Every .proto, since one may import another (command.proto imports config.proto) and the
+# generator reads the imported file for sizes.
+list(TRANSFORM proto_names PREPEND ${proto_dir}/ OUTPUT_VARIABLE proto_files)
+list(TRANSFORM proto_files APPEND .proto)
 foreach(name IN LISTS proto_names)
   set(out ${generated_dir}/proto/${name})
   # Run from proto/ so the generator finds <name>.options next to <name>.proto.
@@ -57,7 +61,7 @@ foreach(name IN LISTS proto_names)
     OUTPUT ${out}.pb.c ${out}.pb.h
     COMMAND ${NANOPB_GENERATOR} --quiet --output-dir=${generated_dir}/proto ${name}.proto
     WORKING_DIRECTORY ${proto_dir}
-    DEPENDS ${proto_dir}/${name}.proto ${proto_dir}/${name}.options
+    DEPENDS ${proto_files} ${proto_dir}/${name}.options
     COMMENT "Generating nanopb code for ${name}.proto"
     VERBATIM)
   list(APPEND proto_srcs ${out}.pb.c)

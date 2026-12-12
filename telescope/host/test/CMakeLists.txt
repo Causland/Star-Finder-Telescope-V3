@@ -13,6 +13,7 @@ add_executable(core_tests
   axis_test.cpp
   command_dispatcher_test.cpp
   command_server_test.cpp
+  config_test.cpp
   control_loop_test.cpp
   control_runner_test.cpp
   core_test.cpp
