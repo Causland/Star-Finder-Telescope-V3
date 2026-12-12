@@ -9,8 +9,9 @@
 namespace runtime
 {
 
-NetworkLoop::NetworkLoop(CommandServer& server, core::CommandDispatcher& dispatcher)
-    : m_server{server}, m_dispatcher{dispatcher}
+NetworkLoop::NetworkLoop(CommandServer& server, core::CommandDispatcher& dispatcher,
+                         uint64_t silenceTimeoutUs)
+    : m_server{server}, m_dispatcher{dispatcher}, m_monitor{silenceTimeoutUs}
 {
 }
 

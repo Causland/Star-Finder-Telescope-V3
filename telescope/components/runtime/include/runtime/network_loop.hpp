@@ -21,9 +21,6 @@
 namespace runtime
 {
 
-/// How long the command link may stay quiet before it is `SILENT`, in µs.
-inline constexpr uint64_t LINK_SILENCE_TIMEOUT_US{3'000'000};
-
 /// Most request frames one `step` takes. Bounds a pass so the task gets back to waiting and
 /// steps the link monitor even while a client keeps sending; the rest wait for the next pass.
 inline constexpr std::size_t MAX_FRAMES_PER_PASS{8};
@@ -43,7 +40,10 @@ public:
   ///
   /// @param[in] server the socket shell, already listening; must outlive the loop.
   /// @param[in] dispatcher the dispatcher; must outlive the loop and be used only by it.
-  NetworkLoop(CommandServer& server, core::CommandDispatcher& dispatcher);
+  /// @param[in] silenceTimeoutUs how long the command link may stay quiet before it is
+  ///            `SILENT`, in µs; from the config at boot.
+  NetworkLoop(CommandServer& server, core::CommandDispatcher& dispatcher,
+              uint64_t silenceTimeoutUs);
 
   /// Run one pass: answer finished requests, accept a connection, send output, read
   /// frames until one becomes an intent, and update the link state.
@@ -94,7 +94,7 @@ private:
 
   CommandServer& m_server;                                   ///< Socket shell.
   core::CommandDispatcher& m_dispatcher;                     ///< Request handling.
-  core::LinkMonitor m_monitor{LINK_SILENCE_TIMEOUT_US};      ///< Link state.
+  core::LinkMonitor m_monitor;                               ///< Link state.
   core::RequestDecoder m_decoder;                            ///< Current connection's frames.
   std::array<std::byte, core::MAX_RESPONSE_FRAME> m_frame{}; ///< Encoded response.
   uint32_t m_connection{};         ///< Id of the current connection; increments on accept.

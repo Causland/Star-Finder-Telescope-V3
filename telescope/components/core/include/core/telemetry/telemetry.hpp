@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "core/config/config_store.hpp"
 #include "core/control/control_loop.hpp"
 #include "core/link/link_snapshot.hpp"
 #include "proto/telemetry.pb.h"
@@ -19,10 +20,9 @@ namespace core
 {
 
 /// @name Telemetry rates
-/// The rate at boot and the accepted range, in messages per second. Constants until the config
-/// store exists.
+/// The accepted range, in messages per second. The rate at boot comes from the config
+/// (`network.telemetry_rate_hz`).
 /// @{
-inline constexpr float DEFAULT_TELEMETRY_RATE_HZ{10.0F};
 inline constexpr float MIN_TELEMETRY_RATE_HZ{1.0F};
 inline constexpr float MAX_TELEMETRY_RATE_HZ{50.0F};
 /// @}
@@ -34,10 +34,12 @@ inline constexpr float MAX_TELEMETRY_RATE_HZ{50.0F};
 class Telemetry
 {
 public:
-  /// Create a builder at the default rate, with its first message due.
+  /// Create a builder with its first message due.
   ///
   /// @param[in] firmwareVersion the running image's version; truncated to fit the wire field.
-  explicit Telemetry(std::string_view firmwareVersion);
+  /// @param[in] rateHz messages per second, in [`MIN_TELEMETRY_RATE_HZ`,
+  ///            `MAX_TELEMETRY_RATE_HZ`] (asserted; the config store validates it).
+  Telemetry(std::string_view firmwareVersion, float rateHz);
 
   /// Whether a message is due now. A true answer uses up the period; a late call gets one
   /// message, not one per missed period.
@@ -58,23 +60,25 @@ public:
   /// @copydoc m_rateHz
   [[nodiscard]] float rateHz() const;
 
-  /// Build one message. Fields whose owner does not exist yet (GPS, config, log forwarder,
-  /// OTA) stay unset.
+  /// Build one message. Fields whose owner does not exist yet (GPS, log forwarder, OTA) stay
+  /// unset.
   ///
   /// @param[in] control the control loop's snapshot; its tick's time stamps the message.
   /// @param[in] link the link's snapshot.
+  /// @param[in] config the config store's snapshot.
   /// @param[in] freeHeapBytes free heap, in bytes.
   ///
   /// @return the message.
   [[nodiscard]] starfinder_Telemetry assemble(const ControlSnapshot_t& control,
                                               const LinkSnapshot_t& link,
+                                              const ConfigSnapshot_t& config,
                                               uint32_t freeHeapBytes) const;
 
 private:
   /// Terminated version string.
   std::array<char, sizeof(starfinder_SystemState::firmware_version)> m_firmwareVersion{};
-  float m_rateHz{DEFAULT_TELEMETRY_RATE_HZ}; ///< Messages per second.
-  std::optional<uint64_t> m_lastUs;          ///< When the last message was due, in µs, or none.
+  float m_rateHz;                   ///< Messages per second.
+  std::optional<uint64_t> m_lastUs; ///< When the last message was due, in µs, or none.
 };
 
 /// Encode a message as one datagram, with no length prefix.

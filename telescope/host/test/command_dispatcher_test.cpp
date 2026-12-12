@@ -135,6 +135,7 @@ starfinder_Request configSet(const starfinder_Config& config)
 /// @param[in] kp the gain.
 ///
 /// @return the config.
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): test helper; names say the meaning.
 starfinder_Config kpConfig(std::size_t axis, double kp)
 {
   starfinder_Config config starfinder_Config_init_zero;
@@ -204,7 +205,7 @@ protected:
     return m_config.current().control.axes.at(axis).pid.kP;
   }
 
-  core::Telemetry m_telemetry{"v"};                            ///< Owner of the telemetry rate.
+  core::Telemetry m_telemetry{"v", 10.0F};                     ///< Owner of the telemetry rate.
   test::FakeSettingsStore m_settings;                          ///< Config storage.
   core::ConfigStore m_config{test::validConfig(), m_settings}; ///< The config store.
   core::CommandDispatcher m_dispatcher{"v1.2.3-4-gabcdef", m_telemetry, m_config}; ///< Under test.
@@ -359,7 +360,7 @@ TEST_F(CommandDispatcherTest, SetTelemetryRateOutOfRangeNamesTheField)
   EXPECT_EQ(rejectionOf(immediate(700, req)),
             (std::pair<starfinder_RejectReason, std::string_view>{
                 starfinder_RejectReason_REJECT_REASON_INVALID, "rate_hz"}));
-  EXPECT_FLOAT_EQ(m_telemetry.rateHz(), core::DEFAULT_TELEMETRY_RATE_HZ);
+  EXPECT_FLOAT_EQ(m_telemetry.rateHz(), 10.0F);
 }
 
 TEST_F(CommandDispatcherTest, EmptyCommandIsInvalid)
@@ -407,7 +408,7 @@ TEST_F(CommandDispatcherTest, CountersCountRequestsAndRejections)
 
 TEST(CommandDispatcherStandaloneTest, LongFirmwareVersionIsTruncated)
 {
-  core::Telemetry telemetry{"v"};
+  core::Telemetry telemetry{"v", 10.0F};
   test::FakeSettingsStore settings;
   core::ConfigStore config{test::validConfig(), settings};
   core::CommandDispatcher dispatcher{std::string(60, 'x'), telemetry, config};
@@ -841,8 +842,8 @@ TEST_F(CommandDispatcherTest, ConfigResetAppliesTheDefaults)
   const auto* apply{intent ? std::get_if<core::ApplyConfigIntent_t>(&intent->body) : nullptr};
   ASSERT_NE(apply, nullptr);
   EXPECT_DOUBLE_EQ(apply->config.axes.at(core::AZ).pid.kP, 0.01);
-  const std::optional<starfinder_Response> response{
-      m_dispatcher.complete({.tag = intent->tag, .result = {}, .nowUs = 1010})};
+  const std::optional<starfinder_Response> response{m_dispatcher.complete(
+      {.tag = intent.value_or(core::Intent_t{}).tag, .result = {}, .nowUs = 1010})};
   EXPECT_EQ(resultOf(response), starfinder_Response_config_set_tag);
   EXPECT_DOUBLE_EQ(currentKp(core::AZ), 0.01);
 }
@@ -856,8 +857,8 @@ TEST_F(CommandDispatcherTest, ConfigSaveIsGatedThenWrites)
   ASSERT_TRUE(intent && std::holds_alternative<core::SaveConfigIntent_t>(intent->body));
   EXPECT_EQ(m_settings.saveCount(), 0);
 
-  const std::optional<starfinder_Response> response{
-      m_dispatcher.complete({.tag = intent->tag, .result = {}, .nowUs = 1010})};
+  const std::optional<starfinder_Response> response{m_dispatcher.complete(
+      {.tag = intent.value_or(core::Intent_t{}).tag, .result = {}, .nowUs = 1010})};
   EXPECT_EQ(resultOf(response), starfinder_Response_accepted_tag);
   EXPECT_EQ(m_settings.saveCount(), 1);
   EXPECT_FALSE(m_config.snapshot().unsaved);

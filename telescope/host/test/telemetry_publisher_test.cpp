@@ -1,9 +1,13 @@
 /// @file
 /// TelemetryPublisher: telemetry datagrams reach the connected command client, over real sockets.
 
+#include "config_sample.hpp"
+#include "core/config/config_store.hpp"
 #include "core/control/control_loop.hpp"
 #include "core/link/link_snapshot.hpp"
 #include "core/telemetry/telemetry.hpp"
+#include "fakes/fake_settings_store.hpp"
+#include "proto/config.pb.h"
 #include "proto/telemetry.pb.h"
 #include "runtime/command_server.hpp"
 #include "runtime/telemetry_publisher.hpp"
@@ -183,10 +187,12 @@ protected:
   }
 
   runtime::CommandServer m_server;                                          ///< Socket shell.
-  core::Telemetry m_telemetry{"v"};                                         ///< At 10 Hz.
+  core::Telemetry m_telemetry{"v", 10.0F};                                  ///< At 10 Hz.
+  test::FakeSettingsStore m_settings;                                       ///< Config storage.
+  core::ConfigStore m_config{test::validConfig(), m_settings};              ///< The config store.
   runtime::UdpSender m_sender;                                              ///< Open sender.
   std::unique_ptr<Receiver> m_receiver{std::make_unique<Receiver>(HOST_A)}; ///< Ground station.
-  runtime::TelemetryPublisher m_publisher{m_server, m_telemetry, m_sender,
+  runtime::TelemetryPublisher m_publisher{m_server, m_telemetry, m_sender, m_config,
                                           m_receiver->port()}; ///< Under test.
 };
 
@@ -203,6 +209,29 @@ TEST_F(TelemetryPublisherTest, SendsToTheConnectedClient)
   }
   EXPECT_EQ(message->telescope_time_us, 5'000'000U);
   EXPECT_EQ(message->system.free_heap_bytes, 1234U);
+}
+
+TEST_F(TelemetryPublisherTest, ReportsTheConfigSnapshot)
+{
+  starfinder_Config change starfinder_Config_init_zero;
+  change.has_az = true;
+  change.az.has_pid = true;
+  change.az.pid.has_kp = true;
+  change.az.pid.kp = 0.02;
+  ASSERT_TRUE(m_config.stage(change).has_value());
+  (void)m_config.commit();
+  const auto client{connectFrom(HOST_A)};
+
+  m_publisher.publish(tickAt(5'000'000), {}, 1234);
+
+  const std::optional<starfinder_Telemetry> message{m_receiver->receive()};
+  if (!message)
+  {
+    FAIL() << "no datagram";
+  }
+  EXPECT_TRUE(message->system.config_unsaved);
+  EXPECT_EQ(message->system.config_source,
+            starfinder_SystemState_ConfigSource_CONFIG_SOURCE_DEFAULTS);
 }
 
 TEST_F(TelemetryPublisherTest, NotDueWithoutAClient)

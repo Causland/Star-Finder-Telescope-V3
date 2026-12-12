@@ -284,11 +284,11 @@ protected:
   }
 
   runtime::CommandServer m_server;                             ///< Real socket shell.
-  core::Telemetry m_telemetry{"v-test"};                       ///< Owner of the telemetry rate.
+  core::Telemetry m_telemetry{"v-test", 10.0F};                ///< Owner of the telemetry rate.
   test::FakeSettingsStore m_settings;                          ///< Config storage.
   core::ConfigStore m_config{test::validConfig(), m_settings}; ///< The config store.
   core::CommandDispatcher m_dispatcher{"v-test", m_telemetry, m_config}; ///< Real dispatcher.
-  runtime::NetworkLoop m_loop{m_server, m_dispatcher};                   ///< Under test.
+  runtime::NetworkLoop m_loop{m_server, m_dispatcher, 3'000'000};        ///< Under test.
 };
 
 TEST_F(NetworkLoopTest, HelloIsAnsweredWithVersions)

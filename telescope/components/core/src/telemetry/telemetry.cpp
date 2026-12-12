@@ -4,12 +4,14 @@
 #include "core/telemetry/telemetry.hpp"
 
 #include "core/axis_id.hpp"
+#include "core/config/config_store.hpp"
 #include "core/supervisor/safety_supervisor.hpp"
 #include "core/text.hpp"
 #include "core/vec3.hpp"
 
 #include <pb_encode.h>
 
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -114,8 +116,9 @@ starfinder_AxisState toWire(const AxisSnapshot_t& axis)
 
 } // namespace
 
-Telemetry::Telemetry(std::string_view firmwareVersion)
+Telemetry::Telemetry(std::string_view firmwareVersion, float rateHz) : m_rateHz{rateHz}
 {
+  assert(rateHz >= MIN_TELEMETRY_RATE_HZ && rateHz <= MAX_TELEMETRY_RATE_HZ);
   copyTruncated(m_firmwareVersion, firmwareVersion);
 }
 
@@ -155,7 +158,8 @@ float Telemetry::rateHz() const
 /// @details
 /// The first connection is not a reconnect.
 starfinder_Telemetry Telemetry::assemble(const ControlSnapshot_t& control,
-                                         const LinkSnapshot_t& link, uint32_t freeHeapBytes) const
+                                         const LinkSnapshot_t& link, const ConfigSnapshot_t& config,
+                                         uint32_t freeHeapBytes) const
 {
   starfinder_Telemetry message = starfinder_Telemetry_init_zero;
   message.telescope_time_us = control.nowUs;
@@ -205,6 +209,11 @@ starfinder_Telemetry Telemetry::assemble(const ControlSnapshot_t& control,
   message.system.link.bytes_out = link.bytesOut;
   message.system.link.udp_drops = link.udpDrops;
   message.system.tick_overruns = control.overruns;
+  // Every fallback boots on the defaults; the boot log says why.
+  message.system.config_source = config.source == ConfigSource::STORED
+                                     ? starfinder_SystemState_ConfigSource_CONFIG_SOURCE_STORED
+                                     : starfinder_SystemState_ConfigSource_CONFIG_SOURCE_DEFAULTS;
+  message.system.config_unsaved = config.unsaved;
   return message;
 }
 

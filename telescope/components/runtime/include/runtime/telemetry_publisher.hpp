@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "core/config/config_store.hpp"
 #include "core/control/control_loop.hpp"
 #include "core/link/link_snapshot.hpp"
 #include "core/telemetry/telemetry.hpp"
@@ -29,14 +30,15 @@ inline constexpr uint16_t TELEMETRY_PORT{8001};
 class TelemetryPublisher
 {
 public:
-  /// Create a publisher. The server, telemetry, and sender must outlive it.
+  /// Create a publisher. The server, telemetry, sender, and config store must outlive it.
   ///
   /// @param[in] server knows the command client's address.
   /// @param[in] telemetry paces and builds the messages.
   /// @param[in] sender the UDP socket, already open.
+  /// @param[in] config the config store, on the same task; its snapshot goes in each message.
   /// @param[in] port the ground station's UDP port.
   TelemetryPublisher(const CommandServer& server, core::Telemetry& telemetry, UdpSender& sender,
-                     uint16_t port = TELEMETRY_PORT);
+                     const core::ConfigStore& config, uint16_t port = TELEMETRY_PORT);
 
   /// Whether to call `publish` now. With no client connected this is false and does not use up
   /// the period, so a new client gets its first message at once.
@@ -56,10 +58,11 @@ public:
                uint32_t freeHeapBytes);
 
 private:
-  const CommandServer& m_server; ///< Knows the client's address.
-  core::Telemetry& m_telemetry;  ///< Pacing and assembly.
-  UdpSender& m_sender;           ///< UDP socket.
-  uint16_t m_port;               ///< The ground station's UDP port.
+  const CommandServer& m_server;     ///< Knows the client's address.
+  core::Telemetry& m_telemetry;      ///< Pacing and assembly.
+  UdpSender& m_sender;               ///< UDP socket.
+  const core::ConfigStore& m_config; ///< Source of the config snapshot.
+  uint16_t m_port;                   ///< The ground station's UDP port.
   /// Encoded message; a member to keep it off the task's stack.
   std::array<std::byte, starfinder_Telemetry_size> m_datagram{};
 };

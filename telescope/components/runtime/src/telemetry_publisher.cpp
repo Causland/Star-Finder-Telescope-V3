@@ -12,8 +12,9 @@ namespace runtime
 {
 
 TelemetryPublisher::TelemetryPublisher(const CommandServer& server, core::Telemetry& telemetry,
-                                       UdpSender& sender, uint16_t port)
-    : m_server{server}, m_telemetry{telemetry}, m_sender{sender}, m_port{port}
+                                       UdpSender& sender, const core::ConfigStore& config,
+                                       uint16_t port)
+    : m_server{server}, m_telemetry{telemetry}, m_sender{sender}, m_config{config}, m_port{port}
 {
 }
 
@@ -35,8 +36,8 @@ void TelemetryPublisher::publish(const std::optional<core::ControlSnapshot_t>& c
   }
   link.bytesOut += m_sender.bytesOut();
   link.udpDrops = m_sender.drops();
-  const std::span<const std::byte> bytes{
-      core::encodeTelemetry(m_telemetry.assemble(*control, link, freeHeapBytes), m_datagram)};
+  const std::span<const std::byte> bytes{core::encodeTelemetry(
+      m_telemetry.assemble(*control, link, m_config.snapshot(), freeHeapBytes), m_datagram)};
   if (!bytes.empty())
   {
     m_sender.send(*address, m_port, bytes);

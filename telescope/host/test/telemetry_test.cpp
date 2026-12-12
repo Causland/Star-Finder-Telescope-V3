@@ -2,6 +2,7 @@
 /// Telemetry: each snapshot field lands in its own wire field, and the message encodes.
 
 #include "core/axis_id.hpp"
+#include "core/config/config_store.hpp"
 #include "core/control/control_loop.hpp"
 #include "core/link/link_snapshot.hpp"
 #include "core/supervisor/safety_supervisor.hpp"
@@ -34,13 +35,15 @@ protected:
   /// @return the message.
   [[nodiscard]] starfinder_Telemetry assemble() const
   {
-    return m_telemetry.assemble(m_control, m_link, m_freeHeapBytes);
+    return m_telemetry.assemble(m_control, m_link, m_config, m_freeHeapBytes);
   }
 
-  core::Telemetry m_telemetry{"v1"}; ///< Under test.
-  core::ControlSnapshot_t m_control; ///< The control loop's snapshot.
+  core::Telemetry m_telemetry{"v1", 10.0F}; ///< Under test.
+  core::ControlSnapshot_t m_control;        ///< The control loop's snapshot.
   // cppcheck-suppress unusedStructMember ; false positive: `assemble` reads it.
   core::LinkSnapshot_t m_link; ///< The link's snapshot.
+  // cppcheck-suppress unusedStructMember ; false positive: `assemble` reads it.
+  core::ConfigSnapshot_t m_config; ///< The config store's snapshot.
   // cppcheck-suppress unusedStructMember ; false positive: `assemble` reads it.
   uint32_t m_freeHeapBytes{}; ///< Free heap, in bytes.
 };
@@ -244,19 +247,39 @@ TEST_F(TelemetryTest, FieldsWithoutAnOwnerStayUnset)
   const starfinder_Telemetry message{assemble()};
 
   EXPECT_FALSE(message.has_gps);
-  EXPECT_EQ(message.system.config_source,
-            starfinder_SystemState_ConfigSource_CONFIG_SOURCE_UNSPECIFIED);
-  EXPECT_FALSE(message.system.config_unsaved);
   EXPECT_EQ(message.system.log_lines_dropped, 0U);
   EXPECT_FALSE(message.system.ota_confirmed);
 }
 
+TEST_F(TelemetryTest, MapsConfigSourceAndUnsaved)
+{
+  m_config = {.source = core::ConfigSource::STORED, .unsaved = true};
+  starfinder_Telemetry message{assemble()};
+  EXPECT_EQ(message.system.config_source, starfinder_SystemState_ConfigSource_CONFIG_SOURCE_STORED);
+  EXPECT_TRUE(message.system.config_unsaved);
+
+  m_config = {.source = core::ConfigSource::INVALID, .unsaved = false};
+  message = assemble();
+  EXPECT_EQ(message.system.config_source,
+            starfinder_SystemState_ConfigSource_CONFIG_SOURCE_DEFAULTS);
+  EXPECT_FALSE(message.system.config_unsaved);
+}
+
+TEST(TelemetryRateTest, StartsAtTheGivenRate)
+{
+  core::Telemetry telemetry{"v", 20.0F};
+  EXPECT_TRUE(telemetry.due(1'000'000));
+  EXPECT_FALSE(telemetry.due(1'049'999));
+  EXPECT_TRUE(telemetry.due(1'050'000));
+}
+
 TEST_F(TelemetryTest, LongVersionIsTruncated)
 {
-  const core::Telemetry telemetry{std::string(60, 'x')};
+  const core::Telemetry telemetry{std::string(60, 'x'), 10.0F};
 
   // cppcheck-suppress ignoredReturnValue ; false positive: it initializes `message`.
-  const starfinder_Telemetry message{telemetry.assemble(m_control, m_link, m_freeHeapBytes)};
+  const starfinder_Telemetry message{
+      telemetry.assemble(m_control, m_link, m_config, m_freeHeapBytes)};
 
   EXPECT_EQ(std::string_view{message.system.firmware_version}, std::string(47, 'x'));
 }

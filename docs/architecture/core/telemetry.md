@@ -11,7 +11,8 @@ for live state.
 ## Owned state
 
 - Publish period and the time of the last publish.
-- `ConfigSection`: default telemetry rate.
+- The rate at boot, passed in by the composition root from the config
+  (`network.telemetry_rate_hz`).
 
 ## Contract
 
@@ -26,8 +27,9 @@ for live state.
   already running.
 - `rateHz()`: the current rate.
 
-**Rates:** 10 Hz at boot, 1–50 Hz accepted; constants until the
-[config store](config-store.md) exists. The rate survives a reconnect (`Hello` does not
+**Rates:** the rate at boot comes from the [config store](config-store.md)
+(`network.telemetry_rate_hz`, 10 Hz by default, applied at the next boot when changed);
+1–50 Hz accepted, compiled-in. The rate survives a reconnect (`Hello` does not
 reset telescope state) and resets on reboot.
 
 **Inputs:** the snapshots in the field table below and free heap; `now` for `due`.
@@ -51,12 +53,12 @@ by the application core design.
 | Trajectory: ID, points buffered, current index, time to buffer end | `TrajectorySnapshot_t` ([trajectory executor](trajectory-executor.md)) |
 | GPS: fix quality, lat/lon/alt, UTC (if fixed) | GPS snapshot ([GPS](gps.md)) |
 | IMU: raw magnetometer and accelerometer vectors (tube frame), tube elevation, plausible | `ImuSnapshot_t` ([IMU](imu.md)) |
-| GPS, config, log, and OTA fields until their components exist | unset: absent, `UNSPECIFIED`, zero, or false |
+| GPS, log, and OTA fields until their components exist | unset: absent, `UNSPECIFIED`, zero, or false |
 | Firmware version | build constant |
 | Uptime | `ControlSnapshot_t.nowUs`: the clock counts from boot |
 | Free heap | the runtime, passed as a value |
 | Link stats | link snapshot ([link](link.md)) |
-| Config source (stored or defaults), unsaved changes | config snapshot ([config store](config-store.md)) |
+| Config source (stored or defaults), unsaved changes | `ConfigSnapshot_t` from the [config store](config-store.md), read on the network task; every fallback (nothing stored, unreadable, invalid) is `DEFAULTS` |
 | Log lines dropped (*new*) | log forwarder snapshot ([log forwarder](log-forwarder.md)) |
 | OTA confirmed (*new*) | OTA snapshot ([OTA](ota.md)) |
 | Control tick overruns (*new*) | control loop snapshot ([control loop](control-loop.md)) |

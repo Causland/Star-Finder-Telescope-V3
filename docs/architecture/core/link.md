@@ -93,9 +93,9 @@ connections have been accepted.
   back-pressures the client.
 - **At most `MAX_FRAMES_PER_PASS` (8) frames per pass:** a client that keeps sending
   cannot hold the task in one pass; the rest stay buffered for the next.
-- **Constants until the config store exists:** silence timeout 3 s
-  (`LINK_SILENCE_TIMEOUT_US`, several times the ground station's idle ping period) and
-  command port 8000 (`COMMAND_PORT`).
+- **Silence timeout** from the config at boot (`network.link_silence_timeout_us`,
+  3 s by default, several times the ground station's idle ping period; 1–10 s). The
+  command port 8000 (`COMMAND_PORT`) is a constant.
 
 **Inputs / outputs:**
 
