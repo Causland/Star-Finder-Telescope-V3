@@ -19,6 +19,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -498,6 +499,80 @@ TEST_F(ControlLoopTest, ApplyConfigIsAcceptedAndTakesEffectThisTick)
     EXPECT_LE(setpoint ? std::abs(setpoint->velocityDps) : 0.0, 10.0 + 1e-9);
   }
   EXPECT_GT(m_plantDeg.at(AZ), 5.0);
+}
+
+TEST_F(ControlLoopTest, ApplyConfigReachesTheImu)
+{
+  ticks(5);
+  core::ControlLoopConfig_t config{CONFIG};
+  config.imu.staleTimeoutUs = 50'000;
+  submit(core::ApplyConfigIntent_t{.config = config});
+  m_tubeElevationDeg.reset();
+  ticks(10);
+  EXPECT_FALSE(snapshot().imu.plausible);
+}
+
+TEST_F(ControlLoopTest, ApplyConfigReachesTheShapersAndAxes)
+{
+  // Holding still in Manual, with the axis pushed 2° off its setpoint.
+  submit(core::ManualMoveIntent_t{.target = core::AzElRate_t{.azDps = 0.0, .elDps = 0.0}});
+  ticks(5);
+  m_plantDeg.at(AZ) += 2.0;
+  ticks(1);
+  EXPECT_FALSE(snapshot().shaped.at(AZ).settled);
+  const uint32_t before{snapshot().axes.at(AZ).outputUs.value_or(0)};
+
+  core::ControlLoopConfig_t config{CONFIG};
+  config.shapers.at(AZ).settleToleranceDeg = 5.0;
+  config.axes.at(AZ).output.centerUs = 1600;
+  submit(core::ApplyConfigIntent_t{.config = config});
+  m_plantDeg.at(AZ) += 2.0;
+  ticks(1);
+  EXPECT_TRUE(snapshot().shaped.at(AZ).settled);
+  EXPECT_EQ(snapshot().axes.at(AZ).outputUs.value_or(0), before + 100);
+}
+
+TEST_F(ControlLoopTest, TighterCapsMidMoveDoNotOvershootOrJump)
+{
+  submit(core::ManualMoveIntent_t{.target = core::AzEl_t{.azDeg = 60.0, .elDeg = 0.0}});
+  while (m_plantDeg.at(AZ) < 50.0 && m_nowUs < 10'000'000)
+  {
+    ticks(1);
+  }
+  core::ControlLoopConfig_t config{CONFIG};
+  config.supervisor.caps.at(AZ) = {.maxRateDps = 5.0, .maxAccelDps2 = 1.0};
+  submit(core::ApplyConfigIntent_t{.config = config});
+
+  double previousDps{20.0};
+  double peakDeg{};
+  for (int i{}; i < 1000; ++i)
+  {
+    ticks(1);
+    const std::optional<core::Setpoint_t>& setpoint{snapshot().shaped.at(AZ).setpoint};
+    const double dps{setpoint ? setpoint->velocityDps : 0.0};
+    // The caps the move started with: 40 °/s² over a 10 ms tick.
+    EXPECT_LE(std::abs(dps - previousDps), 0.4 + 1e-6);
+    previousDps = dps;
+    peakDeg = std::max(peakDeg, m_plantDeg.at(AZ));
+  }
+  EXPECT_NEAR(peakDeg, 60.0, 1e-6);
+  EXPECT_NEAR(m_plantDeg.at(AZ), 60.0, 1e-6);
+}
+
+TEST_F(ControlLoopTest, TighterAccelerationGovernsTheNextMove)
+{
+  submit(core::ManualMoveIntent_t{.target = core::AzElRate_t{.azDps = 10.0, .elDps = 0.0}});
+  ticks(50);
+  core::ControlLoopConfig_t config{CONFIG};
+  config.supervisor.caps.at(AZ).maxAccelDps2 = 10.0;
+  submit(core::ApplyConfigIntent_t{.config = config});
+  submit(core::StopManualIntent_t{});
+  ticks(2);
+  submit(core::ManualMoveIntent_t{.target = core::AzElRate_t{.azDps = 10.0, .elDps = 0.0}});
+  ticks(6);
+  const std::optional<core::Setpoint_t>& setpoint{snapshot().shaped.at(AZ).setpoint};
+  EXPECT_GT(setpoint ? setpoint->velocityDps : 0.0, 0.0);
+  EXPECT_LE(setpoint ? setpoint->velocityDps : 99.0, 0.6 + 1e-9);
 }
 
 TEST_F(ControlLoopTest, SaveConfigIsGatedBySupervisor)

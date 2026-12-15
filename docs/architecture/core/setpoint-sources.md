@@ -74,6 +74,9 @@ and `settled`.
 
 - Shaped velocity never exceeds `maxRate`, and its change per tick never exceeds
   `maxAccel`, both from the permit.
+- Caps lowered mid-move (a config change) never cause a jump or an overshoot: the shaper
+  decelerates to a lower `maxRate`, and a lower `maxAccel` applies once it is at rest,
+  because braking with it from the present speed could run past the target.
 - A blocked direction (permit) holds the shaped position: velocity in that direction
   is set to zero at once. This is the only case where the acceleration cap is
   bypassed, because stopping is always safe.
@@ -128,7 +131,7 @@ and `settled`.
 - rate and acceleration caps hold for large steps in the target; a go-to lands
   exactly on the target with no overshoot, in the trapezoidal time; a short go-to
   peaks below the rate cap;
-- a moving target is tracked with no lag; a lowered rate cap applies at once; the time
+- a moving target is tracked with no lag; a lowered rate cap is reached by decelerating; the time
   step comes from the previous call;
 - "outputs off" goes idle;
 - blocked direction stops at once; unblocked direction still moves;

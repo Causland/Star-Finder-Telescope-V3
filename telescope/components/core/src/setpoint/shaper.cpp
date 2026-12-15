@@ -58,6 +58,7 @@ ShaperOutput_t Shaper::shape(uint64_t nowUs, std::optional<double> targetDeg,
     m_active = true;
     m_positionDeg = measuredDeg;
     m_velocityDps = {};
+    m_accelDps2 = permit.maxAccelDps2;
   }
   else if (nowUs > m_lastUs)
   {
@@ -92,20 +93,27 @@ ShaperOutput_t Shaper::shape(uint64_t nowUs, std::optional<double> targetDeg,
 /// tick stops; for a moving target it is the target's own speed, so tracking has no lag.
 ///
 /// A blocked direction zeroes the velocity before the step, so the position holds.
+///
+/// Caps can change mid-move (a config change). A lower acceleration cap waits until the
+/// shaper is at rest: braking with it from the present speed could not stop in the
+/// distance left, and would run past the target. A lower rate cap is reached by
+/// decelerating, not in one step.
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): private; time, angle, and permit.
 void Shaper::advance(uint64_t nowUs, double targetDeg, const Permit_t& permit)
 {
   const double dtSec{usToSec(nowUs - m_lastUs)};
-  const double rateCap{permit.maxRateDps};
-  const double accelStep{permit.maxAccelDps2 * dtSec};
+  m_accelDps2 =
+      m_velocityDps == 0.0 ? permit.maxAccelDps2 : std::max(m_accelDps2, permit.maxAccelDps2);
+  const double accelStep{m_accelDps2 * dtSec};
+  const double rateCap{std::max(permit.maxRateDps, std::abs(m_velocityDps) - accelStep)};
 
   const double targetDps{(targetDeg - m_lastTargetDeg) / dtSec};
 
   const double errorDeg{targetDeg - m_positionDeg};
   const double relativeDeg{errorDeg - (targetDps * dtSec)};
-  const double brakingDps{std::sqrt((accelStep * accelStep / 4.0) +
-                                    (2.0 * permit.maxAccelDps2 * std::abs(relativeDeg))) -
-                          (accelStep / 2.0)};
+  const double brakingDps{
+      std::sqrt((accelStep * accelStep / 4.0) + (2.0 * m_accelDps2 * std::abs(relativeDeg))) -
+      (accelStep / 2.0)};
   const double wantedDps{
       std::clamp(targetDps + (sign(relativeDeg) * brakingDps), -rateCap, rateCap)};
   double velocityDps{std::clamp(wantedDps, m_velocityDps - accelStep, m_velocityDps + accelStep)};

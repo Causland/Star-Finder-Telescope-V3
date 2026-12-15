@@ -275,13 +275,21 @@ TEST_F(ShaperTest, NoTargetGoesIdleAndRestartsFromTheMeasuredAngle)
   EXPECT_EQ(position(tick(50.0)), -3.0);
 }
 
-TEST_F(ShaperTest, LoweredRateCapTakesEffectAtOnce)
+TEST_F(ShaperTest, LoweredRateCapIsReachedByDecelerating)
 {
-  (void)runChecked(100.0, 100);
+  double previousDps{velocity(runChecked(100.0, 100))};
+  ASSERT_GT(previousDps, 4.0);
 
   core::Permit_t slow{MOVE};
   slow.maxRateDps = 4.0;
-  EXPECT_DOUBLE_EQ(velocity(tick(100.0, slow)), 4.0);
+  while (previousDps > 4.0)
+  {
+    const double dps{velocity(tick(100.0, slow))};
+    ASSERT_LT(dps, previousDps);
+    ASSERT_LE(previousDps - dps, (ACCEL_DPS2 * TICK_SEC) + EPS);
+    previousDps = dps;
+  }
+  EXPECT_DOUBLE_EQ(previousDps, 4.0);
 }
 
 TEST_F(ShaperTest, TimeStepIsFromThePreviousCall)
