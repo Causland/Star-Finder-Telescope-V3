@@ -11,9 +11,13 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <span>
+#include <string>
 #include <string_view>
+#include <type_traits>
+#include <variant>
 #include <vector>
 
 namespace
@@ -130,6 +134,23 @@ TEST(Config, RejectsBelowAndAboveEachBound)
   rate.network.has_telemetry_rate_hz = true;
   rate.network.telemetry_rate_hz = 51.0F;
   EXPECT_EQ(rejectedPath(rate), "network.telemetry_rate_hz");
+}
+
+TEST(Config, StaleTimeoutsStayAboveTheSaveStall)
+{
+  core::Config_t feedback{test::validConfig()};
+  feedback.control.axes.at(core::AZ).feedback.staleTimeoutUs = 60'000;
+  EXPECT_TRUE(core::validateConfig(feedback).has_value());
+  feedback.control.axes.at(core::AZ).feedback.staleTimeoutUs = 59'999;
+  EXPECT_EQ(std::string_view{core::validateConfig(feedback).error_or(core::FieldPath{}).data()},
+            "az.feedback.stale_timeout_us");
+
+  core::Config_t imu{test::validConfig()};
+  imu.control.imu.staleTimeoutUs = 60'000;
+  EXPECT_TRUE(core::validateConfig(imu).has_value());
+  imu.control.imu.staleTimeoutUs = 59'999;
+  EXPECT_EQ(std::string_view{core::validateConfig(imu).error_or(core::FieldPath{}).data()},
+            "imu.stale_timeout_us");
 }
 
 TEST(Config, RejectsNonFinite)
@@ -249,6 +270,404 @@ TEST(Config, GainsDoNotNeedAReboot)
   core::Config_t next{test::validConfig()};
   next.control.axes[core::AZ].pid.kP = 0.02;
   EXPECT_FALSE(core::needsReboot(test::validConfig(), next));
+}
+
+// --- Every field, against a table written independently of the one under test ---
+
+/// A value in either form of the config.
+using FieldRef = std::variant<double*, float*, uint32_t*, uint64_t*, bool*>;
+
+/// What one field must do.
+struct Expected
+{
+  std::string_view path;                               ///< Path, without an axis prefix.
+  double min{};                                        ///< Smallest valid value.
+  double max{};                                        ///< Largest valid value.
+  bool atBoot{};                                       ///< Applies only at the next boot.
+  FieldRef (*value)(core::Config_t&, std::size_t){};   ///< The field in the struct.
+  FieldRef (*wire)(starfinder_Config&, std::size_t){}; ///< The field in the message.
+};
+
+/// One axis's message.
+// cppcheck-suppress constParameterReference ; false positive: returned as a mutable reference.
+starfinder_AxisConfig& wireAxis(starfinder_Config& wire, std::size_t axis)
+{
+  if (axis == core::AZ)
+  {
+    return wire.az;
+  }
+  return axis == core::EL ? wire.el : wire.focus;
+}
+
+/// Read a field as a double.
+double read(const FieldRef& field)
+{
+  return std::visit([](const auto* value) { return static_cast<double>(*value); }, field);
+}
+
+/// Write a field from a double.
+void write(const FieldRef& field, double value)
+{
+  std::visit([value](auto* target)
+             { *target = static_cast<std::remove_pointer_t<decltype(target)>>(value); }, field);
+}
+
+/// Whether a field is an unsigned integer or a flag, which cannot go below zero.
+bool isUnsigned(const FieldRef& field)
+{
+  return !std::holds_alternative<double*>(field) && !std::holds_alternative<float*>(field);
+}
+
+constexpr auto AXIS_FIELDS{std::to_array<Expected>({
+    {.path = "feedback.duty_min",
+     .min = 0.01,
+     .max = 0.10,
+     .atBoot = true,
+     .value = [](core::Config_t& c, std::size_t a) -> FieldRef
+     { return &c.control.axes.at(a).feedback.dutyMin; },
+     .wire = [](starfinder_Config& w, std::size_t a) -> FieldRef
+     { return &wireAxis(w, a).feedback.duty_min; }},
+    {.path = "feedback.duty_max",
+     .min = 0.90,
+     .max = 0.99,
+     .atBoot = true,
+     .value = [](core::Config_t& c, std::size_t a) -> FieldRef
+     { return &c.control.axes.at(a).feedback.dutyMax; },
+     .wire = [](starfinder_Config& w, std::size_t a) -> FieldRef
+     { return &wireAxis(w, a).feedback.duty_max; }},
+    {.path = "feedback.period_min_us",
+     .min = 500,
+     .max = 1100,
+     .atBoot = false,
+     .value = [](core::Config_t& c, std::size_t a) -> FieldRef
+     { return &c.control.axes.at(a).feedback.periodMinUs; },
+     .wire = [](starfinder_Config& w, std::size_t a) -> FieldRef
+     { return &wireAxis(w, a).feedback.period_min_us; }},
+    {.path = "feedback.period_max_us",
+     .min = 1100,
+     .max = 2000,
+     .atBoot = false,
+     .value = [](core::Config_t& c, std::size_t a) -> FieldRef
+     { return &c.control.axes.at(a).feedback.periodMaxUs; },
+     .wire = [](starfinder_Config& w, std::size_t a) -> FieldRef
+     { return &wireAxis(w, a).feedback.period_max_us; }},
+    {.path = "feedback.stale_timeout_us",
+     .min = 60'000,
+     .max = 100'000,
+     .atBoot = false,
+     .value = [](core::Config_t& c, std::size_t a) -> FieldRef
+     { return &c.control.axes.at(a).feedback.staleTimeoutUs; },
+     .wire = [](starfinder_Config& w, std::size_t a) -> FieldRef
+     { return &wireAxis(w, a).feedback.stale_timeout_us; }},
+    {.path = "feedback.max_shaft_speed_dps",
+     .min = 100,
+     .max = 1500,
+     .atBoot = false,
+     .value = [](core::Config_t& c, std::size_t a) -> FieldRef
+     { return &c.control.axes.at(a).feedback.maxShaftSpeedDps; },
+     .wire = [](starfinder_Config& w, std::size_t a) -> FieldRef
+     { return &wireAxis(w, a).feedback.max_shaft_speed_dps; }},
+    {.path = "pid.kp",
+     .min = 0,
+     .max = 1,
+     .atBoot = false,
+     .value = [](core::Config_t& c, std::size_t a) -> FieldRef
+     { return &c.control.axes.at(a).pid.kP; },
+     .wire = [](starfinder_Config& w, std::size_t a) -> FieldRef
+     { return &wireAxis(w, a).pid.kp; }},
+    {.path = "pid.ki",
+     .min = 0,
+     .max = 1,
+     .atBoot = false,
+     .value = [](core::Config_t& c, std::size_t a) -> FieldRef
+     { return &c.control.axes.at(a).pid.kI; },
+     .wire = [](starfinder_Config& w, std::size_t a) -> FieldRef
+     { return &wireAxis(w, a).pid.ki; }},
+    {.path = "pid.kd",
+     .min = 0,
+     .max = 0.1,
+     .atBoot = false,
+     .value = [](core::Config_t& c, std::size_t a) -> FieldRef
+     { return &c.control.axes.at(a).pid.kD; },
+     .wire = [](starfinder_Config& w, std::size_t a) -> FieldRef
+     { return &wireAxis(w, a).pid.kd; }},
+    {.path = "pid.integral_limit",
+     .min = 0,
+     .max = 1,
+     .atBoot = false,
+     .value = [](core::Config_t& c, std::size_t a) -> FieldRef
+     { return &c.control.axes.at(a).pid.integralLimit; },
+     .wire = [](starfinder_Config& w, std::size_t a) -> FieldRef
+     { return &wireAxis(w, a).pid.integral_limit; }},
+    {.path = "pid.derivative_filter_us",
+     .min = 0,
+     .max = 1'000'000,
+     .atBoot = false,
+     .value = [](core::Config_t& c, std::size_t a) -> FieldRef
+     { return &c.control.axes.at(a).pid.derivativeFilterUs; },
+     .wire = [](starfinder_Config& w, std::size_t a) -> FieldRef
+     { return &wireAxis(w, a).pid.derivative_filter_us; }},
+    {.path = "output.center_us",
+     .min = 1400,
+     .max = 1600,
+     .atBoot = false,
+     .value = [](core::Config_t& c, std::size_t a) -> FieldRef
+     { return &c.control.axes.at(a).output.centerUs; },
+     .wire = [](starfinder_Config& w, std::size_t a) -> FieldRef
+     { return &wireAxis(w, a).output.center_us; }},
+    {.path = "output.deadband_us",
+     .min = 0,
+     .max = 100,
+     .atBoot = false,
+     .value = [](core::Config_t& c, std::size_t a) -> FieldRef
+     { return &c.control.axes.at(a).output.deadbandUs; },
+     .wire = [](starfinder_Config& w, std::size_t a) -> FieldRef
+     { return &wireAxis(w, a).output.deadband_us; }},
+    {.path = "output.max_offset_us",
+     .min = 50,
+     .max = 400,
+     .atBoot = false,
+     .value = [](core::Config_t& c, std::size_t a) -> FieldRef
+     { return &c.control.axes.at(a).output.maxOffsetUs; },
+     .wire = [](starfinder_Config& w, std::size_t a) -> FieldRef
+     { return &wireAxis(w, a).output.max_offset_us; }},
+    {.path = "output.min_speed_dps",
+     .min = 0,
+     .max = 200,
+     .atBoot = false,
+     .value = [](core::Config_t& c, std::size_t a) -> FieldRef
+     { return &c.control.axes.at(a).output.minSpeedDps; },
+     .wire = [](starfinder_Config& w, std::size_t a) -> FieldRef
+     { return &wireAxis(w, a).output.min_speed_dps; }},
+    {.path = "output.max_speed_dps",
+     .min = 1,
+     .max = 1000,
+     .atBoot = false,
+     .value = [](core::Config_t& c, std::size_t a) -> FieldRef
+     { return &c.control.axes.at(a).output.maxSpeedDps; },
+     .wire = [](starfinder_Config& w, std::size_t a) -> FieldRef
+     { return &wireAxis(w, a).output.max_speed_dps; }},
+    {.path = "gear_ratio",
+     .min = 0.01,
+     .max = 1000,
+     .atBoot = true,
+     .value = [](core::Config_t& c, std::size_t a) -> FieldRef
+     { return &c.control.axes.at(a).gearRatio; },
+     .wire = [](starfinder_Config& w, std::size_t a) -> FieldRef
+     { return &wireAxis(w, a).gear_ratio; }},
+    {.path = "reversed",
+     .min = 0,
+     .max = 1,
+     .atBoot = true,
+     .value = [](core::Config_t& c, std::size_t a) -> FieldRef
+     { return &c.control.axes.at(a).reversed; },
+     .wire = [](starfinder_Config& w, std::size_t a) -> FieldRef
+     { return &wireAxis(w, a).reversed; }},
+    {.path = "hold_band_deg",
+     .min = 0,
+     .max = 10,
+     .atBoot = false,
+     .value = [](core::Config_t& c, std::size_t a) -> FieldRef
+     { return &c.control.axes.at(a).holdBandDeg; },
+     .wire = [](starfinder_Config& w, std::size_t a) -> FieldRef
+     { return &wireAxis(w, a).hold_band_deg; }},
+    {.path = "settle_tolerance_deg",
+     .min = 0,
+     .max = 10,
+     .atBoot = false,
+     .value = [](core::Config_t& c, std::size_t a) -> FieldRef
+     { return &c.control.shapers.at(a).settleToleranceDeg; },
+     .wire = [](starfinder_Config& w, std::size_t a) -> FieldRef
+     { return &wireAxis(w, a).settle_tolerance_deg; }},
+    {.path = "max_rate_dps",
+     .min = 1,
+     .max = 180,
+     .atBoot = false,
+     .value = [](core::Config_t& c, std::size_t a) -> FieldRef
+     { return &c.control.supervisor.caps.at(a).maxRateDps; },
+     .wire = [](starfinder_Config& w, std::size_t a) -> FieldRef
+     { return &wireAxis(w, a).max_rate_dps; }},
+    {.path = "max_accel_dps2",
+     .min = 1,
+     .max = 360,
+     .atBoot = false,
+     .value = [](core::Config_t& c, std::size_t a) -> FieldRef
+     { return &c.control.supervisor.caps.at(a).maxAccelDps2; },
+     .wire = [](starfinder_Config& w, std::size_t a) -> FieldRef
+     { return &wireAxis(w, a).max_accel_dps2; }},
+})};
+
+constexpr auto GLOBAL_FIELDS{std::to_array<Expected>({
+    {.path = "supervisor.horizon_limit_deg",
+     .min = 0,
+     .max = 45,
+     .atBoot = false,
+     .value = [](core::Config_t& c, std::size_t /*axis*/) -> FieldRef
+     { return &c.control.supervisor.horizonLimitDeg; },
+     .wire = [](starfinder_Config& w, std::size_t /*axis*/) -> FieldRef
+     { return &w.supervisor.horizon_limit_deg; }},
+    {.path = "supervisor.horizon_hysteresis_deg",
+     .min = 0.5,
+     .max = 10,
+     .atBoot = false,
+     .value = [](core::Config_t& c, std::size_t /*axis*/) -> FieldRef
+     { return &c.control.supervisor.horizonHysteresisDeg; },
+     .wire = [](starfinder_Config& w, std::size_t /*axis*/) -> FieldRef
+     { return &w.supervisor.horizon_hysteresis_deg; }},
+    {.path = "supervisor.imu_implausible_timeout_us",
+     .min = 100'000,
+     .max = 2'000'000,
+     .atBoot = false,
+     .value = [](core::Config_t& c, std::size_t /*axis*/) -> FieldRef
+     { return &c.control.supervisor.imuImplausibleTimeoutUs; },
+     .wire = [](starfinder_Config& w, std::size_t /*axis*/) -> FieldRef
+     { return &w.supervisor.imu_implausible_timeout_us; }},
+    {.path = "supervisor.settle_timeout_us",
+     .min = 1'000'000,
+     .max = 30'000'000,
+     .atBoot = false,
+     .value = [](core::Config_t& c, std::size_t /*axis*/) -> FieldRef
+     { return &c.control.supervisor.settleTimeoutUs; },
+     .wire = [](starfinder_Config& w, std::size_t /*axis*/) -> FieldRef
+     { return &w.supervisor.settle_timeout_us; }},
+    {.path = "imu.gravity_tolerance_g",
+     .min = 0.02,
+     .max = 0.3,
+     .atBoot = false,
+     .value = [](core::Config_t& c, std::size_t /*axis*/) -> FieldRef
+     { return &c.control.imu.gravityToleranceG; },
+     .wire = [](starfinder_Config& w, std::size_t /*axis*/) -> FieldRef
+     { return &w.imu.gravity_tolerance_g; }},
+    {.path = "imu.filter_time_constant_us",
+     .min = 0,
+     .max = 2'000'000,
+     .atBoot = false,
+     .value = [](core::Config_t& c, std::size_t /*axis*/) -> FieldRef
+     { return &c.control.imu.filterTimeConstantUs; },
+     .wire = [](starfinder_Config& w, std::size_t /*axis*/) -> FieldRef
+     { return &w.imu.filter_time_constant_us; }},
+    {.path = "imu.stale_timeout_us",
+     .min = 60'000,
+     .max = 1'000'000,
+     .atBoot = false,
+     .value = [](core::Config_t& c, std::size_t /*axis*/) -> FieldRef
+     { return &c.control.imu.staleTimeoutUs; },
+     .wire = [](starfinder_Config& w, std::size_t /*axis*/) -> FieldRef
+     { return &w.imu.stale_timeout_us; }},
+    {.path = "network.telemetry_rate_hz",
+     .min = 1,
+     .max = 50,
+     .atBoot = true,
+     .value = [](core::Config_t& c, std::size_t /*axis*/) -> FieldRef
+     { return &c.network.telemetryRateHz; },
+     .wire = [](starfinder_Config& w, std::size_t /*axis*/) -> FieldRef
+     { return &w.network.telemetry_rate_hz; }},
+    {.path = "network.link_silence_timeout_us",
+     .min = 1'000'000,
+     .max = 10'000'000,
+     .atBoot = true,
+     .value = [](core::Config_t& c, std::size_t /*axis*/) -> FieldRef
+     { return &c.network.linkSilenceTimeoutUs; },
+     .wire = [](starfinder_Config& w, std::size_t /*axis*/) -> FieldRef
+     { return &w.network.link_silence_timeout_us; }},
+})};
+
+/// A config in which any one field can take either of its bounds without breaking a rule.
+core::Config_t roomyConfig()
+{
+  core::Config_t config{test::validConfig()};
+  for (std::size_t a{}; a < core::AXIS_COUNT; ++a)
+  {
+    config.control.axes.at(a).holdBandDeg = 0.0;
+    config.control.axes.at(a).output.minSpeedDps = 0.0;
+    config.control.axes.at(a).output.deadbandUs = 0;
+    config.control.shapers.at(a).settleToleranceDeg = 10.0;
+  }
+  return config;
+}
+
+/// Check one field's bounds, wire mapping, and boot flag.
+void expectField(const Expected& field, std::size_t axis, const std::string& path)
+{
+  SCOPED_TRACE(path);
+  const core::Config_t base{roomyConfig()};
+  const auto with{[&](double value)
+                  {
+                    core::Config_t config{base};
+                    // False positive: `field` refers to an element of a constant table.
+                    // NOLINTNEXTLINE(clang-analyzer-core.NullDereference)
+                    write(field.value(config, axis), value);
+                    return config;
+                  }};
+  const auto rejection{
+      [](const core::Config_t& config)
+      { return std::string{core::validateConfig(config).error_or(core::FieldPath{}).data()}; }};
+  EXPECT_EQ(rejection(with(field.min)), "");
+  EXPECT_EQ(rejection(with(field.max)), "");
+
+  core::Config_t probe{base};
+  const FieldRef type{field.value(probe, axis)};
+  if (!std::holds_alternative<bool*>(type))
+  {
+    const double step{isUnsigned(type) ? 1.0 : 1e-3};
+    EXPECT_EQ(rejection(with(field.max + step)), path);
+    if (!isUnsigned(type) || field.min > 0.0)
+    {
+      EXPECT_EQ(rejection(with(field.min - step)), path);
+    }
+  }
+
+  // Pick the bound the base does not already hold, so a change is always visible.
+  const double changed{read(type) == field.max ? field.min : field.max};
+  const core::Config_t next{with(changed)};
+  // cppcheck-suppress ignoredReturnValue ; false positive: it initializes `wire`.
+  starfinder_Config wire{core::toWire(next)};
+  EXPECT_EQ(read(field.wire(wire, axis)), read(field.value(probe = next, axis)));
+  auto merged{core::mergeConfig(base, wire)};
+  ASSERT_TRUE(merged.has_value());
+  EXPECT_EQ(read(field.value(*merged, axis)), read(field.value(probe = next, axis)));
+  EXPECT_EQ(core::needsReboot(base, next), field.atBoot);
+}
+
+TEST(Config, EveryFieldHasItsBoundsMappingAndBootFlag)
+{
+  constexpr std::array<std::string_view, core::AXIS_COUNT> NAMES{"az", "el", "focus"};
+  for (std::size_t a{}; a < core::AXIS_COUNT; ++a)
+  {
+    for (const Expected& field : AXIS_FIELDS)
+    {
+      expectField(field, a, std::string{NAMES.at(a)} + "." + std::string{field.path});
+    }
+  }
+  for (const Expected& field : GLOBAL_FIELDS)
+  {
+    expectField(field, 0, std::string{field.path});
+  }
+}
+
+TEST(Config, PeriodAndSpeedRangesMustNotBeInverted)
+{
+  core::Config_t period{test::validConfig()};
+  period.control.axes.at(core::EL).feedback.periodMinUs = 1100;
+  period.control.axes.at(core::EL).feedback.periodMaxUs = 1100;
+  EXPECT_EQ(std::string_view{core::validateConfig(period).error_or(core::FieldPath{}).data()},
+            "el.feedback.period_max_us");
+
+  core::Config_t speed{test::validConfig()};
+  speed.control.axes.at(core::EL).output.maxSpeedDps = 40.0;
+  EXPECT_EQ(std::string_view{core::validateConfig(speed).error_or(core::FieldPath{}).data()},
+            "el.output.max_speed_dps");
+}
+
+TEST(Config, MaxOffsetMustExceedTheDeadband)
+{
+  core::Config_t config{test::validConfig()};
+  config.control.axes.at(core::AZ).output.deadbandUs = 60;
+  config.control.axes.at(core::AZ).output.maxOffsetUs = 60;
+  EXPECT_EQ(std::string_view{core::validateConfig(config).error_or(core::FieldPath{}).data()},
+            "az.output.max_offset_us");
+  config.control.axes.at(core::AZ).output.maxOffsetUs = 61;
+  EXPECT_TRUE(core::validateConfig(config).has_value());
 }
 
 } // namespace

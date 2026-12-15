@@ -169,6 +169,34 @@ Without a Wi-Fi client, run `link up` first. Checks 1–12 assume a forced eleva
       `fault,imu_implausible` 0.5 s later. Replugged, `imu_ok` returns to 1 with no reboot,
       and `clear` → `hold`.
 
+## Measured (2026-12-14, config store)
+
+`link_client.py` over the bench's Wi-Fi (firmware cd66633, then with the changes below):
+
+| Check | Result |
+| --- | --- |
+| First boot, `--config-get` | `config: NOTHING_STORED`; every value returned, all defaults |
+| `--config-set el.pid.kp=… --save` | About 260 saves, all accepted; 537 bytes each |
+| Save time | Usually 6–8 ms; 11–27 ms about every sixth save, when NVS moves to a new page; worst 26.5 ms. The 24 KB partition starts recycling pages after about 30 saves, so a shorter run misses the worst case |
+| `--config-set az.pid.kp=2` | `rejected REJECT_REASON_CONFIG_INVALID az.pid.kp` |
+| Reset after saving | `config: STORED` |
+| New firmware over a saved value now below its bound | `config: INVALID (az.feedback.stale_timeout_us)`, boots on defaults |
+| `--config-reset --save`, then a reset | `config: STORED`; every value reads back as its default |
+
+Feedback during saves, from `stream 100` (every tick) with both servos at rest:
+
+| Capture interrupt | Ticks | `az_ok` 0 | `el_ok` 0 |
+| --- | --- | --- | --- |
+| Deferred during flash writes, no saves | 1 500 | 0 | 0 |
+| Deferred during flash writes, 60 saves | 1 101 | 6 | 4 |
+| `CONFIG_MCPWM_ISR_CACHE_SAFE`, 120 saves | 2 201 | 0 | 0 |
+
+The last run started from a cleared fault and stayed in Hold. Deferred, the edges missed
+during a save read as one long, invalid period, which is a `feedback_lost` fault.
+
+Both stale-timeout lower bounds are now 60 ms (twice the worst save, rounded up), and the
+feedback default went from 20 ms to 60 ms to meet its bound.
+
 ## Measured (2026-12-11, telemetry)
 
 `link_client.py --telemetry 20`, run on Windows over the bench's Wi-Fi (firmware e0bb124):

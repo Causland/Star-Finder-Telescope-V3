@@ -102,8 +102,8 @@ constexpr std::tuple AXIS_PARAMS{
             auto& f{wireAxis(w, a).feedback};
             return std::tie(f.has_period_max_us, f.period_max_us);
           }},
-    // Lower bound above the worst NVS save stall (config-store.md); provisional until measured.
-    Param{.name = "feedback.stale_timeout_us", .min = uint64_t{10'000}, .max = uint64_t{100'000}, .applies = Applies::LIVE,
+    // Lower bound: twice the worst measured NVS save, 26.5 ms, rounded up (config-store.md).
+    Param{.name = "feedback.stale_timeout_us", .min = uint64_t{60'000}, .max = uint64_t{100'000}, .applies = Applies::LIVE,
           .value = [](auto& c, std::size_t a) -> auto&
           { return c.control.axes.at(a).feedback.staleTimeoutUs; },
           .wire = [](auto& w, std::size_t a)
@@ -297,9 +297,9 @@ constexpr std::tuple GLOBAL_PARAMS{
           { return c.control.imu.filterTimeConstantUs; },
           .wire = [](auto& w, std::size_t /*axis*/)
           { return std::tie(w.imu.has_filter_time_constant_us, w.imu.filter_time_constant_us); }},
-    // Lower bound above the worst NVS save stall (config-store.md); provisional until measured.
+    // Lower bound: twice the worst measured NVS save, 26.5 ms, rounded up (config-store.md).
     Param{.name = "imu.stale_timeout_us",
-          .min = uint64_t{50'000},
+          .min = uint64_t{60'000},
           .max = uint64_t{1'000'000},
           .applies = Applies::LIVE,
           .value = [](auto& c, std::size_t /*axis*/) -> auto&
@@ -438,6 +438,11 @@ std::optional<std::string_view> brokenRule(const AxisConfig_t& axis, const Shape
   if (!(output.maxSpeedDps >= output.minSpeedDps))
   {
     return "output.max_speed_dps";
+  }
+  // At or below the deadband every command gives the same pulse: full on or off.
+  if (!(output.maxOffsetUs > output.deadbandUs))
+  {
+    return "output.max_offset_us";
   }
   const auto centerUs{static_cast<int64_t>(output.centerUs)};
   const auto offsetUs{static_cast<int64_t>(output.maxOffsetUs)};

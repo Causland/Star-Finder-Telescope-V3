@@ -46,7 +46,7 @@ inline constexpr core::AxisConfig_t AXIS_CONFIG{
                  .dutyMax = 0.971,
                  .periodMinUs = 950,
                  .periodMaxUs = 1250,
-                 .staleTimeoutUs = 20'000,
+                 .staleTimeoutUs = 60'000,
                  .maxShaftSpeedDps = 900.0},
     .pid = {.kP = 0.01, .kD = 0.0005, .integralLimit = 0.2, .derivativeFilterUs = 20'000},
     // No motion from 1478 to 1534 µs; ≈ 45°/s just past the deadband, rising ≈ 3.5°/s per

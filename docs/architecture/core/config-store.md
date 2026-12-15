@@ -94,8 +94,12 @@ at once; the tick only ever receives whole validated configurations.
   too; with outputs off that is harmless, provided the next tick does not misread the
   gap as a sensor failure: the hard lower bounds of the feedback and IMU stale
   timeouts sit above the worst-case save stall, and that stall stays below the axis's
-  turn-count ambiguity gap (180° ÷ max shaft speed, [axis](axis.md)). The stall is
-  measured on the bench when NVS is first used; the bounds follow from it.
+  turn-count ambiguity gap (180° ÷ max shaft speed, [axis](axis.md)). The worst
+  of about 260 saves on the bench (2026-12-14), enough to make NVS recycle its pages,
+  took 26.5 ms. Both lower bounds are 60 ms: twice that, rounded up, which also covers
+  the 20 ms between IMU samples. The feedback capture interrupt keeps running through
+  the stall (`CONFIG_MCPWM_ISR_CACHE_SAFE`); without that, the edges missed during it
+  read as one long, invalid period and a save could fault healthy feedback.
 
 ## Variation points
 
@@ -109,7 +113,7 @@ at once; the tick only ever receives whole validated configurations.
   reboot check all iterate it. Per-axis rows are written once and run for each axis.
 - Cross-field rules after the bounds, per axis: `duty_max > duty_min`,
   `period_max_us > period_min_us`, `max_speed_dps ≥ min_speed_dps`,
-  `center_us ± max_offset_us` within 1000–2000 µs, `settle_tolerance_deg ≥
+  `max_offset_us > deadband_us`, `center_us ± max_offset_us` within 1000–2000 µs, `settle_tolerance_deg ≥
   hold_band_deg`; each reported by the field the rule constrains.
 - Wire and storage format: nanopb, plain `pb_encode` with no length prefix, into a
   fixed buffer of `starfinder_Config_size`. No heap.
