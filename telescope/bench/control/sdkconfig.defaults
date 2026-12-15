@@ -7,3 +7,7 @@ CONFIG_FREERTOS_HZ=1000
 
 # Keep lwIP's TCP/IP thread on core 0 with Wi-Fi and the network task, off the control core.
 CONFIG_LWIP_TCPIP_TASK_AFFINITY_CPU0=y
+
+# Keep timing servo feedback while a config save writes flash; otherwise the edges missed
+# during the save read as one long, invalid period, and a healthy servo looks lost.
+CONFIG_MCPWM_ISR_CACHE_SAFE=y

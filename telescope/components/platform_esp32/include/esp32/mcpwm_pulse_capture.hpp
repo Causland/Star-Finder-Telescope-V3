@@ -19,6 +19,10 @@ namespace esp32
 ///
 /// A period runs from one rising edge to the next; the high time is rising edge to
 /// falling edge. The capture interrupt stores each completed period; `latest` copies it.
+///
+/// The interrupt keeps running while flash is written (`CONFIG_MCPWM_ISR_CACHE_SAFE`), or
+/// the edges missed during an NVS save would read as one long, invalid period. So objects
+/// must live in internal RAM (static is fine), and the callback path must stay in IRAM.
 class McpwmPulseCapture final : public core::PulseCapture
 {
 public:
@@ -38,6 +42,14 @@ public:
   [[nodiscard]] std::optional<core::PulseSample_t> latest() override;
 
 private:
+  /// One full period as captured, in capture timer counts.
+  struct Period_t
+  {
+    uint32_t highCounts{};   ///< Rising edge to falling edge.
+    uint32_t periodCounts{}; ///< Rising edge to rising edge.
+    uint64_t atUs{};         ///< Telescope time of the falling edge, in µs.
+  };
+
   /// Capture interrupt entry point; forwards to `onEdge`.
   ///
   /// @param[in] channel the channel that captured.
@@ -73,8 +85,9 @@ private:
   uint64_t m_fallAtUs{};  ///< Telescope time when that falling edge was handled, in µs.
 
   // Shared between the interrupt and `latest`, under `m_lock`.
-  portMUX_TYPE m_lock = portMUX_INITIALIZER_UNLOCKED; ///< Guards `m_latest`.
-  std::optional<core::PulseSample_t> m_latest;        ///< Last complete period.
+  portMUX_TYPE m_lock = portMUX_INITIALIZER_UNLOCKED; ///< Guards the two below.
+  bool m_haveLatest{};                                ///< True once a period completed.
+  Period_t m_latest;                                  ///< Last complete period.
 };
 
 } // namespace esp32

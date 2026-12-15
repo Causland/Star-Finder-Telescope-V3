@@ -3,6 +3,7 @@
 
 #include "esp32/mcpwm_pulse_capture.hpp"
 
+#include <esp_attr.h>
 #include <esp_check.h>
 #include <esp_timer.h>
 
@@ -43,13 +44,20 @@ esp_err_t McpwmPulseCapture::init()
 std::optional<core::PulseSample_t> McpwmPulseCapture::latest()
 {
   portENTER_CRITICAL(&m_lock);
-  const std::optional<core::PulseSample_t> sample{m_latest};
+  const bool haveLatest{m_haveLatest};
+  const Period_t period{m_latest};
   portEXIT_CRITICAL(&m_lock);
-  return sample;
+  if (!haveLatest)
+  {
+    return std::nullopt;
+  }
+  return core::PulseSample_t{.highUs = countsToUs(period.highCounts),
+                             .periodUs = countsToUs(period.periodCounts),
+                             .atUs = period.atUs};
 }
 
-bool McpwmPulseCapture::onCapture(mcpwm_cap_channel_handle_t /*channel*/,
-                                  const mcpwm_capture_event_data_t* data, void* context)
+bool IRAM_ATTR McpwmPulseCapture::onCapture(mcpwm_cap_channel_handle_t /*channel*/,
+                                            const mcpwm_capture_event_data_t* data, void* context)
 {
   static_cast<McpwmPulseCapture*>(context)->onEdge(*data);
   return false;
@@ -59,7 +67,10 @@ bool McpwmPulseCapture::onCapture(mcpwm_cap_channel_handle_t /*channel*/,
 /// time is read when its interrupt runs, a few µs late; that only matters for staleness
 /// and the turn-ambiguity gap, which work in milliseconds. Unsigned subtraction handles
 /// the 32-bit capture timer wrapping (every ~54 s at 80 MHz).
-void McpwmPulseCapture::onEdge(const mcpwm_capture_event_data_t& data)
+///
+/// Runs while flash is unavailable: it calls only IRAM code, and leaves the conversion to
+/// µs to `latest`.
+void IRAM_ATTR McpwmPulseCapture::onEdge(const mcpwm_capture_event_data_t& data)
 {
   if (data.cap_edge == MCPWM_CAP_EDGE_NEG)
   {
@@ -74,11 +85,11 @@ void McpwmPulseCapture::onEdge(const mcpwm_capture_event_data_t& data)
 
   if (m_haveRise && m_haveFall)
   {
-    const core::PulseSample_t sample{.highUs = countsToUs(m_fallCount - m_riseCount),
-                                     .periodUs = countsToUs(data.cap_value - m_riseCount),
-                                     .atUs = m_fallAtUs};
     portENTER_CRITICAL_ISR(&m_lock);
-    m_latest = sample;
+    m_latest.highCounts = m_fallCount - m_riseCount;
+    m_latest.periodCounts = data.cap_value - m_riseCount;
+    m_latest.atUs = m_fallAtUs;
+    m_haveLatest = true;
     portEXIT_CRITICAL_ISR(&m_lock);
   }
   m_riseCount = data.cap_value;
