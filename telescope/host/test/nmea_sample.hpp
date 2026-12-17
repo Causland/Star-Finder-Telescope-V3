@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <format>
 #include <string>
 #include <string_view>
@@ -17,11 +18,8 @@ namespace test
 /// @return the line, ending in CR LF.
 inline std::string nmea(std::string_view body)
 {
-  unsigned checksum{};
-  for (const char ch : body)
-  {
-    checksum ^= static_cast<unsigned char>(ch);
-  }
+  const unsigned checksum{std::ranges::fold_left(body, 0U, [](unsigned sum, char ch)
+                                                 { return sum ^ static_cast<unsigned char>(ch); })};
   return std::format("${}*{:02X}\r\n", body, checksum);
 }
 

@@ -43,24 +43,28 @@ std::string pairAt(std::string_view time)
              std::format("GNGGA,{}.00,5128.60000,N,00000.30000,W,1,08,1.01,46.9,M,45.4,M,,", time));
 }
 
+/// Expect the fix of `test::RMC` and `test::GGA`.
+///
+/// @param[in] fix the fix to check.
+/// @param[in] ageUs the expected age, in µs.
+void expectSampleFix(const std::optional<GpsFix_t>& fix, uint64_t ageUs)
+{
+  if (!fix)
+  {
+    ADD_FAILURE() << "no fix";
+    return;
+  }
+  EXPECT_NEAR(fix->latDeg, 51.4766667, 1e-7);
+  EXPECT_NEAR(fix->lonDeg, -0.005, 1e-7);
+  EXPECT_NEAR(fix->altM, 46.9, 1e-9);
+  EXPECT_EQ(fix->utcUnixMs, SAMPLE_UTC_MS);
+  EXPECT_EQ(fix->ageUs, ageUs);
+}
+
 /// A GPS with its scripted receiver.
 class GpsTest : public ::testing::Test
 {
 protected:
-  /// Expect the fix of `test::RMC` and `test::GGA`.
-  ///
-  /// @param[in] ageUs the expected age, in µs.
-  void expectSampleFix(uint64_t ageUs) const
-  {
-    const std::optional<GpsFix_t>& fix{m_gps.fix()};
-    ASSERT_TRUE(fix);
-    EXPECT_NEAR(fix->latDeg, 51.4766667, 1e-7);
-    EXPECT_NEAR(fix->lonDeg, -0.005, 1e-7);
-    EXPECT_NEAR(fix->altM, 46.9, 1e-9);
-    EXPECT_EQ(fix->utcUnixMs, SAMPLE_UTC_MS);
-    EXPECT_EQ(fix->ageUs, ageUs);
-  }
-
   test::FakeByteStream m_stream; ///< The receiver's bytes.
   Gps m_gps{CONFIG, m_stream};   ///< The component under test.
 };
@@ -77,7 +81,7 @@ TEST_F(GpsTest, PairGivesAFix)
   m_stream.push(test::RMC);
   m_stream.push(test::GGA);
   m_gps.step(SEC);
-  expectSampleFix(0);
+  expectSampleFix(m_gps.fix(), 0);
 }
 
 TEST_F(GpsTest, OrderDoesNotMatter)
@@ -85,7 +89,7 @@ TEST_F(GpsTest, OrderDoesNotMatter)
   m_stream.push(test::GGA);
   m_stream.push(test::RMC);
   m_gps.step(SEC);
-  expectSampleFix(0);
+  expectSampleFix(m_gps.fix(), 0);
 }
 
 TEST_F(GpsTest, OneSentenceIsNotEnough)
@@ -123,12 +127,7 @@ TEST_F(GpsTest, SplitReadsGiveTheSameFix)
     {
       gps.step(SEC);
     }
-    const std::optional<GpsFix_t>& fix{gps.fix()};
-    ASSERT_TRUE(fix);
-    EXPECT_NEAR(fix->latDeg, 51.4766667, 1e-7);
-    EXPECT_NEAR(fix->lonDeg, -0.005, 1e-7);
-    EXPECT_NEAR(fix->altM, 46.9, 1e-9);
-    EXPECT_EQ(fix->utcUnixMs, SAMPLE_UTC_MS);
+    expectSampleFix(gps.fix(), 0);
   }
 }
 
@@ -137,7 +136,7 @@ TEST_F(GpsTest, AgeGrowsThenFixGoesStale)
   m_stream.push(pairAt("031245"));
   m_gps.step(SEC);
   m_gps.step(6 * SEC);
-  expectSampleFix(5 * SEC);
+  expectSampleFix(m_gps.fix(), 5 * SEC);
   m_gps.step((6 * SEC) + 1);
   EXPECT_FALSE(m_gps.fix());
 }
@@ -151,7 +150,7 @@ TEST_F(GpsTest, DropoutKeepsTheFixUntilStale)
     m_stream.push("$GNRMC,031244.00,V,,,,,,,151226,,,N*60\r\n");
     m_stream.push("$GNGGA,031244.00,,,,,0,00,99.99,,,,,,*78\r\n");
     m_gps.step(sec * SEC);
-    expectSampleFix((sec - 1) * SEC);
+    expectSampleFix(m_gps.fix(), (sec - 1) * SEC);
   }
   m_gps.step((6 * SEC) + 1);
   EXPECT_FALSE(m_gps.fix());
@@ -166,9 +165,13 @@ TEST_F(GpsTest, FixReturnsAfterADropout)
 
   m_stream.push(pairAt("031345"));
   m_gps.step(61 * SEC);
-  ASSERT_TRUE(m_gps.fix());
-  EXPECT_EQ(m_gps.fix()->ageUs, 0U);
-  EXPECT_EQ(m_gps.fix()->utcUnixMs, SAMPLE_UTC_MS + 60'000);
+  const std::optional<GpsFix_t>& fix{m_gps.fix()};
+  if (!fix)
+  {
+    FAIL() << "no fix";
+  }
+  EXPECT_EQ(fix->ageUs, 0U);
+  EXPECT_EQ(fix->utcUnixMs, SAMPLE_UTC_MS + 60'000);
 }
 
 TEST_F(GpsTest, RepeatedSecondDoesNotRefresh)
@@ -195,7 +198,7 @@ TEST_F(GpsTest, BadChecksumKeepsTheLastFix)
   }
   m_stream.push(next);
   m_gps.step(2 * SEC);
-  expectSampleFix(SEC);
+  expectSampleFix(m_gps.fix(), SEC);
 }
 
 TEST_F(GpsTest, NoiseNeverGivesAFix)

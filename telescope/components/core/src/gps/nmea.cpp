@@ -3,6 +3,7 @@
 
 #include "core/gps/nmea.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -250,11 +251,8 @@ std::optional<std::string_view> checkedBody(std::string_view sentence)
   const std::optional<unsigned> high{parseHexDigit(sentence[star + 1])};
   const std::optional<unsigned> low{parseHexDigit(sentence[star + 2])};
   const std::string_view body{sentence.substr(0, star)};
-  unsigned checksum{};
-  for (const char ch : body)
-  {
-    checksum ^= static_cast<unsigned char>(ch);
-  }
+  const unsigned checksum{std::ranges::fold_left(body, 0U, [](unsigned sum, char ch)
+                                                 { return sum ^ static_cast<unsigned char>(ch); })};
   if (!high || !low || checksum != ((*high << 4U) | *low))
   {
     return std::nullopt;
