@@ -61,7 +61,7 @@ at once; the tick only ever receives whole validated configurations.
 | Output | Consumer |
 | --- | --- |
 | `ControlLoopConfig_t` (whole, validated) | control loop at boot, then `ApplyConfig` |
-| Network boot values (telemetry rate, link silence timeout) | composition root, at boot |
+| Network and GPS boot values (telemetry rate, link silence timeout, GPS stale timeout) | composition root, at boot |
 | Field path of a rejection; "reboot required" | dispatcher (becomes the response) |
 | `Config` message | `ConfigGet`, `SettingsStore::save` |
 
@@ -85,9 +85,9 @@ at once; the tick only ever receives whole validated configurations.
   not know is skipped too (protobuf's rule), not rejected.
 - The telescope always boots with a valid config.
 - Reboot-only values (per axis `gear_ratio`, `reversed`, `duty_min`, `duty_max`; the
-  network's `telemetry_rate_hz` and `link_silence_timeout_us`) are stored and returned
-  by `ConfigGet` with their new value, but take effect at the next boot. The response
-  says a reboot is needed.
+  network's `telemetry_rate_hz` and `link_silence_timeout_us`; the GPS's
+  `stale_timeout_us`) are stored and returned by `ConfigGet` with their new value, but
+  take effect at the next boot. The response says a reboot is needed.
 - `ConfigSave` writes only when the supervisor allows (Hold or Fault with no focus
   target: no axis is moving), because an NVS write stalls flash-resident code on both
   cores. The write runs on the network task, but the stall reaches the control tick

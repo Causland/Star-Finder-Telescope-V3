@@ -92,10 +92,11 @@ constexpr core::ControlLoopConfig_t CONFIG{
     .shapers = {SHAPER_CONFIG, SHAPER_CONFIG, SHAPER_CONFIG},
 };
 
-/// Every tunable's default: the control loop's, plus the network side's boot values.
+/// Every tunable's default: the control loop's, plus the network's and GPS's boot values.
 constexpr core::Config_t DEFAULTS{
     .control = CONFIG,
     .network = {.telemetryRateHz = 10.0F, .linkSilenceTimeoutUs = 3'000'000},
+    .gps = {.staleTimeoutUs = 5'000'000},
 };
 
 /// Name of a mode, for logging.

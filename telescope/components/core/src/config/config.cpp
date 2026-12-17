@@ -325,6 +325,14 @@ constexpr std::tuple GLOBAL_PARAMS{
             return std::tie(w.network.has_link_silence_timeout_us,
                             w.network.link_silence_timeout_us);
           }},
+    // Lower bound: two of the receiver's 1 s periods, so one lost sentence keeps the fix.
+    Param{.name = "gps.stale_timeout_us",
+          .min = uint64_t{2'000'000},
+          .max = uint64_t{60'000'000},
+          .applies = Applies::AT_BOOT,
+          .value = [](auto& c, std::size_t /*axis*/) -> auto& { return c.gps.staleTimeoutUs; },
+          .wire = [](auto& w, std::size_t /*axis*/)
+          { return std::tie(w.gps.has_stale_timeout_us, w.gps.stale_timeout_us); }},
 };
 // cppcheck-suppress-end constParameterReference
 
@@ -511,7 +519,7 @@ starfinder_Config toWire(const Config_t& config)
 {
   starfinder_Config wire starfinder_Config_init_zero;
   wire.has_az = wire.has_el = wire.has_focus = true;
-  wire.has_supervisor = wire.has_imu = wire.has_network = true;
+  wire.has_supervisor = wire.has_imu = wire.has_network = wire.has_gps = true;
   for (std::size_t axis{}; axis < AXIS_COUNT; ++axis)
   {
     starfinder_AxisConfig& wireAxisConfig{wireAxis(wire, axis)};

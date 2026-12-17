@@ -5,6 +5,7 @@
 #pragma once
 
 #include "core/control/control_loop.hpp"
+#include "core/gps/gps.hpp"
 #include "proto/command.pb.h"
 #include "proto/config.pb.h"
 
@@ -28,6 +29,7 @@ struct Config_t
 {
   ControlLoopConfig_t control; ///< The control tick's sections.
   NetworkConfig_t network;     ///< The network side's values.
+  GpsConfig_t gps;             ///< The GPS's values; read once, at boot.
 };
 
 /// Longest field path plus its terminator: what `Rejected.detail` holds.

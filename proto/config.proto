@@ -22,6 +22,7 @@ message Config
   SupervisorConfig supervisor = 4;
   ImuConfig imu = 5;
   NetworkConfig network = 6;
+  GpsConfig gps = 7;
 }
 
 // One axis: its servo, controller, and the supervisor's caps and shaper tolerance for it.
@@ -89,4 +90,9 @@ message NetworkConfig
 {
   optional float telemetry_rate_hz = 1;        // reboot; SetTelemetryRate changes the running rate
   optional uint64 link_silence_timeout_us = 2; // reboot
+}
+
+message GpsConfig
+{
+  optional uint64 stale_timeout_us = 1; // reboot
 }

@@ -102,6 +102,19 @@ TEST_F(ConfigStoreTest, MissingStoredFieldsTakeDefaults)
   EXPECT_DOUBLE_EQ(kp(store, core::EL), 0.01);
 }
 
+TEST_F(ConfigStoreTest, BlobWithoutGpsLoadsWithTheDefault)
+{
+  // What a board saved before the GPS section existed.
+  // cppcheck-suppress ignoredReturnValue ; false positive: it initializes `old`.
+  starfinder_Config old{core::toWire(test::otherConfig())};
+  old.has_gps = false;
+  m_settings.setStored(blob(old));
+  const core::ConfigStore store{test::validConfig(), m_settings};
+  EXPECT_EQ(store.snapshot().source, core::ConfigSource::STORED);
+  EXPECT_EQ(store.current().gps.staleTimeoutUs, test::validConfig().gps.staleTimeoutUs);
+  EXPECT_DOUBLE_EQ(kp(store, core::AZ), 0.02);
+}
+
 TEST_F(ConfigStoreTest, StageDoesNotChangeCurrent)
 {
   core::ConfigStore store{test::validConfig(), m_settings};

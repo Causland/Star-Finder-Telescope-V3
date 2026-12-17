@@ -31,3 +31,7 @@ CONFIG_LWIP_TCPIP_TASK_AFFINITY_CPU0=y
 # Keep timing servo feedback while a config save writes flash; otherwise the edges missed
 # during the save read as one long, invalid period, and a healthy servo looks lost.
 CONFIG_MCPWM_ISR_CACHE_SAFE=y
+
+# Loading the config at boot puts several whole configs on the main task's stack; its deepest
+# path, an invalid stored config, uses about 3.4 KB, too close to the default 4 KB (3584 + 512).
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144

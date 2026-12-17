@@ -570,6 +570,14 @@ constexpr auto GLOBAL_FIELDS{std::to_array<Expected>({
      { return &c.network.linkSilenceTimeoutUs; },
      .wire = [](starfinder_Config& w, std::size_t /*axis*/) -> FieldRef
      { return &w.network.link_silence_timeout_us; }},
+    {.path = "gps.stale_timeout_us",
+     .min = 2'000'000,
+     .max = 60'000'000,
+     .atBoot = true,
+     .value = [](core::Config_t& c, std::size_t /*axis*/) -> FieldRef
+     { return &c.gps.staleTimeoutUs; },
+     .wire = [](starfinder_Config& w, std::size_t /*axis*/) -> FieldRef
+     { return &w.gps.stale_timeout_us; }},
 })};
 
 /// A config in which any one field can take either of its bounds without breaking a rule.

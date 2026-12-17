@@ -47,6 +47,7 @@ inline core::Config_t validConfig()
                   .axes = {AXIS, AXIS, AXIS},
                   .shapers = {SHAPER, SHAPER, SHAPER}},
       .network = {.telemetryRateHz = 10.0F, .linkSilenceTimeoutUs = 3'000'000},
+      .gps = {.staleTimeoutUs = 5'000'000},
   };
 }
 
@@ -91,6 +92,7 @@ inline core::Config_t otherConfig()
                   .axes = {AXIS, AXIS, AXIS},
                   .shapers = {SHAPER, SHAPER, SHAPER}},
       .network = {.telemetryRateHz = 20.0F, .linkSilenceTimeoutUs = 4'000'000},
+      .gps = {.staleTimeoutUs = 6'000'000},
   };
 }
 
