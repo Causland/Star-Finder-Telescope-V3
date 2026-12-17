@@ -23,6 +23,7 @@ add_executable(core_tests
   fake_pwm_output_test.cpp
   focus_control_test.cpp
   framing_test.cpp
+  gps_test.cpp
   imu_test.cpp
   link_monitor_test.cpp
   manual_control_test.cpp

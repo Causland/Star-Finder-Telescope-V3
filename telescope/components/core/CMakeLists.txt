@@ -15,6 +15,7 @@ set(core_srcs
   src/config/config_store.cpp
   src/control/control_loop.cpp
   src/dispatch/command_dispatcher.cpp
+  src/gps/gps.cpp
   src/gps/nmea.cpp
   src/imu/axis_map.cpp
   src/imu/imu.cpp
