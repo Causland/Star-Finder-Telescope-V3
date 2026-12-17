@@ -27,6 +27,7 @@ add_executable(core_tests
   link_monitor_test.cpp
   manual_control_test.cpp
   network_loop_test.cpp
+  nmea_test.cpp
   output_map_test.cpp
   pid_controller_test.cpp
   proto_test.cpp
