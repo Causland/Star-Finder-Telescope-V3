@@ -183,6 +183,22 @@ Without a Wi-Fi client, run `link up` first. Checks 1–12 assume a forced eleva
       `fault,imu_implausible` 0.5 s later. Replugged, `imu_ok` returns to 1 with no reboot,
       and `clear` → `hold`.
 
+## Measured (2026-12-16, GPS)
+
+BN-180 on GPIO 16, `gps on` at the console, then `link_client.py --telemetry 60` on Windows
+(firmware 176b4f3). The servos gave no feedback, so the bench was in Fault throughout.
+
+| Check | Result |
+| --- | --- |
+| `gps on` | Every sentence type once a second, readable, no lines dropped |
+| Time to fix | About 4 minutes of listening, 5 satellites, weak signal; UTC was valid well before the position |
+| Telemetry | Fix in every message; `age` at most 1.0 s |
+| Receiver's TX unplugged | The last fix stayed until `age` 5.0 s, then `gps=none`; no new fault |
+| TX reconnected | A new fix without a reset |
+| Health | 1 202 datagrams in 60 s at 20 Hz; 0 UDP drops; 0 tick overruns |
+
+Not checked yet: GPS reception while the config is being saved.
+
 ## Measured (2026-12-14, config store)
 
 `link_client.py` over the bench's Wi-Fi (firmware 8c7dc75, then with the changes below):
