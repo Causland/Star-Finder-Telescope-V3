@@ -193,6 +193,7 @@ BN-180 on GPIO 16, `gps on` at the console, then `link_client.py --telemetry 60`
 | `gps on` | Every sentence type once a second, readable, no lines dropped |
 | Time to fix | About 4 minutes of listening, 5 satellites, weak signal; UTC was valid well before the position |
 | Telemetry | Fix in every message; `age` at most 1.0 s |
+| Position | Matches the real location, signs included |
 | Receiver's TX unplugged | The last fix stayed until `age` 5.0 s, then `gps=none`; no new fault |
 | TX reconnected | A new fix without a reset |
 | Health | 1 202 datagrams in 60 s at 20 Hz; 0 UDP drops; 0 tick overruns |
