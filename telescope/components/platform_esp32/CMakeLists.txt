@@ -10,6 +10,7 @@ idf_component_register(SRCS src/gpio_digital_input.cpp
                             src/nvs_settings_store.cpp
                             src/qmc5883p.cpp
                             src/runtime.cpp
+                            src/uart_byte_stream.cpp
                             src/wifi_ap.cpp
                        INCLUDE_DIRS include
                        REQUIRES core
@@ -20,6 +21,7 @@ idf_component_register(SRCS src/gpio_digital_input.cpp
                                 esp_wifi
                                 esp_netif
                        PRIV_REQUIRES nvs_flash
+                                     esp_driver_uart
                                      esp_event
                                      esp_timer
                                      log

@@ -90,7 +90,10 @@ class ByteStream {
 };
 ```
 
-- **Fake:** replays a recorded NMEA file in chunks of configurable size, so tests
+- **ESP32:** the UART driver's receive buffer, filled by its interrupt; the pin is
+  receive-only. Bytes lost (an overrun, a loose wire) are not reported: the parser's
+  checksum catches them.
+- **Fake:** serves text the test pushed, in chunks of configurable size, so tests
   cover sentences split across reads.
 
 ## ImuSensor

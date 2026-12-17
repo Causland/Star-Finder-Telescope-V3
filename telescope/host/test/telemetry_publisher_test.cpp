@@ -4,6 +4,7 @@
 #include "config_sample.hpp"
 #include "core/config/config_store.hpp"
 #include "core/control/control_loop.hpp"
+#include "core/gps/gps.hpp"
 #include "core/link/link_snapshot.hpp"
 #include "core/telemetry/telemetry.hpp"
 #include "fakes/fake_settings_store.hpp"
@@ -200,7 +201,7 @@ TEST_F(TelemetryPublisherTest, SendsToTheConnectedClient)
 {
   const auto client{connectFrom(HOST_A)};
 
-  m_publisher.publish(tickAt(5'000'000), {}, 1234);
+  m_publisher.publish(tickAt(5'000'000), {}, std::nullopt, 1234);
 
   const std::optional<starfinder_Telemetry> message{m_receiver->receive()};
   if (!message)
@@ -222,7 +223,7 @@ TEST_F(TelemetryPublisherTest, ReportsTheConfigSnapshot)
   (void)m_config.commit();
   const auto client{connectFrom(HOST_A)};
 
-  m_publisher.publish(tickAt(5'000'000), {}, 1234);
+  m_publisher.publish(tickAt(5'000'000), {}, std::nullopt, 1234);
 
   const std::optional<starfinder_Telemetry> message{m_receiver->receive()};
   if (!message)
@@ -232,6 +233,31 @@ TEST_F(TelemetryPublisherTest, ReportsTheConfigSnapshot)
   EXPECT_TRUE(message->system.config_unsaved);
   EXPECT_EQ(message->system.config_source,
             starfinder_SystemState_ConfigSource_CONFIG_SOURCE_DEFAULTS);
+}
+
+TEST_F(TelemetryPublisherTest, SendsTheFix)
+{
+  const auto client{connectFrom(HOST_A)};
+
+  m_publisher.publish(tickAt(5'000'000), {},
+                      core::GpsFix_t{.latDeg = -33.8583333,
+                                     .lonDeg = 151.2125,
+                                     .altM = 46.9,
+                                     .utcUnixMs = 1'797'304'365'000,
+                                     .ageUs = 250'000},
+                      1234);
+
+  const std::optional<starfinder_Telemetry> message{m_receiver->receive()};
+  if (!message)
+  {
+    FAIL() << "no datagram";
+  }
+  ASSERT_TRUE(message->has_gps);
+  EXPECT_EQ(message->gps.lat_deg, -33.8583333);
+  EXPECT_EQ(message->gps.lon_deg, 151.2125);
+  EXPECT_FLOAT_EQ(message->gps.alt_m, 46.9F);
+  EXPECT_EQ(message->gps.utc_unix_ms, 1'797'304'365'000);
+  EXPECT_EQ(message->gps.age_us, 250'000U);
 }
 
 TEST_F(TelemetryPublisherTest, NotDueWithoutAClient)
@@ -257,7 +283,7 @@ TEST_F(TelemetryPublisherTest, SendsNothingBeforeTheFirstTick)
 {
   const auto client{connectFrom(HOST_A)};
 
-  m_publisher.publish(std::nullopt, {}, 1234);
+  m_publisher.publish(std::nullopt, {}, std::nullopt, 1234);
 
   EXPECT_TRUE(m_receiver->empty());
   EXPECT_EQ(m_sender.drops(), 0U);
@@ -269,7 +295,7 @@ TEST_F(TelemetryPublisherTest, FollowsTheCurrentClient)
   const auto clientA{connectFrom(HOST_A)};
   const auto clientB{connectFrom(HOST_B)};
 
-  m_publisher.publish(tickAt(5'000'000), {}, 1234);
+  m_publisher.publish(tickAt(5'000'000), {}, std::nullopt, 1234);
 
   EXPECT_TRUE(receiverB.receive().has_value());
   EXPECT_TRUE(m_receiver->empty());
@@ -282,7 +308,7 @@ TEST_F(TelemetryPublisherTest, NoListenerLeavesTheCommandLinkUp)
 
   for (int i{0}; i < 5; ++i)
   {
-    m_publisher.publish(tickAt(5'000'000), {}, 1234);
+    m_publisher.publish(tickAt(5'000'000), {}, std::nullopt, 1234);
   }
 
   EXPECT_TRUE(m_server.hasClient());
@@ -296,13 +322,13 @@ TEST_F(TelemetryPublisherTest, NoListenerLeavesTheCommandLinkUp)
 TEST_F(TelemetryPublisherTest, CountsBytesSentOnTopOfTheLinks)
 {
   const auto client{connectFrom(HOST_A)};
-  m_publisher.publish(tickAt(5'000'000), {}, 1234);
+  m_publisher.publish(tickAt(5'000'000), {}, std::nullopt, 1234);
   ASSERT_TRUE(m_receiver->receive().has_value());
   const std::size_t firstSize{m_receiver->lastSize()};
   core::LinkSnapshot_t link;
   link.bytesOut = 100;
 
-  m_publisher.publish(tickAt(5'100'000), link, 1234);
+  m_publisher.publish(tickAt(5'100'000), link, std::nullopt, 1234);
 
   const std::optional<starfinder_Telemetry> second{m_receiver->receive()};
   if (!second)
@@ -320,7 +346,7 @@ TEST_F(TelemetryPublisherTest, ReportsTheSendersDrops)
   const std::array<std::byte, 70'000> tooLarge{};
   m_sender.send(INADDR_LOOPBACK, m_receiver->port(), tooLarge);
 
-  m_publisher.publish(tickAt(5'000'000), {}, 1234);
+  m_publisher.publish(tickAt(5'000'000), {}, std::nullopt, 1234);
 
   const std::optional<starfinder_Telemetry> message{m_receiver->receive()};
   if (!message)

@@ -19,7 +19,7 @@ for live state.
 **Operations:**
 
 - `due(now) → bool`: true once per period.
-- `assemble(control, link, free heap) → Telemetry`: pure; one message from one consistent
+- `assemble(control, link, config, gps, free heap) → Telemetry`: pure; one message from one consistent
   snapshot set. It takes no `now`: the message carries the time of the tick it describes.
 - `setRate(rate) → nothing | bad field` for `SetTelemetryRate` (immediate path, called by
   the [dispatcher](command-dispatcher.md)). Outside the bounds it answers `rate_hz`, which
@@ -51,9 +51,9 @@ by the application core design.
 | Horizon limited (*new*) | `SupervisorOutputs_t.horizonLimited` |
 | Per axis: angle, epoch, setpoint, output, limit state, feedback ok | `AxisSnapshot_t` ([axis](axis.md)) |
 | Trajectory: ID, points buffered, current index, time to buffer end | `TrajectorySnapshot_t` ([trajectory executor](trajectory-executor.md)) |
-| GPS: fix quality, lat/lon/alt, UTC (if fixed) | GPS snapshot ([GPS](gps.md)) |
+| GPS: lat/lon/alt, UTC, age; absent without a fresh fix | [GPS](gps.md) fix, read on the network task |
 | IMU: raw magnetometer and accelerometer vectors (tube frame), tube elevation, plausible | `ImuSnapshot_t` ([IMU](imu.md)) |
-| GPS, log, and OTA fields until their components exist | unset: absent, `UNSPECIFIED`, zero, or false |
+| Log and OTA fields until their components exist | unset: absent, `UNSPECIFIED`, zero, or false |
 | Firmware version | build constant |
 | Uptime | `ControlSnapshot_t.nowUs`: the clock counts from boot |
 | Free heap | the runtime, passed as a value |

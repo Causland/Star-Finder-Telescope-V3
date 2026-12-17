@@ -26,11 +26,16 @@ shared capture timer; switches wired to ground, internal pull-up):
 | Elevation limit low / high | 32 / 33 |
 | Focus limit low / high | 4 / 5 |
 | I2C SDA / SCL | 21 / 22 |
+| GPS receive (UART2, from the receiver's TX) | 16 |
 
 Provisional, to revisit before the mount is wired:
 
 - GPIO 5 is a strapping pin; a switch held closed at boot only affects SDIO timing, which
   this design does not use.
+- GPIO 16 is wired to the PSRAM on ESP32-WROVER modules, so the GPS needs another pin
+  there. The firmware does not use PSRAM.
+- The GPS is receive-only: nothing is sent to the BN-180, which runs at its defaults
+  (9600 baud, one fix per second).
 - Normally-open switches to ground with active-low logic are not fail-safe: a broken wire
   reads as "never pressed". Consider normally-closed switches.
 - The magnetometer is a GY-271 board carrying a QMC5883P (I2C 0x2C). The board's

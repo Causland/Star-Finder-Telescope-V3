@@ -5,6 +5,7 @@
 
 #include "core/config/config_store.hpp"
 #include "core/control/control_loop.hpp"
+#include "core/gps/gps.hpp"
 #include "core/link/link_snapshot.hpp"
 #include "proto/telemetry.pb.h"
 
@@ -60,18 +61,19 @@ public:
   /// @copydoc m_rateHz
   [[nodiscard]] float rateHz() const;
 
-  /// Build one message. Fields whose owner does not exist yet (GPS, log forwarder, OTA) stay
-  /// unset.
+  /// Build one message. Fields whose owner does not exist yet (log forwarder, OTA) stay unset.
   ///
   /// @param[in] control the control loop's snapshot; its tick's time stamps the message.
   /// @param[in] link the link's snapshot.
   /// @param[in] config the config store's snapshot.
+  /// @param[in] gps the GPS fix, or none, which leaves the message without one.
   /// @param[in] freeHeapBytes free heap, in bytes.
   ///
   /// @return the message.
   [[nodiscard]] starfinder_Telemetry assemble(const ControlSnapshot_t& control,
                                               const LinkSnapshot_t& link,
                                               const ConfigSnapshot_t& config,
+                                              const std::optional<GpsFix_t>& gps,
                                               uint32_t freeHeapBytes) const;
 
 private:

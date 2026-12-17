@@ -6,6 +6,7 @@
 #include "core/config/config_store.hpp"
 #include "core/control/control_loop.hpp"
 #include "core/dispatch/command_dispatcher.hpp"
+#include "core/gps/gps.hpp"
 #include "core/link_state.hpp"
 #include "core/reject_reason.hpp"
 #include "core/telemetry/telemetry.hpp"
@@ -61,8 +62,8 @@ protected:
 /// control loop at 100 Hz through `runtime::ControlRunner`. Intents cross to the control task
 /// in one queue, results of network requests cross back in another, and the link state is an
 /// atomic the control task reads each tick. Each tick's snapshot crosses to the network task
-/// under a spinlock, and that task sends telemetry from it after each network pass. It holds the
-/// socket buffers, so give it static storage.
+/// under a spinlock; after each network pass that task reads the GPS and sends telemetry. The
+/// runtime holds the socket buffers, so give it static storage.
 class Runtime
 {
 public:
@@ -75,10 +76,11 @@ public:
   ///            task.
   /// @param[in] config the config store; its boot-time network values are read here, then it
   ///            is used only by the network task.
+  /// @param[in] gps the GPS; used only by the network task.
   ///
-  /// All five must outlive the runtime.
+  /// All six must outlive the runtime.
   Runtime(core::ControlLoop& loop, ControlHooks& hooks, core::CommandDispatcher& dispatcher,
-          core::Telemetry& telemetry, core::ConfigStore& config);
+          core::Telemetry& telemetry, core::ConfigStore& config, core::Gps& gps);
   Runtime(const Runtime&) = delete;
   Runtime& operator=(const Runtime&) = delete;
   Runtime(Runtime&&) = delete;
@@ -128,6 +130,7 @@ private:
   core::ControlLoop& m_loop;               ///< The control loop; control task only.
   ControlHooks& m_hooks;                   ///< Tick hooks; control task only.
   core::CommandDispatcher& m_dispatcher;   ///< Request handling; network task only.
+  core::Gps& m_gps;                        ///< The GPS receiver; network task only.
   runtime::CommandServer m_server;         ///< Socket shell; network task only.
   runtime::NetworkLoop m_network;          ///< The command link; network task only.
   runtime::UdpSender m_sender;             ///< UDP socket; network task only.

@@ -15,6 +15,8 @@
 #include "core/config/config_store.hpp"
 #include "core/control/control_loop.hpp"
 #include "core/dispatch/command_dispatcher.hpp"
+#include "core/gps/gps.hpp"
+#include "core/hw/byte_stream.hpp"
 #include "core/hw/digital_input.hpp"
 #include "core/hw/imu_sensor.hpp"
 #include "core/hw/pulse_capture.hpp"
@@ -37,6 +39,7 @@
 #include "esp32/nvs_settings_store.hpp"
 #include "esp32/qmc5883p.hpp"
 #include "esp32/runtime.hpp"
+#include "esp32/uart_byte_stream.hpp"
 #include "esp32/wifi_ap.hpp"
 #include "runtime/control_runner.hpp"
 
@@ -71,6 +74,9 @@ constexpr int EL_LOW_SWITCH_GPIO{32};
 
 /// GPIO wired to the elevation high limit switch (normally open, to ground).
 constexpr int EL_HIGH_SWITCH_GPIO{33};
+
+/// GPIO wired to the GPS receiver's TX pin.
+constexpr int GPS_RX_GPIO{16};
 
 /// Feedback 360 period (datasheet), in µs.
 constexpr uint32_t FEEDBACK_PERIOD_US{1100};
@@ -246,6 +252,64 @@ private:
   std::atomic<double> m_forcedDeg{45.0};      ///< Elevation reported in `FORCED`, in degrees.
 };
 
+/// Passes the GPS receiver's bytes through, printing each line while the console asks for it.
+///
+/// `read` runs in the network task; `setPrinting` in the console task.
+class NmeaTee final : public core::ByteStream
+{
+public:
+  /// @param[in] stream the receiver; must outlive this object.
+  /// @param[in] printer where lines go; must outlive this object.
+  NmeaTee(core::ByteStream& stream, bench::CsvPrinter& printer)
+      : m_stream{stream}, m_printer{printer}
+  {
+  }
+
+  [[nodiscard]] std::size_t read(std::span<std::byte> out) override
+  {
+    const std::size_t count{m_stream.read(out)};
+    if (!m_printing.load())
+    {
+      m_length = 0;
+      return count;
+    }
+    for (const std::byte byte : out.first(count))
+    {
+      add(static_cast<char>(byte));
+    }
+    return count;
+  }
+
+  /// Start or stop printing lines.
+  void setPrinting(bool on) { m_printing.store(on); }
+
+private:
+  /// Add a byte to the line, printing it at a line end or when full: at a wrong baud rate line
+  /// ends never come. Bytes that are not text print as `.`.
+  void add(char ch)
+  {
+    if (ch != '\r' && ch != '\n')
+    {
+      m_line.at(m_length++) = (ch >= ' ' && ch <= '~') ? ch : '.';
+      if (m_length < m_line.size())
+      {
+        return;
+      }
+    }
+    if (m_length > 0)
+    {
+      m_printer.post("nmea,%.*s\n", static_cast<int>(m_length), m_line.data());
+      m_length = 0;
+    }
+  }
+
+  core::ByteStream& m_stream;     ///< The receiver.
+  bench::CsvPrinter& m_printer;   ///< Where lines go.
+  std::atomic<bool> m_printing{}; ///< Print lines.
+  std::array<char, 100> m_line{}; ///< The line so far; network task only.
+  std::size_t m_length{};         ///< Bytes used in `m_line`; network task only.
+};
+
 /// Name of a mode, for printing.
 const char* modeName(core::Mode mode)
 {
@@ -351,7 +415,8 @@ public:
                 .imu = m_imu}},
         m_telemetry{esp_app_get_description()->version, config.current().network.telemetryRateHz},
         m_dispatcher{esp_app_get_description()->version, m_telemetry, config},
-        m_runtime{m_loop, *this, m_dispatcher, m_telemetry, config}
+        m_gps{config.current().gps, m_nmeaTee},
+        m_runtime{m_loop, *this, m_dispatcher, m_telemetry, config, m_gps}
   {
   }
 
@@ -371,6 +436,7 @@ public:
       std::printf("magnetometer: no QMC5883P at 0x%02X (%s)\n",
                   static_cast<unsigned>(esp32::QMC5883P_ADDRESS), esp_err_to_name(err));
     }
+    ESP_ERROR_CHECK(m_gpsStream.init());
     m_imuReader.start();
     esp32::startWifiAp();
     m_runtime.start();
@@ -457,6 +523,7 @@ private:
         "auto|up|silent|down", &Bench::cmdLink);
     console.add(*this, "sample", "Print the real IMU's latest sample, count times at hz.",
                 "[count 1-1000] [hz 1-50]", &Bench::cmdSample);
+    console.add(*this, "gps", "Print every line the GPS receiver sends.", "on|off", &Bench::cmdGps);
     m_printer.addCommands(console);
     console.start();
   }
@@ -673,6 +740,19 @@ private:
     return 0;
   }
 
+  int cmdGps(int argc, char** argv)
+  {
+    const bool on{argc == 2 && std::strcmp(argv[1], "on") == 0};
+    const bool off{argc == 2 && std::strcmp(argv[1], "off") == 0};
+    if (!on && !off)
+    {
+      std::printf("usage: gps on|off\n");
+      return 1;
+    }
+    m_nmeaTee.setPrinting(on);
+    return 0;
+  }
+
   int cmdSample(int argc, char** argv)
   {
     const std::optional<uint32_t> count{argc >= 2 ? parseU32(argv[1]) : 1U};
@@ -783,6 +863,7 @@ private:
         static_cast<long long>(snap.trajectory.timeToEndUs / 1000), static_cast<unsigned>(tickUs));
   }
 
+  bench::CsvPrinter m_printer{CSV_HEADER};               ///< Output.
   VirtualServo m_focusServo{AXIS_CONFIG.output};         ///< Simulated focus servo.
   esp32::Mpu6050 m_accel;                                ///< Accelerometer; `m_imuReader` only.
   esp32::Qmc5883p m_mag;                                 ///< Magnetometer; `m_imuReader` only.
@@ -794,7 +875,10 @@ private:
   core::ControlLoop m_loop;                              ///< The control loop; control task only.
   core::Telemetry m_telemetry;          ///< Telemetry pacing and assembly; network task only.
   core::CommandDispatcher m_dispatcher; ///< Network requests; network task only.
-  esp32::Runtime m_runtime;             ///< Control and network tasks.
+  esp32::UartByteStream m_gpsStream{GPS_RX_GPIO}; ///< The GPS receiver.
+  NmeaTee m_nmeaTee{m_gpsStream, m_printer};      ///< Prints its lines on request.
+  core::Gps m_gps;                                ///< The GPS fix; network task only.
+  esp32::Runtime m_runtime;                       ///< Control and network tasks.
 
   uint32_t m_nextTag{};                    ///< Last local tag offset used; console task only.
   uint64_t m_tickStartUs{};                ///< Start of the current tick; control task only.
@@ -804,8 +888,6 @@ private:
   std::atomic<LinkMode> m_linkMode{LinkMode::AUTO}; ///< Link override from the console.
   std::atomic<double> m_azDeg{};                    ///< Az position for new commands.
   std::atomic<double> m_elDeg{};                    ///< El position for new commands.
-
-  bench::CsvPrinter m_printer{CSV_HEADER}; ///< Output.
 };
 
 } // namespace

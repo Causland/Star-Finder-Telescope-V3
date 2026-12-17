@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 from google.protobuf.descriptor import FieldDescriptor
@@ -205,6 +206,16 @@ def magnitude(message, field):
     return math.hypot(vector.x, vector.y, vector.z)
 
 
+def gps_text(message):
+    """The GPS fix as text, or "none"."""
+    if not message.HasField("gps"):
+        return "none"
+    fix = message.gps
+    utc = datetime.fromtimestamp(fix.utc_unix_ms / 1000, timezone.utc)
+    return (f"{fix.lat_deg:.6f},{fix.lon_deg:.6f} alt={fix.alt_m:.1f}m "
+            f"utc={utc.isoformat(timespec='milliseconds')} age={fix.age_us / 1e6:.1f}s")
+
+
 def telemetry_line(tpb, message):
     """One message as a line of text."""
     fault = "none"
@@ -217,7 +228,7 @@ def telemetry_line(tpb, message):
             f"|accel|={magnitude(message.imu, 'accel_g'):.2f}g "
             f"|mag|={magnitude(message.imu, 'mag_ut'):.1f}uT "
             f"heap={message.system.free_heap_bytes} drops={message.system.link.udp_drops} "
-            f"overruns={message.system.tick_overruns}")
+            f"overruns={message.system.tick_overruns} gps={gps_text(message)}")
 
 
 def set_rate(pb, link, rate_hz):

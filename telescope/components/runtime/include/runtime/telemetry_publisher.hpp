@@ -5,6 +5,7 @@
 
 #include "core/config/config_store.hpp"
 #include "core/control/control_loop.hpp"
+#include "core/gps/gps.hpp"
 #include "core/link/link_snapshot.hpp"
 #include "core/telemetry/telemetry.hpp"
 #include "proto/telemetry.pb.h"
@@ -53,9 +54,10 @@ public:
   /// @param[in] control the control loop's latest snapshot, or none before its first tick, in
   ///            which case nothing is sent.
   /// @param[in] link the network loop's snapshot; the sender's bytes and drops are added to it.
+  /// @param[in] gps the GPS fix, or none.
   /// @param[in] freeHeapBytes free heap, in bytes.
   void publish(const std::optional<core::ControlSnapshot_t>& control, core::LinkSnapshot_t link,
-               uint32_t freeHeapBytes);
+               const std::optional<core::GpsFix_t>& gps, uint32_t freeHeapBytes);
 
 private:
   const CommandServer& m_server;     ///< Knows the client's address.

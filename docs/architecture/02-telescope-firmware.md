@@ -70,7 +70,7 @@ ESP-IDF drivers directly:
 | Servo PWM | ESP32Servo `writeMicroseconds` | MCPWM generator (see D7) |
 | Servo feedback (encoder) | Hand-written polled `measureDutyCycle` | MCPWM capture: hardware-timestamped edges |
 | Camera | ArduCAM library over Arduino `SPI`/`Wire` | Small driver on `spi_master` + `i2c_master`, reusing ArduCAM's OV2640 register tables (data only) |
-| GPS parsing | TinyGPSPlus-ESPIDF fork | Same (no Arduino dependency) |
+| GPS parsing | TinyGPSPlus-ESPIDF fork | Small RMC/GGA parser in the core |
 
 Benefits: more precise feedback capture, no header conflicts (V2's `IPADDR_NONE`
 workaround), smaller dependency surface, and every hardware touch point sits behind
@@ -90,7 +90,7 @@ owned state, contract, invariants, variation points, methodology, and testing.
 | **Setpoint sources** | Manual control (az/el rate or go-to), focus control (jog or go-to), and per-axis shapers that apply rate and acceleration caps to every target. |
 | **Command dispatcher** | Decodes protobuf commands from the link, validates them, routes them to modules, returns a response stamped with telescope clock. |
 | **Telemetry publisher** | Samples module state at a configurable rate and publishes one protobuf telemetry message. |
-| **GPS** | Parses NMEA from the UART stream; exposes fix, position, UTC. |
+| **GPS** | Parses NMEA from the UART stream; exposes the last fresh fix: position, altitude, UTC. |
 | **IMU** | Samples magnetometer + accelerometer; exposes raw (calibrated-units) readings. One piece of orientation math on board: tube elevation from the gravity vector, used only by the safety supervisor for the horizon limit (see Safety rules). Everything else is done on the ground. |
 | **Camera service** | Live-view mode (small JPEG frames, best effort) and capture mode (full-resolution still, reliable transfer); sensor settings. |
 | **Log forwarder** | Forwards log lines from `LogSource` over the link (V2 feature); drops the oldest when its queue is full and counts drops. |

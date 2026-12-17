@@ -61,8 +61,9 @@ review; change freely.
 ### D7. Drop the Arduino layer — Decided
 
 - **Chosen:** ESP-IDF drivers directly (MCPWM for servo output and feedback capture,
-  `spi_master`, `i2c_master`); keep ArduCAM's OV2640 register tables as data; keep the
-  TinyGPSPlus-ESPIDF fork.
+  `spi_master`, `i2c_master`); keep ArduCAM's OV2640 register tables as data; a small
+  RMC/GGA parser in the core instead of the TinyGPSPlus-ESPIDF fork, which wraps the
+  Arduino library and reads its own clock, so fix age could not be unit-tested.
 - **Considered:** keep `arduino-esp32` as a component for ESP32Servo and the ArduCAM
   library.
 - **Why:** V2 used little of those libraries (servo was one PWM call; feedback was

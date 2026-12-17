@@ -83,7 +83,7 @@ owning component (e.g. `abort trajectory first`, `axes moving`). Owners per comm
 - Per axis: angle, epoch (bumped when the turn count is lost), setpoint, output,
   limit state, feedback ok.
 - Trajectory: ID, points buffered, current index, time to buffer end.
-- GPS: fix quality, lat/lon/alt, UTC (if fixed).
+- GPS: lat/lon/alt, UTC, and age of the fix (absent without a fresh fix).
 - IMU: raw magnetometer and accelerometer vectors, tube elevation, plausible.
 - System: firmware version, uptime, free heap, link stats, config source (stored or defaults), unsaved config changes, log lines dropped, OTA confirmed, control tick overruns.
 

@@ -11,9 +11,9 @@ V3 is a rebuild of [V2](https://github.com/Causland/Star-Finder-Telescope-V2).
 
 Architecture and contracts are written. The protocol schemas are defined. The firmware
 core (axis control, safety supervisor, setpoint sources, trajectory executor, control
-loop, command dispatcher, link, telemetry, IMU) is implemented and host-tested, and runs on
-hardware through bench apps and the firmware composition root. GPS, config store, camera,
-log forwarding, and OTA are not built yet. The ground station and hardware are planned.
+loop, command dispatcher, link, telemetry, IMU, config store, GPS) is implemented and
+host-tested, and runs on hardware through bench apps and the firmware composition root.
+Camera, log forwarding, and OTA are not built yet. The ground station and hardware are planned.
 
 ## Repository
 

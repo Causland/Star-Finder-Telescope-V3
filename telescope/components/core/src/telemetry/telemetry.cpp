@@ -5,6 +5,7 @@
 
 #include "core/axis_id.hpp"
 #include "core/config/config_store.hpp"
+#include "core/gps/gps.hpp"
 #include "core/supervisor/safety_supervisor.hpp"
 #include "core/text.hpp"
 #include "core/vec3.hpp"
@@ -15,6 +16,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <optional>
 #include <span>
 #include <string_view>
 
@@ -159,6 +161,7 @@ float Telemetry::rateHz() const
 /// The first connection is not a reconnect.
 starfinder_Telemetry Telemetry::assemble(const ControlSnapshot_t& control,
                                          const LinkSnapshot_t& link, const ConfigSnapshot_t& config,
+                                         const std::optional<GpsFix_t>& gps,
                                          uint32_t freeHeapBytes) const
 {
   starfinder_Telemetry message = starfinder_Telemetry_init_zero;
@@ -185,6 +188,16 @@ starfinder_Telemetry Telemetry::assemble(const ControlSnapshot_t& control,
   message.trajectory.points_buffered = control.trajectory.buffered;
   message.trajectory.index = control.trajectory.index;
   message.trajectory.time_to_end_us = control.trajectory.timeToEndUs;
+
+  if (gps)
+  {
+    message.has_gps = true;
+    message.gps.lat_deg = gps->latDeg;
+    message.gps.lon_deg = gps->lonDeg;
+    message.gps.alt_m = static_cast<float>(gps->altM);
+    message.gps.utc_unix_ms = gps->utcUnixMs;
+    message.gps.age_us = gps->ageUs;
+  }
 
   message.has_imu = true;
   if (control.imu.magUT)

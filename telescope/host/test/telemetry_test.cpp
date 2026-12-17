@@ -4,6 +4,7 @@
 #include "core/axis_id.hpp"
 #include "core/config/config_store.hpp"
 #include "core/control/control_loop.hpp"
+#include "core/gps/gps.hpp"
 #include "core/link/link_snapshot.hpp"
 #include "core/supervisor/safety_supervisor.hpp"
 #include "core/telemetry/telemetry.hpp"
@@ -18,6 +19,7 @@
 #include <cstdint>
 #include <expected>
 #include <limits>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -35,7 +37,7 @@ protected:
   /// @return the message.
   [[nodiscard]] starfinder_Telemetry assemble() const
   {
-    return m_telemetry.assemble(m_control, m_link, m_config, m_freeHeapBytes);
+    return m_telemetry.assemble(m_control, m_link, m_config, m_gps, m_freeHeapBytes);
   }
 
   core::Telemetry m_telemetry{"v1", 10.0F}; ///< Under test.
@@ -43,7 +45,8 @@ protected:
   // cppcheck-suppress unusedStructMember ; false positive: `assemble` reads it.
   core::LinkSnapshot_t m_link; ///< The link's snapshot.
   // cppcheck-suppress unusedStructMember ; false positive: `assemble` reads it.
-  core::ConfigSnapshot_t m_config; ///< The config store's snapshot.
+  core::ConfigSnapshot_t m_config;     ///< The config store's snapshot.
+  std::optional<core::GpsFix_t> m_gps; ///< The GPS fix.
   // cppcheck-suppress unusedStructMember ; false positive: `assemble` reads it.
   uint32_t m_freeHeapBytes{}; ///< Free heap, in bytes.
 };
@@ -246,9 +249,31 @@ TEST_F(TelemetryTest, FieldsWithoutAnOwnerStayUnset)
 {
   const starfinder_Telemetry message{assemble()};
 
-  EXPECT_FALSE(message.has_gps);
   EXPECT_EQ(message.system.log_lines_dropped, 0U);
   EXPECT_FALSE(message.system.ota_confirmed);
+}
+
+TEST_F(TelemetryTest, GpsIsAbsentWithoutAFix)
+{
+  EXPECT_FALSE(assemble().has_gps);
+}
+
+TEST_F(TelemetryTest, MapsGps)
+{
+  m_gps = core::GpsFix_t{.latDeg = -33.8583333,
+                         .lonDeg = 151.2125,
+                         .altM = 46.9,
+                         .utcUnixMs = 1'797'304'365'000,
+                         .ageUs = 250'000};
+
+  const starfinder_Telemetry message{assemble()};
+
+  ASSERT_TRUE(message.has_gps);
+  EXPECT_EQ(message.gps.lat_deg, -33.8583333);
+  EXPECT_EQ(message.gps.lon_deg, 151.2125);
+  EXPECT_FLOAT_EQ(message.gps.alt_m, 46.9F);
+  EXPECT_EQ(message.gps.utc_unix_ms, 1'797'304'365'000);
+  EXPECT_EQ(message.gps.age_us, 250'000U);
 }
 
 TEST_F(TelemetryTest, MapsConfigSourceAndUnsaved)
@@ -279,7 +304,7 @@ TEST_F(TelemetryTest, LongVersionIsTruncated)
 
   const starfinder_Telemetry message{
       // cppcheck-suppress ignoredReturnValue ; false positive: it initializes `message`.
-      telemetry.assemble(m_control, m_link, m_config, m_freeHeapBytes)};
+      telemetry.assemble(m_control, m_link, m_config, m_gps, m_freeHeapBytes)};
 
   EXPECT_EQ(std::string_view{message.system.firmware_version}, std::string(47, 'x'));
 }

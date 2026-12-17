@@ -56,6 +56,19 @@ Each sensor's mounting is an axis string in `sdkconfig.defaults`
 along tube x, y, and z. Both default to the identity, `"+x,+y,+z"`; check 13 finds the
 real ones.
 
+The GPS receiver is a BN-180:
+
+| BN-180 | ESP32 |
+| --- | --- |
+| VCC | 3V3 |
+| GND | GND |
+| TX | GPIO 16 |
+| RX | unconnected |
+
+Go by the labels on the board, not the wire colors. The bench runs without it and then
+reports no fix. `gps on` shows whether the receiver is talking: its sentences arrive once
+a second even indoors, while a fix needs a view of the sky.
+
 ## Build and run
 
 Prerequisite: `telescope/sdkconfig.local` with the Wi-Fi credentials, as for the firmware
@@ -93,6 +106,7 @@ and 180°/s², el and focus 30°/s and 60°/s².
 | `link auto\|up\|silent\|down` | Link state the supervisor sees: `auto` (default) follows the real Wi-Fi link, the rest override it. With no client, `auto` means disconnected, so Manual drops to Hold; use `link up` for console-only runs |
 | `stream <hz>`, `status` | CSV rows |
 | `sample [count] [hz]` | Print the sensors' latest sample `count` times (1–1000, default 1) at `hz` (1–50, default 10), whatever `imu` selects: `sample,ax_g,ay_g,az_g,mx_ut,my_ut,mz_ut` in the tube frame, or `sample,none` before the first one. The magnetometer fields are empty when it gave no reading (absent, I2C error, overflow, or being reconfigured). If the accelerometer stops answering, the last sample repeats; `imu_ok` shows that |
+| `gps on\|off` | Print every line the GPS receiver sends, as `nmea,<line>`. Nothing printed means no data on GPIO 16; unreadable text means another baud rate. The lines hold the real position: do not commit them |
 
 CSV columns: `t_ms, mode, az_deg, az_sp, az_dps, az_pulse, az_ok, el_deg, el_sp,
 el_pulse, el_ok, el_low, el_high, el_perm, tube_deg, imu_ok, focus_deg, focus_sp, buffered,
@@ -171,7 +185,7 @@ Without a Wi-Fi client, run `link up` first. Checks 1–12 assume a forced eleva
 
 ## Measured (2026-12-14, config store)
 
-`link_client.py` over the bench's Wi-Fi (firmware cd66633, then with the changes below):
+`link_client.py` over the bench's Wi-Fi (firmware 8c7dc75, then with the changes below):
 
 | Check | Result |
 | --- | --- |

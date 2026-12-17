@@ -96,8 +96,8 @@ uint64_t nowUs()
 } // namespace
 
 Runtime::Runtime(core::ControlLoop& loop, ControlHooks& hooks, core::CommandDispatcher& dispatcher,
-                 core::Telemetry& telemetry, core::ConfigStore& config)
-    : m_loop{loop}, m_hooks{hooks}, m_dispatcher{dispatcher},
+                 core::Telemetry& telemetry, core::ConfigStore& config, core::Gps& gps)
+    : m_loop{loop}, m_hooks{hooks}, m_dispatcher{dispatcher}, m_gps{gps},
       m_network{m_server, dispatcher, config.current().network.linkSilenceTimeoutUs},
       m_publisher{m_server, telemetry, m_sender, config}, m_runner{loop}
 {
@@ -196,6 +196,7 @@ void Runtime::runNetwork()
       }
     }
     m_link.store(m_network.snapshot().state);
+    m_gps.step(now);
     publishTelemetry(now);
   }
 }
@@ -209,7 +210,8 @@ void Runtime::publishTelemetry(uint64_t nowUs)
   portENTER_CRITICAL(&m_snapshotLock);
   m_telemetrySnapshot = m_published;
   portEXIT_CRITICAL(&m_snapshotLock);
-  m_publisher.publish(m_telemetrySnapshot, m_network.snapshot(), esp_get_free_heap_size());
+  m_publisher.publish(m_telemetrySnapshot, m_network.snapshot(), m_gps.fix(),
+                      esp_get_free_heap_size());
 }
 
 /// @details A result that does not fit the results queue is dropped. That cannot happen: one

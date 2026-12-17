@@ -6,6 +6,7 @@
 #include "core/config/config_store.hpp"
 #include "core/control/control_loop.hpp"
 #include "core/dispatch/command_dispatcher.hpp"
+#include "core/gps/gps.hpp"
 #include "core/link_state.hpp"
 #include "core/supervisor/safety_supervisor.hpp"
 #include "core/telemetry/telemetry.hpp"
@@ -18,6 +19,7 @@
 #include "esp32/nvs_settings_store.hpp"
 #include "esp32/qmc5883p.hpp"
 #include "esp32/runtime.hpp"
+#include "esp32/uart_byte_stream.hpp"
 #include "esp32/wifi_ap.hpp"
 
 #include <driver/mcpwm_cap.h>
@@ -48,6 +50,7 @@ constexpr int FOCUS_LOW_SWITCH{4};
 constexpr int FOCUS_HIGH_SWITCH{5};
 constexpr int I2C_SDA{21};
 constexpr int I2C_SCL{22};
+constexpr int GPS_RX{16};
 } // namespace pins
 
 /// MCPWM group shared by every axis.
@@ -209,6 +212,10 @@ extern "C" void app_main()
   }
   imu.start();
 
+  static esp32::UartByteStream gpsStream{pins::GPS_RX};
+  ESP_ERROR_CHECK(gpsStream.init());
+  static core::Gps gps{config.current().gps, gpsStream};
+
   static core::ControlLoop loop{config.current().control,
                                 {.az = {.capture = azCapture, .pwm = azPwm},
                                  .el = {.capture = elCapture, .pwm = elPwm},
@@ -221,7 +228,7 @@ extern "C" void app_main()
   static MainHooks hooks;
   static core::Telemetry telemetry{version, config.current().network.telemetryRateHz};
   static core::CommandDispatcher dispatcher{version, telemetry, config};
-  static esp32::Runtime runtime{loop, hooks, dispatcher, telemetry, config};
+  static esp32::Runtime runtime{loop, hooks, dispatcher, telemetry, config, gps};
 
   esp32::startWifiAp();
   runtime.start();
