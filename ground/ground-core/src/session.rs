@@ -1,0 +1,582 @@
+//! The session with the telescope: one command link over TCP, idle pings, time sync and
+//! telemetry, published as `SessionState` on a `watch` channel.
+
+use crate::command_task::{CommandTask, Envelope};
+use crate::framing::FrameError;
+use crate::time_sync::TimeSyncEstimate;
+use starfinder_proto::{
+    AzElAngle, AzElRate, Hello, ManualMove, ProtocolVersion, RejectReason, Response, Telemetry,
+    manual_move, request, response,
+};
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
+use tokio::net::{TcpStream, UdpSocket};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
+
+/// Where telemetry is received.
+#[derive(Debug)]
+pub enum TelemetryBind {
+    /// Bind a new socket here (the real telescope sends to port 8001).
+    Addr(SocketAddr),
+    /// Use a socket that is already bound (tests pass its port to the simulator).
+    Socket(std::net::UdpSocket),
+}
+
+#[derive(Debug)]
+pub struct SessionConfig {
+    pub telescope: SocketAddr,
+    pub telemetry: TelemetryBind,
+    /// Ping after this long without an exchange; well under the telescope's 3 s timeout.
+    pub idle_ping: Duration,
+    /// A response not arriving within this closes the session.
+    pub request_timeout: Duration,
+}
+
+impl Default for SessionConfig {
+    fn default() -> Self {
+        SessionConfig {
+            telescope: SocketAddr::from(([192, 168, 4, 1], 8000)),
+            telemetry: TelemetryBind::Addr(SocketAddr::from(([0, 0, 0, 0], 8001))),
+            idle_ping: Duration::from_secs(1),
+            request_timeout: Duration::from_secs(2),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinkState {
+    Connected,
+    Closed { reason: String },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HelloInfo {
+    pub protocol_version: u32,
+    pub firmware_version: String,
+}
+
+/// A telemetry message and the laptop time it arrived.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReceivedTelemetry {
+    pub message: Telemetry,
+    pub received: SystemTime,
+}
+
+#[derive(Clone, Debug)]
+pub struct SessionState {
+    pub link: LinkState,
+    pub hello: HelloInfo,
+    pub time_sync: Option<TimeSyncEstimate>,
+    pub clock_resets: u32,
+    pub telemetry: Option<ReceivedTelemetry>,
+    pub telemetry_count: u64,
+    pub telemetry_decode_errors: u64,
+}
+
+impl SessionState {
+    fn new() -> Self {
+        SessionState {
+            link: LinkState::Connected,
+            hello: HelloInfo::default(),
+            time_sync: None,
+            clock_resets: 0,
+            telemetry: None,
+            telemetry_count: 0,
+            telemetry_decode_errors: 0,
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SessionError {
+    #[error("i/o error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("{0}")]
+    Frame(#[from] FrameError),
+    #[error("telescope speaks protocol version {telescope}, expected {}", ProtocolVersion::Current as u32)]
+    ProtocolMismatch { telescope: u32 },
+    #[error("unexpected reply from the telescope")]
+    UnexpectedReply,
+    #[error("Hello is sent by connect only")]
+    HelloNotAllowed,
+    #[error("rejected: {reason:?} {detail}")]
+    Rejected {
+        reason: RejectReason,
+        detail: String,
+    },
+    #[error("the telescope did not answer in time")]
+    Timeout,
+    #[error("session closed: {reason}")]
+    Closed { reason: String },
+}
+
+/// Shared by every clone; dropping the last clone stops the session.
+struct Shared {
+    shutdown: Arc<Notify>,
+    command_task: Mutex<Option<JoinHandle<()>>>,
+    _telemetry_socket: UdpSocket,
+}
+
+/// A connected telescope. Cheap to clone; every clone sends through the same link,
+/// one request at a time.
+#[derive(Clone)]
+pub struct Session {
+    commands: mpsc::Sender<Envelope>,
+    state: watch::Receiver<SessionState>,
+    shared: Arc<Shared>,
+}
+
+const COMMAND_QUEUE: usize = 32;
+
+impl Session {
+    /// Binds telemetry, connects, and exchanges Hello. A telemetry bind failure makes no
+    /// TCP connection.
+    pub async fn connect(config: SessionConfig) -> Result<Session, SessionError> {
+        let telemetry_socket = match config.telemetry {
+            TelemetryBind::Addr(addr) => UdpSocket::bind(addr).await?,
+            TelemetryBind::Socket(socket) => {
+                socket.set_nonblocking(true)?;
+                UdpSocket::from_std(socket)?
+            }
+        };
+        let stream =
+            tokio::time::timeout(config.request_timeout, TcpStream::connect(config.telescope))
+                .await
+                .map_err(|_| SessionError::Timeout)??;
+        stream.set_nodelay(true)?;
+
+        let (state_tx, state_rx) = watch::channel(SessionState::new());
+        let mut task = CommandTask::new(stream, config.idle_ping, config.request_timeout, state_tx);
+        let reply = task
+            .exchange(request::Command::Hello(Hello {
+                protocol_version: ProtocolVersion::Current as u32,
+            }))
+            .await?;
+        let hello = match check_rejected(reply)?.result {
+            Some(response::Result::Hello(hello)) => hello,
+            _ => return Err(SessionError::UnexpectedReply),
+        };
+        if hello.protocol_version != ProtocolVersion::Current as u32 {
+            return Err(SessionError::ProtocolMismatch {
+                telescope: hello.protocol_version,
+            });
+        }
+        task.state().send_modify(|state| {
+            state.hello = HelloInfo {
+                protocol_version: hello.protocol_version,
+                firmware_version: hello.firmware_version,
+            }
+        });
+
+        let (commands, receiver) = mpsc::channel(COMMAND_QUEUE);
+        let shutdown = Arc::new(Notify::new());
+        let command_task = tokio::spawn(task.run(receiver, shutdown.clone()));
+        Ok(Session {
+            commands,
+            state: state_rx,
+            shared: Arc::new(Shared {
+                shutdown,
+                command_task: Mutex::new(Some(command_task)),
+                _telemetry_socket: telemetry_socket,
+            }),
+        })
+    }
+
+    /// Sends one request and waits for its response. A `Rejected` result becomes
+    /// `SessionError::Rejected`.
+    pub async fn request(&self, command: request::Command) -> Result<Response, SessionError> {
+        if matches!(command, request::Command::Hello(_)) {
+            return Err(SessionError::HelloNotAllowed);
+        }
+        if let Some(error) = self.closed_error() {
+            return Err(error);
+        }
+        let (reply, response) = oneshot::channel();
+        self.commands
+            .send((command, reply))
+            .await
+            .map_err(|_| self.closed_error_or_unknown())?;
+        let response = response
+            .await
+            .map_err(|_| self.closed_error_or_unknown())??;
+        check_rejected(response)
+    }
+
+    pub async fn manual_rate(&self, az_deg_s: f32, el_deg_s: f32) -> Result<(), SessionError> {
+        self.manual(manual_move::Move::Rate(AzElRate { az_deg_s, el_deg_s }))
+            .await
+    }
+
+    pub async fn manual_go_to(&self, az_deg: f32, el_deg: f32) -> Result<(), SessionError> {
+        self.manual(manual_move::Move::GoTo(AzElAngle { az_deg, el_deg }))
+            .await
+    }
+
+    pub async fn manual_stop(&self) -> Result<(), SessionError> {
+        self.manual(manual_move::Move::Stop(manual_move::Stop {}))
+            .await
+    }
+
+    async fn manual(&self, r#move: manual_move::Move) -> Result<(), SessionError> {
+        let response = self
+            .request(request::Command::ManualMove(ManualMove {
+                r#move: Some(r#move),
+            }))
+            .await?;
+        expect_accepted(response)
+    }
+
+    /// The latest state; `changed()` / `wait_for()` follow updates.
+    pub fn state(&self) -> watch::Receiver<SessionState> {
+        self.state.clone()
+    }
+
+    /// Closes the link for every clone and waits for the command task to finish.
+    pub async fn close(self) {
+        self.shared.shutdown.notify_one();
+        let handle = self.shared.command_task.lock().unwrap().take();
+        if let Some(handle) = handle {
+            let _ = handle.await;
+        }
+    }
+
+    fn closed_error(&self) -> Option<SessionError> {
+        match &self.state.borrow().link {
+            LinkState::Closed { reason } => Some(SessionError::Closed {
+                reason: reason.clone(),
+            }),
+            LinkState::Connected => None,
+        }
+    }
+
+    fn closed_error_or_unknown(&self) -> SessionError {
+        self.closed_error().unwrap_or_else(|| SessionError::Closed {
+            reason: "command task ended".into(),
+        })
+    }
+}
+
+fn check_rejected(response: Response) -> Result<Response, SessionError> {
+    match response.result {
+        Some(response::Result::Rejected(rejected)) => Err(SessionError::Rejected {
+            reason: rejected.reason(),
+            detail: rejected.detail,
+        }),
+        _ => Ok(response),
+    }
+}
+
+fn expect_accepted(response: Response) -> Result<(), SessionError> {
+    match response.result {
+        Some(response::Result::Accepted(_)) => Ok(()),
+        _ => Err(SessionError::UnexpectedReply),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use starfinder_proto::{
+        Accepted, AzElRate, ClearFault, Hello, HelloReply, ManualMove, Message, Ping, RejectReason,
+        Rejected, Request, Response, manual_move, request, response,
+    };
+    use std::net::SocketAddr;
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::time::{Instant, timeout};
+
+    const FIRMWARE: &str = "test-fw";
+
+    fn test_config(telescope: SocketAddr) -> SessionConfig {
+        SessionConfig {
+            telescope,
+            telemetry: TelemetryBind::Addr("127.0.0.1:0".parse().unwrap()),
+            idle_ping: Duration::from_millis(100),
+            request_timeout: Duration::from_millis(300),
+        }
+    }
+
+    /// The fake telescope's side of one connection.
+    struct Fake {
+        stream: TcpStream,
+        clock_us: u64,
+    }
+
+    impl Fake {
+        async fn read_request(&mut self) -> Option<Request> {
+            let mut length_bytes = Vec::new();
+            loop {
+                let byte = self.stream.read_u8().await.ok()?;
+                length_bytes.push(byte);
+                if byte & 0x80 == 0 {
+                    break;
+                }
+            }
+            let length = prost::encoding::decode_varint(&mut length_bytes.as_slice()).unwrap();
+            let mut body = vec![0; length as usize];
+            self.stream.read_exact(&mut body).await.ok()?;
+            Some(Request::decode(body.as_slice()).unwrap())
+        }
+
+        async fn reply(&mut self, result: response::Result) {
+            self.clock_us += 1_000;
+            let response = Response {
+                telescope_time_us: self.clock_us,
+                result: Some(result),
+            };
+            self.stream
+                .write_all(&response.encode_length_delimited_to_vec())
+                .await
+                .unwrap();
+        }
+
+        async fn accept(&mut self) {
+            self.reply(response::Result::Accepted(Accepted {})).await;
+        }
+
+        /// The next request that is not an idle Ping; Pings are answered on the way.
+        async fn next_command(&mut self) -> request::Command {
+            loop {
+                let command = self.read_request().await.unwrap().command.unwrap();
+                if matches!(command, request::Command::Ping(_)) {
+                    self.accept().await;
+                } else {
+                    return command;
+                }
+            }
+        }
+    }
+
+    /// Connects a session to a fake telescope that answers Hello with `version`.
+    async fn connect_fake(
+        config: impl FnOnce(SocketAddr) -> SessionConfig,
+        version: u32,
+    ) -> (Result<Session, SessionError>, Fake, Request) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config = config(listener.local_addr().unwrap());
+        let fake = async {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut fake = Fake {
+                stream,
+                clock_us: 1_000_000,
+            };
+            let hello = fake.read_request().await.unwrap();
+            fake.reply(response::Result::Hello(HelloReply {
+                protocol_version: version,
+                firmware_version: FIRMWARE.into(),
+            }))
+            .await;
+            (fake, hello)
+        };
+        let (session, (fake, hello)) = tokio::join!(Session::connect(config), fake);
+        (session, fake, hello)
+    }
+
+    async fn connected() -> (Session, Fake) {
+        let (session, fake, _) = connect_fake(test_config, 1).await;
+        (session.unwrap(), fake)
+    }
+
+    async fn wait_closed(session: &Session, within: Duration) {
+        let mut state = session.state();
+        timeout(
+            within,
+            state.wait_for(|s| matches!(s.link, LinkState::Closed { .. })),
+        )
+        .await
+        .expect("session did not close in time")
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn connect_sends_hello_first_and_records_versions() {
+        let (session, _fake, hello) = connect_fake(test_config, 1).await;
+        let session = session.unwrap();
+        assert_eq!(
+            hello.command,
+            Some(request::Command::Hello(Hello {
+                protocol_version: 1
+            }))
+        );
+        let state = session.state().borrow().clone();
+        assert_eq!(
+            state.hello,
+            HelloInfo {
+                protocol_version: 1,
+                firmware_version: FIRMWARE.into()
+            }
+        );
+        assert_eq!(state.link, LinkState::Connected);
+        assert!(state.time_sync.is_some());
+    }
+
+    #[tokio::test]
+    async fn protocol_mismatch_fails_connect() {
+        let (session, _fake, _) = connect_fake(test_config, 2).await;
+        assert!(matches!(
+            session,
+            Err(SessionError::ProtocolMismatch { telescope: 2 })
+        ));
+    }
+
+    #[tokio::test]
+    async fn manual_rate_sends_rate_and_accepts() {
+        let (session, mut fake) = connected().await;
+        let telescope = async {
+            let command = fake.next_command().await;
+            fake.accept().await;
+            command
+        };
+        let (result, command) = tokio::join!(session.manual_rate(10.0, 0.0), telescope);
+        result.unwrap();
+        assert_eq!(
+            command,
+            request::Command::ManualMove(ManualMove {
+                r#move: Some(manual_move::Move::Rate(AzElRate {
+                    az_deg_s: 10.0,
+                    el_deg_s: 0.0
+                }))
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn rejection_surfaces_reason_and_detail() {
+        let (session, mut fake) = connected().await;
+        let telescope = async {
+            fake.next_command().await;
+            fake.reply(response::Result::Rejected(Rejected {
+                reason: RejectReason::NotInFault as i32,
+                detail: "x".into(),
+            }))
+            .await;
+        };
+        let (result, ()) = tokio::join!(
+            session.request(request::Command::ClearFault(ClearFault {})),
+            telescope
+        );
+        match result {
+            Err(SessionError::Rejected { reason, detail }) => {
+                assert_eq!(reason, RejectReason::NotInFault);
+                assert_eq!(detail, "x");
+            }
+            other => panic!("expected Rejected, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn hello_through_request_is_refused_locally() {
+        let (session, mut fake) = connected().await;
+        let result = session
+            .request(request::Command::Hello(Hello {
+                protocol_version: 1,
+            }))
+            .await;
+        assert!(matches!(result, Err(SessionError::HelloNotAllowed)));
+        assert!(
+            timeout(Duration::from_millis(250), fake.next_command())
+                .await
+                .is_err(),
+            "the fake telescope received a request"
+        );
+    }
+
+    #[tokio::test]
+    async fn idle_link_sends_pings() {
+        let (_session, mut fake) = connected().await;
+        let deadline = Instant::now() + Duration::from_millis(350);
+        let mut pings = 0;
+        while let Ok(Some(request)) = tokio::time::timeout_at(deadline, fake.read_request()).await {
+            assert!(matches!(request.command, Some(request::Command::Ping(_))));
+            pings += 1;
+            fake.accept().await;
+        }
+        assert!(pings >= 2, "only {pings} pings in 350 ms");
+    }
+
+    #[tokio::test]
+    async fn request_times_out_and_closes() {
+        let (session, _fake) = connected().await;
+        let start = Instant::now();
+        let result = session
+            .request(request::Command::ClearFault(ClearFault {}))
+            .await;
+        let elapsed = start.elapsed();
+        assert!(matches!(result, Err(SessionError::Timeout)), "{result:?}");
+        assert!(
+            elapsed >= Duration::from_millis(300) && elapsed < Duration::from_millis(600),
+            "timed out after {elapsed:?}"
+        );
+        assert!(matches!(
+            session.state().borrow().link,
+            LinkState::Closed { .. }
+        ));
+        assert!(matches!(
+            session.manual_stop().await,
+            Err(SessionError::Closed { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn peer_close_while_idle_is_noticed() {
+        let (session, fake) = connected().await;
+        drop(fake);
+        wait_closed(&session, Duration::from_millis(50)).await;
+    }
+
+    #[tokio::test]
+    async fn unsolicited_bytes_close_the_session() {
+        let (session, mut fake) = connected().await;
+        fake.accept().await;
+        wait_closed(&session, Duration::from_millis(50)).await;
+    }
+
+    #[tokio::test]
+    async fn close_marks_the_session_closed() {
+        let (session, _fake) = connected().await;
+        let state = session.state();
+        session.clone().close().await;
+        assert!(matches!(state.borrow().link, LinkState::Closed { .. }));
+        assert!(matches!(
+            session.manual_stop().await,
+            Err(SessionError::Closed { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn concurrent_requests_each_get_their_response() {
+        let (session, mut fake) = connected().await;
+        let telescope = tokio::spawn(async move {
+            for _ in 0..5 {
+                let request = fake.read_request().await.unwrap();
+                assert!(matches!(request.command, Some(request::Command::Ping(_))));
+                let mut peek = [0u8; 1];
+                assert!(
+                    timeout(Duration::from_millis(20), fake.stream.peek(&mut peek))
+                        .await
+                        .is_err(),
+                    "a second request arrived before the first was answered"
+                );
+                fake.accept().await;
+            }
+            fake
+        });
+        let callers: Vec<_> = (0..5)
+            .map(|_| {
+                let session = session.clone();
+                tokio::spawn(async move { session.request(request::Command::Ping(Ping {})).await })
+            })
+            .collect();
+        let mut times = Vec::new();
+        for caller in callers {
+            times.push(caller.await.unwrap().unwrap().telescope_time_us);
+        }
+        let _fake = telescope.await.unwrap();
+        times.sort_unstable();
+        times.dedup();
+        assert_eq!(times.len(), 5, "responses were shared between callers");
+    }
+}
