@@ -12,9 +12,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
 
-pub(crate) const FIRMWARE: &str = "test-fw";
+pub const FIRMWARE: &str = "test-fw";
 
-pub(crate) fn test_config(telescope: SocketAddr) -> SessionConfig {
+pub fn test_config(telescope: SocketAddr) -> SessionConfig {
     SessionConfig {
         telescope,
         telemetry: TelemetryBind::Addr("127.0.0.1:0".parse().unwrap()),
@@ -24,10 +24,10 @@ pub(crate) fn test_config(telescope: SocketAddr) -> SessionConfig {
 }
 
 /// The fake telescope's side of one connection.
-pub(crate) struct Fake {
-    pub(crate) stream: TcpStream,
+pub struct Fake {
+    pub stream: TcpStream,
     /// The `telescope_time_us` of the last reply.
-    pub(crate) clock_us: u64,
+    pub clock_us: u64,
     booted: Instant,
 }
 
@@ -35,7 +35,7 @@ pub(crate) struct Fake {
 const BOOT_CLOCK_US: u64 = 1_000_000;
 
 impl Fake {
-    pub(crate) async fn read_request(&mut self) -> Option<Request> {
+    pub async fn read_request(&mut self) -> Option<Request> {
         let mut length_bytes = Vec::new();
         loop {
             let byte = self.stream.read_u8().await.ok()?;
@@ -55,7 +55,7 @@ impl Fake {
     /// strictly increase, by 1 µs at least: a larger floor would run the clock ahead of
     /// real time when replies come quickly. A test may set `clock_us` ahead to pick the
     /// next stamp (`clock_us + 1`).
-    pub(crate) async fn reply(&mut self, result: response::Result) {
+    pub async fn reply(&mut self, result: response::Result) {
         let since_boot = u64::try_from(self.booted.elapsed().as_micros()).unwrap();
         self.clock_us = (self.clock_us + 1).max(BOOT_CLOCK_US + since_boot);
         let response = Response {
@@ -68,11 +68,11 @@ impl Fake {
             .unwrap();
     }
 
-    pub(crate) async fn accept(&mut self) {
+    pub async fn accept(&mut self) {
         self.reply(response::Result::Accepted(Accepted {})).await;
     }
 
-    pub(crate) async fn reject(&mut self, reason: RejectReason) {
+    pub async fn reject(&mut self, reason: RejectReason) {
         self.reply(response::Result::Rejected(Rejected {
             reason: reason as i32,
             detail: String::new(),
@@ -82,7 +82,7 @@ impl Fake {
 
     /// The next request that is not an idle Ping; Pings are answered on the way. `None`
     /// once the session has closed the connection.
-    pub(crate) async fn try_next_command(&mut self) -> Option<request::Command> {
+    pub async fn try_next_command(&mut self) -> Option<request::Command> {
         loop {
             let command = self.read_request().await?.command.unwrap();
             if matches!(command, request::Command::Ping(_)) {
@@ -94,12 +94,12 @@ impl Fake {
     }
 
     /// The next request that is not an idle Ping; Pings are answered on the way.
-    pub(crate) async fn next_command(&mut self) -> request::Command {
+    pub async fn next_command(&mut self) -> request::Command {
         self.try_next_command().await.unwrap()
     }
 
     /// Answers Pings for `within` and fails if any other request arrives.
-    pub(crate) async fn expect_no_command(&mut self, within: Duration) {
+    pub async fn expect_no_command(&mut self, within: Duration) {
         if let Ok(command) = timeout(within, self.try_next_command()).await {
             panic!("the fake telescope received {command:?}");
         }
@@ -107,7 +107,7 @@ impl Fake {
 }
 
 /// Connects a session to a fake telescope that answers Hello with `version`.
-pub(crate) async fn connect_fake(
+pub async fn connect_fake(
     config: impl FnOnce(SocketAddr) -> SessionConfig,
     version: u32,
 ) -> (Result<Session, SessionError>, Fake, Request) {
@@ -132,12 +132,12 @@ pub(crate) async fn connect_fake(
     (session, fake, hello)
 }
 
-pub(crate) async fn connected() -> (Session, Fake) {
+pub async fn connected() -> (Session, Fake) {
     let (session, fake, _) = connect_fake(test_config, 1).await;
     (session.unwrap(), fake)
 }
 
-pub(crate) async fn wait_state(
+pub async fn wait_state(
     session: &Session,
     within: Duration,
     f: impl FnMut(&SessionState) -> bool,
@@ -151,7 +151,7 @@ pub(crate) async fn wait_state(
 }
 
 /// Sends `telemetry` to the session's telemetry socket from the telescope's address.
-pub(crate) async fn send_telemetry(session: &Session, telemetry: Telemetry) {
+pub async fn send_telemetry(session: &Session, telemetry: Telemetry) {
     let to = SocketAddr::from(([127, 0, 0, 1], session.telemetry_addr().port()));
     let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
     socket

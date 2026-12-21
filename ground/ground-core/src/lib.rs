@@ -3,8 +3,10 @@
 mod command_task;
 pub mod framing;
 pub mod session;
+pub mod telemetry_store;
 mod telemetry_task;
-#[cfg(test)]
-mod test_support;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod test_support;
 pub mod time_sync;
 pub mod tracker;
