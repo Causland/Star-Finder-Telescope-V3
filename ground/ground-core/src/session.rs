@@ -11,6 +11,7 @@ use starfinder_proto::{
 };
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, SystemTime};
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::{Notify, mpsc, oneshot, watch};
@@ -123,6 +124,8 @@ struct Shared {
     shutdown: Arc<Notify>,
     /// Its sender lives as long as the command task: closed means fully stopped.
     finished: watch::Receiver<()>,
+    /// Set while a tracker runs on this session: one at a time.
+    tracking: AtomicBool,
 }
 
 /// A connected telescope. Cheap to clone; every clone sends through the same link,
@@ -199,7 +202,11 @@ impl Session {
             commands,
             state: state_rx,
             telemetry_addr,
-            shared: Arc::new(Shared { shutdown, finished }),
+            shared: Arc::new(Shared {
+                shutdown,
+                finished,
+                tracking: AtomicBool::new(false),
+            }),
         })
     }
 
@@ -274,6 +281,11 @@ impl Session {
         while finished.changed().await.is_ok() {}
     }
 
+    /// Set while a tracker runs on this session.
+    pub(crate) fn tracking(&self) -> &AtomicBool {
+        &self.shared.tracking
+    }
+
     fn closed_error(&self) -> Option<SessionError> {
         match &self.state.borrow().link {
             LinkState::Closed { reason } => Some(SessionError::Closed {
@@ -300,7 +312,7 @@ fn check_rejected(response: Response) -> Result<Response, SessionError> {
     }
 }
 
-fn expect_accepted(response: Response) -> Result<(), SessionError> {
+pub(crate) fn expect_accepted(response: Response) -> Result<(), SessionError> {
     match response.result {
         Some(response::Result::Accepted(_)) => Ok(()),
         _ => Err(SessionError::UnexpectedReply),
@@ -310,107 +322,15 @@ fn expect_accepted(response: Response) -> Result<(), SessionError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{FIRMWARE, connect_fake, connected, test_config, wait_state};
     use starfinder_proto::{
-        Accepted, AzElRate, ClearFault, Hello, HelloReply, ManualMove, Message, Mode, RejectReason,
-        Rejected, Request, Response, Telemetry, manual_move, request, response,
+        AzElRate, ClearFault, Hello, ManualMove, Message, Mode, RejectReason, Rejected, Telemetry,
+        manual_move, request, response,
     };
     use std::net::SocketAddr;
     use std::time::{Duration, SystemTime};
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::{TcpListener, TcpStream};
+    use tokio::net::TcpListener;
     use tokio::time::{Instant, timeout};
-
-    const FIRMWARE: &str = "test-fw";
-
-    fn test_config(telescope: SocketAddr) -> SessionConfig {
-        SessionConfig {
-            telescope,
-            telemetry: TelemetryBind::Addr("127.0.0.1:0".parse().unwrap()),
-            idle_ping: Duration::from_millis(100),
-            request_timeout: Duration::from_millis(300),
-        }
-    }
-
-    /// The fake telescope's side of one connection.
-    struct Fake {
-        stream: TcpStream,
-        clock_us: u64,
-    }
-
-    impl Fake {
-        async fn read_request(&mut self) -> Option<Request> {
-            let mut length_bytes = Vec::new();
-            loop {
-                let byte = self.stream.read_u8().await.ok()?;
-                length_bytes.push(byte);
-                if byte & 0x80 == 0 {
-                    break;
-                }
-            }
-            let length = prost::encoding::decode_varint(&mut length_bytes.as_slice()).unwrap();
-            let mut body = vec![0; length as usize];
-            self.stream.read_exact(&mut body).await.ok()?;
-            Some(Request::decode(body.as_slice()).unwrap())
-        }
-
-        async fn reply(&mut self, result: response::Result) {
-            self.clock_us += 1_000;
-            let response = Response {
-                telescope_time_us: self.clock_us,
-                result: Some(result),
-            };
-            self.stream
-                .write_all(&response.encode_length_delimited_to_vec())
-                .await
-                .unwrap();
-        }
-
-        async fn accept(&mut self) {
-            self.reply(response::Result::Accepted(Accepted {})).await;
-        }
-
-        /// The next request that is not an idle Ping; Pings are answered on the way.
-        async fn next_command(&mut self) -> request::Command {
-            loop {
-                let command = self.read_request().await.unwrap().command.unwrap();
-                if matches!(command, request::Command::Ping(_)) {
-                    self.accept().await;
-                } else {
-                    return command;
-                }
-            }
-        }
-    }
-
-    /// Connects a session to a fake telescope that answers Hello with `version`.
-    async fn connect_fake(
-        config: impl FnOnce(SocketAddr) -> SessionConfig,
-        version: u32,
-    ) -> (Result<Session, SessionError>, Fake, Request) {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let config = config(listener.local_addr().unwrap());
-        let fake = async {
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut fake = Fake {
-                stream,
-                clock_us: 1_000_000,
-            };
-            let hello = fake.read_request().await.unwrap();
-            fake.reply(response::Result::Hello(HelloReply {
-                protocol_version: version,
-                firmware_version: FIRMWARE.into(),
-            }))
-            .await;
-            (fake, hello)
-        };
-        let (session, (fake, hello)) = tokio::join!(Session::connect(config), fake);
-        (session, fake, hello)
-    }
-
-    async fn connected() -> (Session, Fake) {
-        let (session, fake, _) = connect_fake(test_config, 1).await;
-        (session.unwrap(), fake)
-    }
 
     async fn wait_closed(session: &Session, within: Duration) {
         let mut state = session.state();
@@ -614,19 +534,6 @@ mod tests {
     async fn send_datagram(to: SocketAddr, bytes: &[u8]) {
         let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
         socket.send_to(bytes, to).await.unwrap();
-    }
-
-    async fn wait_state(
-        session: &Session,
-        within: Duration,
-        f: impl FnMut(&SessionState) -> bool,
-    ) -> SessionState {
-        let mut state = session.state();
-        let result = timeout(within, state.wait_for(f)).await;
-        match result {
-            Ok(Ok(state)) => state.clone(),
-            _ => panic!("state never matched; last: {:?}", *session.state().borrow()),
-        }
     }
 
     #[tokio::test]

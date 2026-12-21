@@ -50,7 +50,8 @@ impl TimeSyncEstimate {
     }
 }
 
-fn micros(duration: Duration) -> u64 {
+/// Whole microseconds, saturating.
+pub(crate) fn micros(duration: Duration) -> u64 {
     u64::try_from(duration.as_micros()).unwrap_or(u64::MAX)
 }
 

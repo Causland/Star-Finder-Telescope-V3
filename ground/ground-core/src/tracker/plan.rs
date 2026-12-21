@@ -37,8 +37,9 @@ impl Default for TrackerConfig {
 }
 
 pub fn validate(config: &TrackerConfig) -> Result<(), TrackError> {
-    if config.step.is_zero() {
-        return Err(TrackError::Config("step must be positive".into()));
+    // Points sit on a grid of whole microseconds.
+    if config.step < Duration::from_micros(1) {
+        return Err(TrackError::Config("step must be at least 1 µs".into()));
     }
     if config.refill_below >= config.lead {
         return Err(TrackError::Config(
@@ -191,6 +192,17 @@ mod tests {
     fn config_rejects_zero_step() {
         let config = TrackerConfig {
             step: Duration::ZERO,
+            ..TrackerConfig::default()
+        };
+        assert!(matches!(validate(&config), Err(TrackError::Config(_))));
+    }
+
+    #[test]
+    fn config_rejects_a_step_under_a_microsecond() {
+        let config = TrackerConfig {
+            step: Duration::from_nanos(999),
+            lead: Duration::from_micros(100),
+            refill_below: Duration::from_micros(50),
             ..TrackerConfig::default()
         };
         assert!(matches!(validate(&config), Err(TrackError::Config(_))));
