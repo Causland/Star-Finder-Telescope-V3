@@ -11,6 +11,7 @@
 #include "core/hw/pwm_output.hpp"
 #include "sim/clock.hpp"
 #include "sim/mount.hpp"
+#include "sim/time_source.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -25,9 +26,9 @@ class SimPwmOutput final : public core::PwmOutput
 {
 public:
   /// @param[in] mount the mount; must outlive the output.
-  /// @param[in] clock the telescope clock; must outlive the output.
+  /// @param[in] time the telescope time; must outlive the output.
   /// @param[in] axis the servo's axis.
-  SimPwmOutput(Mount& mount, const Clock& clock, core::AxisId axis);
+  SimPwmOutput(Mount& mount, const TimeSource& time, core::AxisId axis);
 
   /// @copydoc core::PwmOutput::setPulseUs
   void setPulseUs(uint32_t widthUs) override;
@@ -36,9 +37,9 @@ public:
   void stop() override;
 
 private:
-  Mount& m_mount;       ///< The mount.
-  const Clock& m_clock; ///< Telescope time.
-  core::AxisId m_axis;  ///< The servo's axis.
+  Mount& m_mount;           ///< The mount.
+  const TimeSource& m_time; ///< Telescope time.
+  core::AxisId m_axis;      ///< The servo's axis.
 };
 
 /// One servo's feedback signal, read from the simulated mount.
@@ -46,25 +47,37 @@ class SimPulseCapture final : public core::PulseCapture
 {
 public:
   /// @param[in] mount the mount; must outlive the capture.
-  /// @param[in] clock the telescope clock; must outlive the capture.
+  /// @param[in] time the telescope time; must outlive the capture.
   /// @param[in] axis the servo's axis.
-  SimPulseCapture(Mount& mount, const Clock& clock, core::AxisId axis);
+  SimPulseCapture(Mount& mount, const TimeSource& time, core::AxisId axis);
 
   /// @copydoc core::PulseCapture::latest
   [[nodiscard]] std::optional<core::PulseSample_t> latest() override;
 
 private:
-  Mount& m_mount;       ///< The mount.
-  const Clock& m_clock; ///< Telescope time.
-  core::AxisId m_axis;  ///< The servo's axis.
+  Mount& m_mount;           ///< The mount.
+  const TimeSource& m_time; ///< Telescope time.
+  core::AxisId m_axis;      ///< The servo's axis.
 };
 
-/// A limit switch that is never pressed: no mechanical ends are simulated yet.
-class OpenLimitSwitch final : public core::DigitalInput
+/// One limit switch at an end of an axis's travel, read from the simulated mount.
+class SimLimitSwitch final : public core::DigitalInput
 {
 public:
-  /// @return false.
+  /// @param[in] mount the mount; must outlive the switch.
+  /// @param[in] time the telescope time; must outlive the switch.
+  /// @param[in] axis the switch's axis.
+  /// @param[in] end the end of travel the switch is at.
+  SimLimitSwitch(Mount& mount, const TimeSource& time, core::AxisId axis, LimitEnd end);
+
+  /// @return true while the switch is pressed (see `Mount::limitSwitch`).
   [[nodiscard]] bool active() override;
+
+private:
+  Mount& m_mount;           ///< The mount.
+  const TimeSource& m_time; ///< Telescope time.
+  core::AxisId m_axis;      ///< The switch's axis.
+  LimitEnd m_end;           ///< The switch's end.
 };
 
 /// The tube's accelerometer, from the mount's true elevation, with no magnetometer.

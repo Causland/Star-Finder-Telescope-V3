@@ -83,12 +83,25 @@ constexpr core::Config_t DEFAULTS{
     .gps = {.staleTimeoutUs = 5'000'000},
 };
 
-/// The simulated mount: servos as the bench servo, the tube starting at 45° elevation, clear
-/// of the horizon limit.
+/// The simulated mount: servos as the bench servo (`sim::ServoParams_t`'s defaults match
+/// `AXIS_CONFIG`), gear ratio 1 as the config says, and the mechanical ends.
+///
+/// Elevation starts at 45°, clear of the IMU horizon limit (10°). Its low switch, at 3°, is
+/// the mechanical backstop below that limit, with the hard stop at 0° (the tube level); the
+/// high switch is at the zenith, 90°, with the stop 3° past it. 3° covers the coast after the
+/// firmware stops at a switch: at the 30 °/s elevation cap, under 2° with a 10 ms tick and the
+/// servo's 40 ms lag. Focus has 400° of travel, starts in the middle, and has a switch 10°
+/// inside each stop. Azimuth turns without limit.
 sim::MountParams_t mountParams()
 {
   sim::MountParams_t params{};
-  params.axes.at(core::EL).startDeg = 45.0;
+  sim::AxisParams_t& el{params.axes.at(core::EL)};
+  el.startDeg = 45.0;
+  el.low = {.stopDeg = 0.0, .switchDeg = 3.0};
+  el.high = {.stopDeg = 93.0, .switchDeg = 90.0};
+  sim::AxisParams_t& focus{params.axes.at(core::FOCUS)};
+  focus.low = {.stopDeg = -200.0, .switchDeg = -190.0};
+  focus.high = {.stopDeg = 200.0, .switchDeg = 190.0};
   return params;
 }
 
@@ -250,10 +263,10 @@ int main(int argc, char** argv)
   sim::SimPulseCapture azCapture{mount, clock, core::AxisId::AZ};
   sim::SimPulseCapture elCapture{mount, clock, core::AxisId::EL};
   sim::SimPulseCapture focusCapture{mount, clock, core::AxisId::FOCUS};
-  sim::OpenLimitSwitch elLow;
-  sim::OpenLimitSwitch elHigh;
-  sim::OpenLimitSwitch focusLow;
-  sim::OpenLimitSwitch focusHigh;
+  sim::SimLimitSwitch elLow{mount, clock, core::AxisId::EL, sim::LimitEnd::LOW};
+  sim::SimLimitSwitch elHigh{mount, clock, core::AxisId::EL, sim::LimitEnd::HIGH};
+  sim::SimLimitSwitch focusLow{mount, clock, core::AxisId::FOCUS, sim::LimitEnd::LOW};
+  sim::SimLimitSwitch focusHigh{mount, clock, core::AxisId::FOCUS, sim::LimitEnd::HIGH};
   sim::SimImu imu{mount, clock};
   sim::SilentByteStream gpsStream;
 

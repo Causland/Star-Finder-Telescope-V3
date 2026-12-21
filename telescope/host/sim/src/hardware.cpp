@@ -9,34 +9,40 @@
 namespace sim
 {
 
-SimPwmOutput::SimPwmOutput(Mount& mount, const Clock& clock, core::AxisId axis)
-    : m_mount{mount}, m_clock{clock}, m_axis{axis}
+SimPwmOutput::SimPwmOutput(Mount& mount, const TimeSource& time, core::AxisId axis)
+    : m_mount{mount}, m_time{time}, m_axis{axis}
 {
 }
 
 void SimPwmOutput::setPulseUs(uint32_t widthUs)
 {
-  m_mount.setPulseUs(m_clock.nowUs(), m_axis, widthUs);
+  m_mount.setPulseUs(m_time.nowUs(), m_axis, widthUs);
 }
 
 void SimPwmOutput::stop()
 {
-  m_mount.stopPulses(m_clock.nowUs(), m_axis);
+  m_mount.stopPulses(m_time.nowUs(), m_axis);
 }
 
-SimPulseCapture::SimPulseCapture(Mount& mount, const Clock& clock, core::AxisId axis)
-    : m_mount{mount}, m_clock{clock}, m_axis{axis}
+SimPulseCapture::SimPulseCapture(Mount& mount, const TimeSource& time, core::AxisId axis)
+    : m_mount{mount}, m_time{time}, m_axis{axis}
 {
 }
 
 std::optional<core::PulseSample_t> SimPulseCapture::latest()
 {
-  return m_mount.feedback(m_clock.nowUs(), m_axis);
+  return m_mount.feedback(m_time.nowUs(), m_axis);
 }
 
-bool OpenLimitSwitch::active()
+SimLimitSwitch::SimLimitSwitch(Mount& mount, const TimeSource& time, core::AxisId axis,
+                               LimitEnd end)
+    : m_mount{mount}, m_time{time}, m_axis{axis}, m_end{end}
 {
-  return false;
+}
+
+bool SimLimitSwitch::active()
+{
+  return m_mount.limitSwitch(m_time.nowUs(), m_axis, m_end);
 }
 
 SimImu::SimImu(Mount& mount, const Clock& clock) : m_mount{mount}, m_clock{clock} {}
