@@ -12,7 +12,9 @@
 #include "core/telemetry/telemetry.hpp"
 #include "sim/clock.hpp"
 #include "sim/file_settings_store.hpp"
+#include "sim/gps_stream.hpp"
 #include "sim/hardware.hpp"
+#include "sim/imu.hpp"
 #include "sim/mount.hpp"
 #include "sim/runtime.hpp"
 
@@ -90,6 +92,35 @@ sim::MountParams_t mountParams()
   sim::MountParams_t params{};
   params.axes.at(core::EL).startDeg = 45.0;
   return params;
+}
+
+/// The simulated IMU: a level base whose azimuth zero points 20° east of true north, the
+/// Earth's field of a mid-latitude site, a small hard-iron offset (the servo magnets), and
+/// small noise.
+sim::ImuParams_t imuParams()
+{
+  return {.baseHeadingDeg = 20.0,
+          .basePitchDeg = 0.0,
+          .baseRollDeg = 0.0,
+          .field = {.totalUT = 52.0, .inclinationDeg = 66.0, .declinationDeg = 6.0},
+          .accelBiasG = {},
+          .accelNoiseG = 0.002,
+          .magBiasUT = {.x = 2.0, .y = -1.5, .z = 1.0},
+          .magNoiseUT = 0.3,
+          .samplePeriodUs = 20'000,
+          .seed = 1};
+}
+
+/// The simulated GPS receiver: a generic mid-latitude site, first fix 5 s after startup.
+sim::GpsParams_t gpsParams()
+{
+  return {.latDeg = 40.0,
+          .lonDeg = -100.0,
+          .altM = 800.0,
+          .timeToFixUs = 5'000'000,
+          .neverFix = false,
+          .baud = 9600,
+          .rxBufferBytes = 1024};
 }
 
 /// Command-line options.
@@ -254,8 +285,8 @@ int main(int argc, char** argv)
   sim::OpenLimitSwitch elHigh;
   sim::OpenLimitSwitch focusLow;
   sim::OpenLimitSwitch focusHigh;
-  sim::SimImu imu{mount, clock};
-  sim::SilentByteStream gpsStream;
+  sim::SimImu imu{mount, clock, imuParams()};
+  sim::SimGpsStream gpsStream{clock, gpsParams()};
 
   core::Gps gps{config.current().gps, gpsStream};
   core::ControlLoop loop{config.current().control,
