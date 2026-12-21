@@ -1,0 +1,155 @@
+/// @file
+/// The simulator's execution model: the network loop and the control loop on two threads.
+
+#pragma once
+
+#include "core/config/config_store.hpp"
+#include "core/control/control_loop.hpp"
+#include "core/dispatch/command_dispatcher.hpp"
+#include "core/gps/gps.hpp"
+#include "core/link_state.hpp"
+#include "core/reject_reason.hpp"
+#include "core/telemetry/telemetry.hpp"
+#include "runtime/command_server.hpp"
+#include "runtime/control_runner.hpp"
+#include "runtime/network_loop.hpp"
+#include "runtime/telemetry_publisher.hpp"
+#include "runtime/udp_sender.hpp"
+#include "sim/bounded_queue.hpp"
+#include "sim/clock.hpp"
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <mutex>
+#include <optional>
+#include <span>
+#include <thread>
+
+namespace sim
+{
+
+/// What the simulator adds to each control tick. Both methods run on the control thread.
+class ControlHooks
+{
+public:
+  ControlHooks() = default;
+  ControlHooks(const ControlHooks&) = delete;
+  ControlHooks& operator=(const ControlHooks&) = delete;
+  ControlHooks(ControlHooks&&) = delete;
+  ControlHooks& operator=(ControlHooks&&) = delete;
+
+  /// Gather this tick's inputs from outside the tick.
+  ///
+  /// @param[in] nowUs the tick's time, in µs.
+  /// @param[in] link the command link's state after the network thread's latest pass.
+  ///
+  /// @return the tick's inputs.
+  virtual core::TickInputs_t inputs(uint64_t nowUs, core::LinkState link) = 0;
+
+  /// Observe a finished tick.
+  ///
+  /// @param[in] snapshot the snapshot the tick published.
+  /// @param[in] results the tick's results, local and network alike.
+  virtual void ticked(const core::ControlSnapshot_t& snapshot,
+                      std::span<const core::IntentResult_t> results) = 0;
+
+protected:
+  ~ControlHooks() = default;
+};
+
+/// Where the runtime listens and sends.
+struct RuntimePorts_t
+{
+  uint16_t command{runtime::COMMAND_PORT};     ///< TCP port of the command channel; 0 picks one.
+  uint16_t telemetry{runtime::TELEMETRY_PORT}; ///< UDP port on the client that gets telemetry.
+};
+
+/// Runs the command link and the control loop as one thread each: the host counterpart of
+/// `esp32::Runtime`, with the same loops and the same handoffs.
+///
+/// The network thread runs `runtime::NetworkLoop`, then steps the GPS and sends telemetry; the
+/// control thread runs the control loop at 100 Hz through `runtime::ControlRunner`. Intents
+/// cross to the control thread in one bounded queue and results of network requests come back
+/// in another; the link state is an atomic; each tick's snapshot crosses under a mutex.
+class Runtime
+{
+public:
+  /// Describe the runtime; nothing runs until `start`.
+  ///
+  /// @param[in] clock the telescope clock.
+  /// @param[in] loop the control loop; used only by the control thread from `start` on.
+  /// @param[in] hooks the tick hooks.
+  /// @param[in] dispatcher the request handler; used only by the network thread.
+  /// @param[in] telemetry paces and builds the telemetry messages; network thread only.
+  /// @param[in] config the config store; its boot-time network values are read here, then it is
+  ///            used only by the network thread.
+  /// @param[in] gps the GPS; used only by the network thread.
+  /// @param[in] ports where to listen and send.
+  ///
+  /// All references must outlive the runtime.
+  Runtime(const Clock& clock, core::ControlLoop& loop, ControlHooks& hooks,
+          core::CommandDispatcher& dispatcher, core::Telemetry& telemetry,
+          core::ConfigStore& config, core::Gps& gps, RuntimePorts_t ports);
+  Runtime(const Runtime&) = delete;
+  Runtime& operator=(const Runtime&) = delete;
+  Runtime(Runtime&&) = delete;
+  Runtime& operator=(Runtime&&) = delete;
+  /// Stops the threads if they still run.
+  ~Runtime();
+
+  /// Listen for the command client, open the UDP socket, and start both threads. Call once.
+  ///
+  /// @return nothing, or the `errno` of the failing socket call; no thread starts then.
+  [[nodiscard]] std::expected<void, int> start();
+
+  /// Ask both threads to finish their current pass, and wait for them.
+  void stop();
+
+  /// @return the TCP port the command channel listens on (0 before `start`).
+  [[nodiscard]] uint16_t commandPort() const;
+
+private:
+  /// Results waiting for the network thread; one request is in flight at a time.
+  static constexpr std::size_t RESULT_QUEUE_DEPTH{4};
+
+  /// Intents waiting for the control thread, as on the ESP32.
+  static constexpr std::size_t INTENT_QUEUE_DEPTH{16};
+
+  /// The network thread's loop; returns once `m_stopping` is set.
+  void runNetwork();
+
+  /// The control thread's loop; returns once `m_stopping` is set.
+  void runControl();
+
+  /// Send a telemetry message if one is due.
+  ///
+  /// @param[in] nowUs the current telescope time, in µs.
+  void publishTelemetry(uint64_t nowUs);
+
+  const Clock& m_clock;                    ///< Telescope time.
+  core::ControlLoop& m_loop;               ///< The control loop; control thread only.
+  ControlHooks& m_hooks;                   ///< Tick hooks; control thread only.
+  core::CommandDispatcher& m_dispatcher;   ///< Request handling; network thread only.
+  core::Gps& m_gps;                        ///< The GPS receiver; network thread only.
+  RuntimePorts_t m_ports;                  ///< Where to listen and send.
+  runtime::CommandServer m_server;         ///< Socket shell; network thread only.
+  runtime::NetworkLoop m_network;          ///< The command link; network thread only.
+  runtime::UdpSender m_sender;             ///< UDP socket; network thread only.
+  runtime::TelemetryPublisher m_publisher; ///< Telemetry stream; network thread only.
+  runtime::ControlRunner m_runner;         ///< Feeds intents to the loop; control thread only.
+  BoundedQueue<core::Intent_t, INTENT_QUEUE_DEPTH> m_intents;         ///< To the control thread.
+  BoundedQueue<core::IntentResult_t, RESULT_QUEUE_DEPTH> m_results;   ///< To the network thread.
+  std::atomic<core::LinkState> m_link{core::LinkState::DISCONNECTED}; ///< Latest link state.
+  std::atomic<bool> m_stopping; ///< Set by `stop`; both threads return when they see it.
+
+  std::mutex m_snapshotLock;                                  ///< Guards `m_published`.
+  std::optional<core::ControlSnapshot_t> m_published;         ///< Last tick's snapshot.
+  std::optional<core::ControlSnapshot_t> m_telemetrySnapshot; ///< Network thread's copy.
+
+  std::thread m_networkThread; ///< Runs `runNetwork`.
+  std::thread m_controlThread; ///< Runs `runControl`.
+};
+
+} // namespace sim

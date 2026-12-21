@@ -3,7 +3,7 @@
 #
 # Contents:
 #   test/  unit tests for components/core (GoogleTest)
-#   sim/   platform_sim + telescope-sim executable (added with the simulator)
+#   sim/   platform_sim + telescope-sim executable
 cmake_minimum_required(VERSION 3.25)
 project(telescope_host LANGUAGES C CXX)
 
@@ -24,3 +24,5 @@ add_subdirectory(../components/runtime runtime)
 
 enable_testing()
 add_subdirectory(test)
+
+add_subdirectory(sim)

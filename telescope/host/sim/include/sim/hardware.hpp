@@ -1,0 +1,91 @@
+/// @file
+/// The core's hardware interfaces, implemented on the simulated mount.
+
+#pragma once
+
+#include "core/axis_id.hpp"
+#include "core/hw/byte_stream.hpp"
+#include "core/hw/digital_input.hpp"
+#include "core/hw/imu_sensor.hpp"
+#include "core/hw/pulse_capture.hpp"
+#include "core/hw/pwm_output.hpp"
+#include "sim/clock.hpp"
+#include "sim/mount.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <span>
+
+namespace sim
+{
+
+/// One servo's pulse output, driving the simulated mount.
+class SimPwmOutput final : public core::PwmOutput
+{
+public:
+  /// @param[in] mount the mount; must outlive the output.
+  /// @param[in] axis the servo's axis.
+  SimPwmOutput(Mount& mount, core::AxisId axis);
+
+  /// @copydoc core::PwmOutput::setPulseUs
+  void setPulseUs(uint32_t widthUs) override;
+
+  /// @copydoc core::PwmOutput::stop
+  void stop() override;
+
+private:
+  Mount& m_mount;      ///< The mount.
+  core::AxisId m_axis; ///< The servo's axis.
+};
+
+/// One servo's feedback signal, read from the simulated mount.
+class SimPulseCapture final : public core::PulseCapture
+{
+public:
+  /// @param[in] mount the mount; must outlive the capture.
+  /// @param[in] axis the servo's axis.
+  SimPulseCapture(Mount& mount, core::AxisId axis);
+
+  /// @copydoc core::PulseCapture::latest
+  [[nodiscard]] std::optional<core::PulseSample_t> latest() override;
+
+private:
+  Mount& m_mount;      ///< The mount.
+  core::AxisId m_axis; ///< The servo's axis.
+};
+
+/// A limit switch that is never pressed: no mechanical ends are simulated yet.
+class OpenLimitSwitch final : public core::DigitalInput
+{
+public:
+  /// @return false.
+  [[nodiscard]] bool active() override;
+};
+
+/// The tube's accelerometer, from the mount's true elevation, with no magnetometer.
+///
+/// A reading is taken at each call. With the tube at elevation e, gravity's reaction (1 g up)
+/// in the tube frame is (sin e, 0, cos e): x along the tube, y along the elevation axis.
+class SimImu final : public core::ImuSensor
+{
+public:
+  /// @param[in] mount the mount; must outlive the IMU.
+  explicit SimImu(Mount& mount);
+
+  /// @copydoc core::ImuSensor::read
+  [[nodiscard]] std::optional<core::ImuSample_t> read() override;
+
+private:
+  Mount& m_mount; ///< The mount.
+};
+
+/// A serial line with nothing on it: no GPS receiver is simulated yet.
+class SilentByteStream final : public core::ByteStream
+{
+public:
+  /// @return 0.
+  [[nodiscard]] std::size_t read(std::span<std::byte> out) override;
+};
+
+} // namespace sim

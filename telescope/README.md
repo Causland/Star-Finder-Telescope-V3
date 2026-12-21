@@ -22,7 +22,7 @@ telescope/
     proto/              nanopb code generated from ../proto/*.proto, plus the nanopb runtime
   host/                 Plain-CMake host build (Linux), never seen by idf.py
     test/               Unit tests for core (GoogleTest)
-    sim/                Simulated platform + telescope-sim (added with the simulator)
+    sim/                Simulated platform + telescope-sim
   bench/servo/          Standalone ESP-IDF app: one servo on the real drivers + core::Axis
   bench/control/        Standalone ESP-IDF app: core::ControlLoop on the real drivers
   bench/common/         Code the bench apps share: servo config and drivers, console, CSV output
@@ -40,7 +40,7 @@ Two builds share `components/core`, `components/runtime` and `components/proto`:
 | Build | Command | Contents |
 | --- | --- | --- |
 | ESP-IDF | `idf.py build` | `main` + `core` + `proto` + `platform_esp32` → firmware image |
-| Host | `cmake -S host -B build/host` | `core` + `proto` + unit tests (+ `telescope-sim` later) |
+| Host | `cmake -S host -B build/host` | `core` + `runtime` + `proto` + unit tests + `telescope-sim` |
 
 ESP-IDF requires `main/` (the default entry component) and scans `components/`
 automatically. It has no requirement for a `test/` directory; its test conventions
@@ -124,6 +124,20 @@ ctest --test-dir build/host --output-on-failure
 ```
 
 GoogleTest is downloaded by CMake on first configure.
+
+### Simulator
+
+The host build also produces `telescope-sim`: the firmware core and runtime on simulated
+hardware, serving the command link on TCP port 8000 and telemetry over UDP like the telescope.
+It keeps the saved config in a file (`telescope-sim-settings.bin` in the working directory, or
+`--settings FILE`), so a restart is a reboot that keeps it.
+
+```bash
+build/host/sim/telescope-sim [--settings FILE] [--port TCP_PORT] [--telemetry-port UDP_PORT]
+python3 tools/link_client.py --host 127.0.0.1 --motion --telemetry 5
+```
+
+Stop it with Ctrl-C. Telemetry reaches a client on the same machine, WSL included.
 
 ## Configuration
 
