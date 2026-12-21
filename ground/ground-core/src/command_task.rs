@@ -111,6 +111,7 @@ impl CommandTask {
                         }
                         Err(error) => {
                             let reason = error.to_string();
+                            self.stop_telemetry().await;
                             self.publish_closed(&reason);
                             let _ = reply.send(Err(error));
                             break reason;
@@ -129,12 +130,8 @@ impl CommandTask {
                 }
             }
         };
+        self.stop_telemetry().await;
         self.publish_closed(&reason);
-        if let Some(task) = self.stop_on_close.take() {
-            task.abort();
-            // Wait until it is gone, so its socket is closed when `close()` returns.
-            let _ = task.await;
-        }
         commands.close();
         while let Some((_, reply)) = commands.recv().await {
             let _ = reply.send(Err(SessionError::Closed {
@@ -155,6 +152,15 @@ impl CommandTask {
             Ok(_) => Some("the telescope sent data with no request outstanding".into()),
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => None,
             Err(error) => Some(format!("i/o error: {error}")),
+        }
+    }
+
+    /// Stops the telemetry task and waits until it is gone, so its socket is free before
+    /// anyone learns the session closed (a caller may reconnect at once).
+    async fn stop_telemetry(&mut self) {
+        if let Some(task) = self.stop_on_close.take() {
+            task.abort();
+            let _ = task.await;
         }
     }
 

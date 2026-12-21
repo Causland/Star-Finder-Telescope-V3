@@ -136,7 +136,12 @@ impl Session {
     /// TCP connection.
     pub async fn connect(config: SessionConfig) -> Result<Session, SessionError> {
         let telemetry_socket = match config.telemetry {
-            TelemetryBind::Addr(addr) => UdpSocket::bind(addr).await?,
+            TelemetryBind::Addr(addr) => UdpSocket::bind(addr).await.map_err(|error| {
+                std::io::Error::new(
+                    error.kind(),
+                    format!("cannot bind the telemetry socket {addr}: {error}"),
+                )
+            })?,
             TelemetryBind::Socket(socket) => {
                 socket.set_nonblocking(true)?;
                 UdpSocket::from_std(socket)?
@@ -248,7 +253,10 @@ impl Session {
         self.telemetry_addr
     }
 
-    /// Closes the link for every clone and waits for the command task to finish.
+    /// Closes the link for every clone and waits for the command task to finish; the
+    /// telemetry socket is free when this returns. Dropping the last clone also closes the
+    /// session, but without waiting: to reconnect on the same telemetry port, `close()`
+    /// first.
     pub async fn close(self) {
         self.shared.shutdown.notify_one();
         let handle = self.shared.command_task.lock().unwrap().take();
@@ -624,11 +632,17 @@ mod tests {
         let mut config = test_config(listener.local_addr().unwrap());
         config.telemetry = TelemetryBind::Addr(taken.local_addr().unwrap());
         let result = Session::connect(config).await;
-        assert!(
-            matches!(result, Err(SessionError::Io(_))),
-            "{:?}",
-            result.err()
-        );
+        let port = taken.local_addr().unwrap().port().to_string();
+        match result {
+            Err(error @ SessionError::Io(_)) => {
+                let message = error.to_string();
+                assert!(
+                    message.contains("telemetry") && message.contains(&port),
+                    "bind error does not name the telemetry bind: {message}"
+                );
+            }
+            other => panic!("expected Io, got {:?}", other.err()),
+        }
         assert!(
             timeout(Duration::from_millis(100), listener.accept())
                 .await
@@ -666,6 +680,34 @@ mod tests {
             .await
             .expect("telemetry socket still bound after close");
         assert_eq!(state.borrow().telemetry_count, 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn telemetry_socket_is_free_once_closed_is_published() {
+        for attempt in 0..20 {
+            let (session, fake) = connected().await;
+            let addr = session.telemetry_addr();
+            drop(fake);
+            wait_closed(&session, Duration::from_secs(1)).await;
+            if let Err(error) = tokio::net::UdpSocket::bind(addr).await {
+                panic!("attempt {attempt}: telemetry socket still bound after Closed: {error}");
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn telemetry_socket_is_free_when_a_request_fails() {
+        for attempt in 0..5 {
+            let (session, _fake) = connected().await;
+            let addr = session.telemetry_addr();
+            let result = session
+                .request(request::Command::ClearFault(ClearFault {}))
+                .await;
+            assert!(matches!(result, Err(SessionError::Timeout)), "{result:?}");
+            if let Err(error) = tokio::net::UdpSocket::bind(addr).await {
+                panic!("attempt {attempt}: telemetry socket still bound after the error: {error}");
+            }
+        }
     }
 
     #[tokio::test]
