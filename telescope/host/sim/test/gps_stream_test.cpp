@@ -87,6 +87,9 @@ public:
   /// @return the GPS's fix after the last step.
   [[nodiscard]] const std::optional<core::GpsFix_t>& fix() const { return m_gps.fix(); }
 
+  /// @return the receiver.
+  [[nodiscard]] sim::GpsModel& model() { return m_model; }
+
 private:
   sim::GpsModel m_model; ///< The receiver.
   ModelStream m_stream;  ///< Its bytes.
@@ -145,6 +148,45 @@ TEST(SimGps, NeverFixStaysWithoutAFix)
   harness.runUntil(30 * SECOND_US);
 
   EXPECT_EQ(harness.fix(), std::nullopt);
+}
+
+TEST(SimGps, FixEnabledAtRunTimeFixesANeverFixReceiver)
+{
+  sim::GpsParams_t params{PARAMS};
+  params.neverFix = true;
+  GpsHarness harness{params};
+  harness.runUntil(10 * SECOND_US);
+  ASSERT_EQ(harness.fix(), std::nullopt);
+
+  harness.model().setFixEnabled(true);
+  harness.runUntil(12 * SECOND_US);
+
+  EXPECT_NE(harness.fix(), std::nullopt);
+}
+
+TEST(SimGps, FixDisabledAtRunTimeLosesTheFix)
+{
+  GpsHarness harness{PARAMS};
+  harness.runUntil(10 * SECOND_US);
+  ASSERT_NE(harness.fix(), std::nullopt);
+
+  harness.model().setFixEnabled(false);
+  // The last fix goes stale after the firmware's 5 s timeout at the latest.
+  harness.runUntil(17 * SECOND_US);
+
+  EXPECT_EQ(harness.fix(), std::nullopt);
+}
+
+TEST(GpsModel, FixedAtFollowsTheTimeToFixAndTheFixSwitch)
+{
+  sim::GpsModel model{PARAMS, UTC_AT_ZERO_MS};
+
+  EXPECT_FALSE(model.fixedAt(PARAMS.timeToFixUs - 1));
+  EXPECT_TRUE(model.fixedAt(PARAMS.timeToFixUs));
+  model.setFixEnabled(false);
+  EXPECT_FALSE(model.fixedAt(PARAMS.timeToFixUs));
+  model.setFixEnabled(true);
+  EXPECT_TRUE(model.fixedAt(PARAMS.timeToFixUs));
 }
 
 TEST(GpsModel, SendsSentencesBeforeTheFix)

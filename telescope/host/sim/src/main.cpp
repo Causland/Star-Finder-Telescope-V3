@@ -15,9 +15,14 @@
 #include "sim/gps_stream.hpp"
 #include "sim/hardware.hpp"
 #include "sim/imu.hpp"
+#include "sim/key_value_file.hpp"
 #include "sim/mount.hpp"
 #include "sim/runtime.hpp"
+#include "sim/scenario.hpp"
+#include "sim/scenario_runner.hpp"
 #include "sim/truth_publisher.hpp"
+
+#include <unistd.h>
 
 #include <charconv>
 #include <csignal>
@@ -30,6 +35,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace
 {
@@ -86,57 +92,6 @@ constexpr core::Config_t DEFAULTS{
     .gps = {.staleTimeoutUs = 5'000'000},
 };
 
-/// The simulated mount: servos as the bench servo (`sim::ServoParams_t`'s defaults match
-/// `AXIS_CONFIG`), gear ratio 1 as the config says, and the mechanical ends.
-///
-/// Elevation starts at 45°, clear of the IMU horizon limit (10°). Its low switch, at 3°, is
-/// the mechanical backstop below that limit, with the hard stop at 0° (the tube level); the
-/// high switch is at the zenith, 90°, with the stop 3° past it. 3° covers the coast after the
-/// firmware stops at a switch: at the 30 °/s elevation cap, under 2° with a 10 ms tick and the
-/// servo's 40 ms lag. Focus has 400° of travel, starts in the middle, and has a switch 10°
-/// inside each stop. Azimuth turns without limit.
-sim::MountParams_t mountParams()
-{
-  sim::MountParams_t params{};
-  sim::AxisParams_t& el{params.axes.at(core::EL)};
-  el.startDeg = 45.0;
-  el.low = {.stopDeg = 0.0, .switchDeg = 3.0};
-  el.high = {.stopDeg = 93.0, .switchDeg = 90.0};
-  sim::AxisParams_t& focus{params.axes.at(core::FOCUS)};
-  focus.low = {.stopDeg = -200.0, .switchDeg = -190.0};
-  focus.high = {.stopDeg = 200.0, .switchDeg = 190.0};
-  return params;
-}
-
-/// The simulated IMU: a level base whose azimuth zero points 20° east of true north, the
-/// Earth's field of a mid-latitude site, a small hard-iron offset (the servo magnets), and
-/// small noise.
-sim::ImuParams_t imuParams()
-{
-  return {.baseHeadingDeg = 20.0,
-          .basePitchDeg = 0.0,
-          .baseRollDeg = 0.0,
-          .field = {.totalUT = 52.0, .inclinationDeg = 66.0, .declinationDeg = 6.0},
-          .accelBiasG = {},
-          .accelNoiseG = 0.002,
-          .magBiasUT = {.x = 2.0, .y = -1.5, .z = 1.0},
-          .magNoiseUT = 0.3,
-          .samplePeriodUs = 20'000,
-          .seed = 1};
-}
-
-/// The simulated GPS receiver: a generic mid-latitude site, first fix 5 s after startup.
-sim::GpsParams_t gpsParams()
-{
-  return {.latDeg = 40.0,
-          .lonDeg = -100.0,
-          .altM = 800.0,
-          .timeToFixUs = 5'000'000,
-          .neverFix = false,
-          .baud = 9600,
-          .rxBufferBytes = 1024};
-}
-
 /// UDP port on 127.0.0.1 that gets the truth channel when `--truth-port` is not given.
 constexpr uint16_t DEFAULT_TRUTH_PORT{8002};
 
@@ -146,12 +101,13 @@ struct Options_t
   std::string settingsPath{DEFAULT_SETTINGS}; ///< The settings file.
   sim::RuntimePorts_t ports;                  ///< Where to listen and send.
   uint16_t truthPort{DEFAULT_TRUTH_PORT};     ///< UDP port of the truth channel; 0 disables it.
+  std::optional<std::string> scenarioPath;    ///< The scenario file, or none for the defaults.
 };
 
 /// Print the usage line.
 void usage()
 {
-  (void)std::fputs("usage: telescope-sim [--settings FILE] [--port TCP_PORT] "
+  (void)std::fputs("usage: telescope-sim [--settings FILE] [--scenario FILE] [--port TCP_PORT] "
                    "[--telemetry-port UDP_PORT] [--truth-port UDP_PORT]\n",
                    stderr);
 }
@@ -190,6 +146,11 @@ std::optional<Options_t> parseOptions(std::span<char*> args)
       options.settingsPath = value;
       continue;
     }
+    if (name == "--scenario")
+    {
+      options.scenarioPath = value;
+      continue;
+    }
     const std::optional<uint16_t> port{parsePort(value)};
     if (!port)
     {
@@ -216,6 +177,34 @@ std::optional<Options_t> parseOptions(std::span<char*> args)
     }
   }
   return options;
+}
+
+/// @param[in] path the scenario file, or none.
+/// @return the default scenario with the file applied, or none (after printing why) if the file
+///         cannot be read or is not understood.
+std::optional<sim::Scenario_t> loadScenario(const std::optional<std::string>& path)
+{
+  if (!path)
+  {
+    return sim::defaultScenario();
+  }
+  const auto scenario{sim::readKeyValueFile(*path).and_then(
+      [](const std::vector<sim::KeyValue_t>& entries)
+      { return sim::applyKeyValues(sim::defaultScenario(), entries); })};
+  if (!scenario)
+  {
+    if (scenario.error().line == 0)
+    {
+      (void)std::fprintf(stderr, "scenario: %s\n", scenario.error().what.c_str());
+    }
+    else
+    {
+      (void)std::fprintf(stderr, "scenario: line %zu: %s\n", scenario.error().line,
+                         scenario.error().what.c_str());
+    }
+    return std::nullopt;
+  }
+  return *scenario;
 }
 
 /// Name of a mode, for logging.
@@ -272,6 +261,11 @@ int main(int argc, char** argv)
   {
     return 2;
   }
+  const std::optional<sim::Scenario_t> scenario{loadScenario(options->scenarioPath)};
+  if (!scenario)
+  {
+    return 2;
+  }
 
   // Block the stop signals before any thread starts, so every thread inherits the mask and
   // only `sigwait` below receives them.
@@ -282,6 +276,10 @@ int main(int argc, char** argv)
   pthread_sigmask(SIG_BLOCK, &stopSignals, nullptr);
 
   (void)std::printf("telescope-sim %s\n", VERSION);
+  if (options->scenarioPath)
+  {
+    (void)std::printf("scenario: %s\n", options->scenarioPath->c_str());
+  }
 
   const sim::Clock clock;
   sim::FileSettingsStore settings{options->settingsPath};
@@ -296,7 +294,7 @@ int main(int argc, char** argv)
     (void)std::printf("config: %s\n", core::sourceName(config.snapshot().source));
   }
 
-  sim::Mount mount{mountParams()};
+  sim::Mount mount{scenario->mount};
   sim::SimPwmOutput azPwm{mount, clock, core::AxisId::AZ};
   sim::SimPwmOutput elPwm{mount, clock, core::AxisId::EL};
   sim::SimPwmOutput focusPwm{mount, clock, core::AxisId::FOCUS};
@@ -307,8 +305,8 @@ int main(int argc, char** argv)
   sim::SimLimitSwitch elHigh{mount, clock, core::AxisId::EL, sim::LimitEnd::HIGH};
   sim::SimLimitSwitch focusLow{mount, clock, core::AxisId::FOCUS, sim::LimitEnd::LOW};
   sim::SimLimitSwitch focusHigh{mount, clock, core::AxisId::FOCUS, sim::LimitEnd::HIGH};
-  sim::SimImu imu{mount, clock, imuParams()};
-  sim::SimGpsStream gpsStream{clock, gpsParams()};
+  sim::SimImu imu{mount, clock, scenario->imu};
+  sim::SimGpsStream gpsStream{clock, scenario->gps};
 
   core::Gps gps{config.current().gps, gpsStream};
   core::ControlLoop loop{config.current().control,
@@ -335,7 +333,7 @@ int main(int argc, char** argv)
   std::optional<sim::TruthPublisher> truth;
   if (options->truthPort != 0)
   {
-    truth.emplace(clock, mount, options->truthPort);
+    truth.emplace(clock, mount, scenario->imu, gpsStream, options->truthPort);
     if (const std::expected<void, int> started{truth->start()}; !started)
     {
       (void)std::fprintf(stderr, "cannot start the truth channel: %s\n",
@@ -347,9 +345,18 @@ int main(int argc, char** argv)
   }
   (void)std::fflush(stdout);
 
+  // Scenario events and fault commands on standard input, from here on. Run in the background
+  // of a shell, reading the terminal would stop the simulator (SIGTTIN); ignored, the read
+  // fails instead and the runner stops reading.
+  (void)std::signal(SIGTTIN, SIG_IGN);
+  sim::ScenarioRunner scenarioRunner{clock,        mount,  gpsStream, scenario->events,
+                                     STDIN_FILENO, stdout, stderr};
+  scenarioRunner.start();
+
   int signal{};
   sigwait(&stopSignals, &signal);
   (void)std::printf("stopping (%s)\n", signal == SIGINT ? "SIGINT" : "SIGTERM");
+  scenarioRunner.stop();
   if (truth)
   {
     truth->stop();

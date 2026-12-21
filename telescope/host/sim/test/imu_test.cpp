@@ -116,6 +116,33 @@ TEST(ImuModel, LevelBaseTubeElevationIsTheElevationAxisAngle)
   }
 }
 
+TEST(ImuModel, LevelBaseTubeAzimuthIsTheHeadingPlusTheAzimuthAxisAngle)
+{
+  const sim::ImuModel model{paramsWith([](sim::ImuParams_t& p) { p.baseHeadingDeg = 20.0; })};
+
+  EXPECT_NEAR(model.tubeAzimuthDeg(0.0, 30.0), 20.0, 1e-9);
+  EXPECT_NEAR(model.tubeAzimuthDeg(90.0, 10.0), 110.0, 1e-9);
+  EXPECT_NEAR(model.tubeAzimuthDeg(-30.0, 45.0), 350.0, 1e-9);
+  EXPECT_NEAR(model.tubeAzimuthDeg(400.0, 0.0), 60.0, 1e-9);
+}
+
+TEST(ImuModel, TiltedBaseTubeAzimuthOnTheBaseFrameAxes)
+{
+  // Pitched forward side up: pointing forward or back, the tube stays in the vertical plane
+  // through forward, so its azimuth is the heading or its opposite.
+  const sim::ImuModel model{paramsWith(
+      [](sim::ImuParams_t& p)
+      {
+        p.baseHeadingDeg = 20.0;
+        p.basePitchDeg = 5.0;
+      })};
+
+  EXPECT_NEAR(model.tubeAzimuthDeg(0.0, 20.0), 20.0, 1e-9);
+  EXPECT_NEAR(model.tubeAzimuthDeg(180.0, 20.0), 200.0, 1e-9);
+  // Past the zenith (88° on the axis plus the 5° pitch), the sky end points backward.
+  EXPECT_NEAR(model.tubeAzimuthDeg(0.0, 88.0), 200.0, 1e-9);
+}
+
 TEST(ImuModel, LevelBaseAccelDoesNotDependOnAzimuth)
 {
   const sim::ImuModel model{paramsWith([](sim::ImuParams_t& p) { p.baseHeadingDeg = 33.0; })};

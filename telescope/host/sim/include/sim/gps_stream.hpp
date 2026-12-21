@@ -55,6 +55,16 @@ public:
   /// @return the sentences sent at the start of that second, with line ends.
   [[nodiscard]] std::string sentences(int64_t utcUnixSec, bool fixed) const;
 
+  /// Turn the receiver's fix off or back on from now on, as `GpsParams_t::neverFix` does: the
+  /// next second's sentences report it (a fix also needs the time to fix to have passed).
+  ///
+  /// @param[in] enabled false for no fix from now on, true to allow it again.
+  void setFixEnabled(bool enabled);
+
+  /// @param[in] nowUs a telescope time, in µs.
+  /// @return whether sentences sent at that time report a fix.
+  [[nodiscard]] bool fixedAt(uint64_t nowUs) const;
+
 private:
   /// Move every byte that has arrived by a time into the receive buffer.
   ///
@@ -85,6 +95,12 @@ public:
 
   /// @copydoc core::ByteStream::read
   [[nodiscard]] std::size_t read(std::span<std::byte> out) override;
+
+  /// @copydoc GpsModel::setFixEnabled
+  void setFixEnabled(bool enabled);
+
+  /// @return whether the receiver has a fix now: sentences sent from now on report one.
+  [[nodiscard]] bool hasFix();
 
 private:
   const Clock& m_clock; ///< Telescope time.

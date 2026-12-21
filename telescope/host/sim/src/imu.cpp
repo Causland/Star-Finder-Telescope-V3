@@ -146,6 +146,14 @@ double ImuModel::tubeElevationDeg(double azDeg, double elDeg) const
   return std::asin(sine) * 180.0 / std::numbers::pi;
 }
 
+double ImuModel::tubeAzimuthDeg(double azDeg, double elDeg) const
+{
+  const core::Vec3_t sky{tubeInWorld(m_params, azDeg, elDeg).x};
+  // World x is east and y north, so atan2(east, north) is the heading clockwise from north.
+  const double headingDeg{std::atan2(sky.x, sky.y) * 180.0 / std::numbers::pi};
+  return headingDeg < 0.0 ? headingDeg + 360.0 : headingDeg;
+}
+
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): a time, then two angles; named.
 core::ImuSample_t ImuModel::sample(uint64_t atUs, double azDeg, double elDeg)
 {

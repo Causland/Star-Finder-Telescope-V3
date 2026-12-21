@@ -115,22 +115,27 @@ void appendAxis(std::string& out, std::string_view key, const AxisTruth_t& axis)
 
 } // namespace
 
-std::string truthJson(const MountTruth_t& truth)
+std::string truthJson(const SimTruth_t& truth)
 {
-  std::string out{std::format("{{\"t_us\":{}", truth.atUs)};
+  std::string out{std::format("{{\"t_us\":{}", truth.mount.atUs)};
+  out += ',';
+  appendNumber(out, "tube_az_deg", truth.tubeAzDeg);
+  out += ',';
+  appendNumber(out, "tube_el_deg", truth.tubeElDeg);
+  out += ',';
+  appendBool(out, "gps_fix", truth.gpsFix);
   for (std::size_t axis{}; axis < core::AXIS_COUNT; ++axis)
   {
     out += ',';
-    appendAxis(out, AXIS_KEYS.at(axis), truth.axes.at(axis));
+    appendAxis(out, AXIS_KEYS.at(axis), truth.mount.axes.at(axis));
   }
-  // True sky pointing goes here once the simulator models the base orientation (location,
-  // heading, tilt): until then the true pointing is the true az/el axis angles above.
   out += '}';
   return out;
 }
 
-TruthPublisher::TruthPublisher(const Clock& clock, Mount& mount, uint16_t port, double rateHz)
-    : m_clock{clock}, m_mount{mount}, m_port{port},
+TruthPublisher::TruthPublisher(const Clock& clock, Mount& mount, const ImuParams_t& imu,
+                               SimGpsStream& gps, uint16_t port, double rateHz)
+    : m_clock{clock}, m_mount{mount}, m_imu{imu}, m_gps{gps}, m_port{port},
       m_periodUs{static_cast<uint64_t>(std::llround(US_PER_SEC / rateHz))}
 {
   assert(port != 0 && rateHz > 0.0 && m_periodUs > 0);
@@ -167,7 +172,13 @@ void TruthPublisher::run()
   uint64_t nextUs{m_clock.nowUs()};
   while (!m_stopping.load())
   {
-    const std::string json{truthJson(m_mount.truth(m_clock.nowUs()))};
+    const MountTruth_t mount{m_mount.truth(m_clock.nowUs())};
+    const double azDeg{mount.axes.at(core::AZ).axisDeg};
+    const double elDeg{mount.axes.at(core::EL).axisDeg};
+    const std::string json{truthJson({.mount = mount,
+                                      .tubeAzDeg = m_imu.tubeAzimuthDeg(azDeg, elDeg),
+                                      .tubeElDeg = m_imu.tubeElevationDeg(azDeg, elDeg),
+                                      .gpsFix = m_gps.hasFix()})};
     m_sender.send(INADDR_LOOPBACK, m_port, std::as_bytes(std::span{json}));
 
     nextUs += m_periodUs;

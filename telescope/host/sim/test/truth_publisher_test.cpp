@@ -3,6 +3,8 @@
 
 #include "core/axis_id.hpp"
 #include "sim/clock.hpp"
+#include "sim/gps_stream.hpp"
+#include "sim/imu.hpp"
 #include "sim/mount.hpp"
 #include "sim/truth_publisher.hpp"
 
@@ -15,10 +17,14 @@
 #include <unistd.h>
 
 #include <array>
+#include <charconv>
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <limits>
+#include <memory>
 #include <string>
+#include <string_view>
 
 namespace
 {
@@ -26,8 +32,26 @@ namespace
 using ::testing::HasSubstr;
 using ::testing::StartsWith;
 
-/// A truth with a distinct value in every field.
-sim::MountTruth_t sampleTruth()
+/// @param[in] json a truth datagram.
+/// @param[in] key a top-level key with a number value.
+/// @return the number, or NaN if the key or its number is not found.
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): the text, then a key in it; named.
+double numberAfter(const std::string& json, const std::string& key)
+{
+  const std::string pattern{"\"" + key + "\":"};
+  const std::size_t at{json.find(pattern)};
+  if (at == std::string::npos)
+  {
+    return std::numeric_limits<double>::quiet_NaN();
+  }
+  double value{std::numeric_limits<double>::quiet_NaN()};
+  const std::string_view rest{std::string_view{json}.substr(at + pattern.size())};
+  (void)std::from_chars(std::to_address(rest.begin()), std::to_address(rest.end()), value);
+  return value;
+}
+
+/// A mount truth with a distinct value in every field.
+sim::MountTruth_t sampleMountTruth()
 {
   sim::MountTruth_t truth{};
   truth.atUs = 1'500'000;
@@ -70,11 +94,17 @@ sim::MountTruth_t sampleTruth()
   return truth;
 }
 
-TEST(TruthJson, WritesEveryFieldOfEveryAxis)
+/// A truth with a distinct value in every field.
+sim::SimTruth_t sampleTruth()
+{
+  return {.mount = sampleMountTruth(), .tubeAzDeg = 32.5, .tubeElDeg = 44.75, .gpsFix = true};
+}
+
+TEST(TruthJson, WritesEveryField)
 {
   EXPECT_EQ(
       sim::truthJson(sampleTruth()),
-      "{\"t_us\":1500000,"
+      "{\"t_us\":1500000,\"tube_az_deg\":32.5,\"tube_el_deg\":44.75,\"gps_fix\":true,"
       "\"az\":{\"axis_deg\":12.5,\"shaft_deg\":25,\"shaft_speed_dps\":-3.25,\"pulse_us\":1600,"
       "\"commanded_speed_dps\":-3,\"low_switch\":false,\"high_switch\":false,"
       "\"low_switch_stuck\":null,\"high_switch_stuck\":null,\"at_low_stop\":false,"
@@ -91,19 +121,21 @@ TEST(TruthJson, WritesEveryFieldOfEveryAxis)
 
 TEST(TruthJson, WritesNumbersThatReadBackExactly)
 {
-  sim::MountTruth_t truth{};
-  truth.axes.at(core::AZ).axisDeg = 0.1;
+  sim::SimTruth_t truth{};
+  truth.mount.axes.at(core::AZ).axisDeg = 0.1;
   EXPECT_THAT(sim::truthJson(truth), HasSubstr("\"az\":{\"axis_deg\":0.1,"));
 }
 
 TEST(TruthJson, WritesNonFiniteNumbersAsNull)
 {
-  sim::MountTruth_t truth{};
-  truth.axes.at(core::EL).shaftSpeedDps = std::numeric_limits<double>::quiet_NaN();
-  truth.axes.at(core::FOCUS).axisDeg = std::numeric_limits<double>::infinity();
+  sim::SimTruth_t truth{};
+  truth.mount.axes.at(core::EL).shaftSpeedDps = std::numeric_limits<double>::quiet_NaN();
+  truth.mount.axes.at(core::FOCUS).axisDeg = std::numeric_limits<double>::infinity();
+  truth.tubeAzDeg = std::numeric_limits<double>::quiet_NaN();
   const std::string json{sim::truthJson(truth)};
   EXPECT_THAT(json, HasSubstr("\"shaft_speed_dps\":null"));
   EXPECT_THAT(json, HasSubstr("\"focus\":{\"axis_deg\":null,"));
+  EXPECT_THAT(json, HasSubstr("\"tube_az_deg\":null,"));
 }
 
 /// Receives on a UDP socket bound to a free port on 127.0.0.1.
@@ -151,11 +183,18 @@ private:
   uint16_t m_port{}; ///< Its port.
 };
 
-TEST_F(TruthPublisherTest, SendsTheMountTruthToTheLoopbackPort)
+TEST_F(TruthPublisherTest, SendsTheTruthToTheLoopbackPort)
 {
   const sim::Clock clock;
-  sim::Mount mount{sim::MountParams_t{}};
-  sim::TruthPublisher publisher{clock, mount, port()};
+  sim::MountParams_t mountParams{};
+  mountParams.axes.at(core::AZ).startDeg = 30.0;
+  mountParams.axes.at(core::EL).startDeg = 40.0;
+  sim::Mount mount{mountParams};
+  // Never fixes, so the fix is false whenever the test runs.
+  sim::SimGpsStream gps{clock, sim::GpsParams_t{.neverFix = true}};
+  sim::ImuParams_t imuParams{};
+  imuParams.baseHeadingDeg = 20.0;
+  sim::TruthPublisher publisher{clock, mount, imuParams, gps, port()};
   ASSERT_TRUE(publisher.start().has_value());
 
   const std::string first{receive()};
@@ -163,6 +202,11 @@ TEST_F(TruthPublisherTest, SendsTheMountTruthToTheLoopbackPort)
   publisher.stop();
 
   EXPECT_THAT(first, StartsWith("{\"t_us\":"));
+  // Level base: the tube's azimuth is the heading plus the azimuth axis angle, its elevation
+  // the elevation axis angle.
+  EXPECT_NEAR(numberAfter(first, "tube_az_deg"), 50.0, 1e-9);
+  EXPECT_NEAR(numberAfter(first, "tube_el_deg"), 40.0, 1e-9);
+  EXPECT_THAT(first, HasSubstr("\"gps_fix\":false,"));
   EXPECT_THAT(first, HasSubstr("\"focus\":{\"axis_deg\":0,"));
   EXPECT_THAT(second, StartsWith("{\"t_us\":"));
 }

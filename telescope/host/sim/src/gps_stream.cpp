@@ -132,12 +132,22 @@ void GpsModel::advance(uint64_t nowUs)
     {
       return;
     }
-    const bool fixed{!m_params.neverFix && nextStartUs >= m_params.timeToFixUs};
+    const bool fixed{fixedAt(nextStartUs)};
     m_burst = sentences(m_nextSec, fixed);
     m_burstStartUs = nextStartUs;
     m_sent = 0;
     ++m_nextSec;
   }
+}
+
+void GpsModel::setFixEnabled(bool enabled)
+{
+  m_params.neverFix = !enabled;
+}
+
+bool GpsModel::fixedAt(uint64_t nowUs) const
+{
+  return !m_params.neverFix && nowUs >= m_params.timeToFixUs;
 }
 
 uint64_t GpsModel::startUs(int64_t utcUnixSec) const
@@ -169,6 +179,18 @@ std::size_t SimGpsStream::read(std::span<std::byte> out)
 {
   const std::scoped_lock lock{m_mutex};
   return m_model.read(m_clock.nowUs(), out);
+}
+
+void SimGpsStream::setFixEnabled(bool enabled)
+{
+  const std::scoped_lock lock{m_mutex};
+  m_model.setFixEnabled(enabled);
+}
+
+bool SimGpsStream::hasFix()
+{
+  const std::scoped_lock lock{m_mutex};
+  return m_model.fixedAt(m_clock.nowUs());
 }
 
 } // namespace sim

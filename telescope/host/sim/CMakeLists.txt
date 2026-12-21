@@ -16,6 +16,9 @@ add_library(platform_sim STATIC
   src/key_value_file.cpp
   src/mount.cpp
   src/runtime.cpp
+  src/scenario.cpp
+  src/scenario_runner.cpp
+  src/sim_command.cpp
   src/truth_publisher.cpp)
 target_include_directories(platform_sim PUBLIC include)
 target_compile_options(platform_sim PRIVATE -Wall -Wextra -Werror)

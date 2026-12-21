@@ -93,6 +93,12 @@ public:
   /// @return the tube's true elevation above the horizon at that pose, in degrees.
   [[nodiscard]] double tubeElevationDeg(double azDeg, double elDeg) const;
 
+  /// @param[in] azDeg the true azimuth axis angle, in degrees.
+  /// @param[in] elDeg the true elevation axis angle, in degrees.
+  /// @return the tube's true azimuth at that pose: the heading of its sky end, clockwise from
+  ///         true north, in [0, 360) degrees. Undefined (any value) with the tube at the zenith.
+  [[nodiscard]] double tubeAzimuthDeg(double azDeg, double elDeg) const;
+
   /// Take one reading: the truth plus bias and the next noise draws.
   ///
   /// @param[in] atUs the reading's telescope time, in µs.

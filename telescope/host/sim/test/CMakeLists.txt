@@ -7,6 +7,9 @@ add_executable(sim_tests
   imu_test.cpp
   key_value_file_test.cpp
   mount_test.cpp
+  scenario_runner_test.cpp
+  scenario_test.cpp
+  sim_command_test.cpp
   truth_publisher_test.cpp)
 target_link_libraries(sim_tests PRIVATE platform_sim GTest::gmock_main)
 target_compile_options(sim_tests PRIVATE -Wall -Wextra -Werror)
