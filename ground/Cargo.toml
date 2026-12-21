@@ -1,0 +1,18 @@
+[workspace]
+members = ["proto"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.100"
+
+[workspace.dependencies]
+prost = "0.14.6"
+prost-build = "0.14.6"
+protox = "0.10.0"
+tokio = { version = "1.55", features = ["full"] }
+thiserror = "2.0"
+tempfile = "3.27"
+
+[workspace.lints.clippy]
+all = "warn"
