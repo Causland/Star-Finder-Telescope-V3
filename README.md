@@ -13,7 +13,9 @@ Architecture and contracts are written. The protocol schemas are defined. The fi
 core (axis control, safety supervisor, setpoint sources, trajectory executor, control
 loop, command dispatcher, link, telemetry, IMU, config store, GPS) is implemented and
 host-tested, and runs on hardware through bench apps and the firmware composition root.
-Camera, log forwarding, and OTA are not built yet. The ground station and hardware are planned.
+Camera, log forwarding, and OTA are not built yet. The ground station has its first
+slice: a `ground-core` session (link, time sync, telemetry, manual moves) tested against
+the simulator; its UI and the hardware are planned.
 
 ## Repository
 
@@ -21,7 +23,7 @@ Camera, log forwarding, and OTA are not built yet. The ground station and hardwa
 | --- | --- |
 | [`telescope/`](telescope/) | ESP32 firmware (ESP-IDF, C++26) and its host build: unit tests, simulator |
 | [`docs/architecture/`](docs/architecture/) | Architecture, decision log, diagrams |
-| `ground/` | Ground station, Rust + egui (planned) |
+| [`ground/`](ground/) | Ground station, Rust: `ground-core` session and generated protocol types (egui UI planned) |
 | [`proto/`](proto/) | Protobuf messages shared by telescope and ground station |
 | `hardware/` | Mount CAD, wiring, BOM (planned) |
 

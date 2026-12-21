@@ -21,7 +21,7 @@ A native desktop application for the laptop at the telescope. Rust, with an
 
 | Crate | Contents |
 | --- | --- |
-| `proto` (generated) | Rust types generated from `proto/*.proto` with `prost` |
+| `proto` (generated) | Package `starfinder-proto`: Rust types generated from `proto/*.proto` with `prost` (compiled by `protox`, so no `protoc` is needed) |
 | `ephemeris` | The `Ephemeris` boundary and its Skyfield/PyO3 implementation |
 | `ground-core` | Session, link, time sync, mount model, planner, telemetry store, camera, focus, config, OTA, logs. No UI dependencies. |
 | `ground-ui` | egui application: panels, plots, camera view, controls. Depends on `ground-core`. Produces the executable. |
@@ -45,6 +45,25 @@ A native desktop application for the laptop at the telescope. Rust, with an
 Concurrency: a `tokio` runtime inside `ground-core` handles networking and
 background work; the UI thread reads state snapshots and sends commands over
 channels. (Builder's call on exact mechanism.)
+
+**Built so far** (see [`ground/README.md`](../../ground/README.md)): the `proto` crate and
+the first slice of `ground-core`, tested against `telescope-sim`:
+
+- **Session**: `Session::connect` binds the telemetry socket, connects over TCP and
+  exchanges `Hello` (protocol version must be 1). Commands from any number of clones go
+  through one task that owns the connection, one request in flight; `request` plus
+  `manual_rate`, `manual_go_to`, `manual_stop`. State (link, Hello versions, time sync,
+  latest telemetry and counters) is published on a `tokio::sync::watch` channel.
+- **Link**: idle `Ping` every 1 s, well under the telescope's 3 s silence timeout; a
+  response missing after 2 s, an EOF, or bytes arriving with no request outstanding close
+  the session. No reconnect yet: a closed session stays closed.
+- **Time sync**: every response is a sample; the estimate uses the smallest round trip of
+  the last 16; a telescope clock going backwards clears the window and counts a reset.
+- **Telemetry**: one task receives datagrams from the telescope's IP only (port 8001 by
+  default), decodes them and counts the ones that fail to decode.
+
+Not built yet: logs and live-view receivers, telemetry history, reconnect, and every
+module from the mount model on.
 
 ## Duties that follow from the firmware design
 

@@ -1,5 +1,7 @@
 # Telescope firmware CI: formatting, host unit tests, firmware build, clang-tidy, cppcheck.
 # Each check runs the same tools/ script developers run locally (see telescope/README.md).
+# The ground job builds telescope-sim and runs the Rust ground station checks against it
+# (see ground/README.md).
 #
 # Jobs run in an ubuntu:26.04 container so clang-format, clang-tidy (LLVM 21), cppcheck (2.19)
 # and GCC (15) match the documented development setup; other versions format and warn differently.
@@ -61,6 +63,40 @@ jobs:
           cmake --build build/host
       - name: Test
         run: ctest --test-dir build/host --output-on-failure
+
+  # The ground-core end-to-end tests start telescope-sim, so this job builds only the
+  # simulator, then runs the same cargo checks developers run in ground/.
+  ground:
+    name: Ground station (Rust)
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    steps:
+      - name: Install tools
+        working-directory: /
+        run: >
+          apt-get update && apt-get install -y --no-install-recommends
+          ca-certificates git curl build-essential cmake ninja-build nanopb
+      - uses: actions/checkout@v7
+      - name: Build the simulator
+        run: |
+          cmake -S host -B build/host -G Ninja
+          cmake --build build/host --target telescope-sim
+      # rust-toolchain.toml picks the version and components.
+      - name: Install Rust
+        working-directory: ground
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "${HOME}/.cargo/bin" >> "${GITHUB_PATH}"
+          "${HOME}/.cargo/bin/rustup" toolchain install
+      - name: Format
+        working-directory: ground
+        run: cargo fmt --check
+      - name: Clippy
+        working-directory: ground
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Test
+        working-directory: ground
+        run: cargo test
 
   # clang-tidy and cppcheck read the compile databases of both builds, so this job builds
   # the host project and the ESP-IDF firmware first. The firmware build is itself a check.

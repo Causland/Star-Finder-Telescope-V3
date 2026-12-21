@@ -61,8 +61,15 @@ Today `telescope/tools/sim_checks.py` drives `telescope-sim` directly over the w
 protocol (no ground station yet) and covers the scenarios below that need only the
 telescope: link drop, focus jog into a limit switch, no GPS fix (the telescope side:
 no fix reported), horizon limit, config round trip, corrupt config, out-of-bounds
-`ConfigSet`, plus feedback loss and a stuck limit switch. The Rust tests below are
-planned.
+`ConfigSet`, plus feedback loss and a stuck limit switch.
+
+The first Rust end-to-end tests, `ground/ground-core/tests/sim.rs`, check the
+`ground-core` session against `telescope-sim`: Hello versions, telemetry in Hold, time
+sync of telemetry to UTC, manual rate, idle pings keeping a manual move alive past the
+silence timeout, go-to into the hold band, stop, a rejected `ClearFault`, and the session
+closing when the simulator exits. They read the simulator path from `TELESCOPE_SIM`
+(default `telescope/build/host/sim/telescope-sim`) and fail, never skip, when it is
+missing. The scenario tests below are planned.
 
 Written in Rust against `ground-core` (no UI). Each test starts `telescope-sim` with
 a scenario, connects a `Session`, issues high-level commands, and asserts on
