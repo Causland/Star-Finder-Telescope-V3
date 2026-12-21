@@ -6,7 +6,7 @@ use common::{SimProcess, wait_for};
 use ground_core::session::{
     LinkState, Session, SessionConfig, SessionError, SessionState, TelemetryBind,
 };
-use starfinder_proto::{ClearFault, Mode, RejectReason, Telemetry, request};
+use starfinder_proto::{ClearFault, Mode, Ping, RejectReason, Telemetry, request};
 use std::time::Duration;
 
 async fn start() -> (SimProcess, Session) {
@@ -66,8 +66,17 @@ async fn telemetry_arrives_in_hold() {
 #[tokio::test(flavor = "multi_thread")]
 async fn time_sync_maps_telemetry_to_utc() {
     let (_sim, session) = start().await;
+    // Several exchanges, so the estimate is the best of many samples, not the first Hello
+    // to a freshly started simulator.
+    for _ in 0..5 {
+        session
+            .request(request::Command::Ping(Ping {}))
+            .await
+            .unwrap();
+    }
+    let count = session.state().borrow().telemetry_count;
     let state = wait_for(&mut session.state(), Duration::from_secs(2), |s| {
-        s.telemetry_count >= 3
+        s.telemetry_count >= count + 3
     })
     .await;
     let estimate = state.time_sync.expect("a time sync estimate");

@@ -305,8 +305,8 @@ fn expect_accepted(response: Response) -> Result<(), SessionError> {
 mod tests {
     use super::*;
     use starfinder_proto::{
-        Accepted, AzElRate, ClearFault, Hello, HelloReply, ManualMove, Message, Mode, Ping,
-        RejectReason, Rejected, Request, Response, Telemetry, manual_move, request, response,
+        Accepted, AzElRate, ClearFault, Hello, HelloReply, ManualMove, Message, Mode, RejectReason,
+        Rejected, Request, Response, Telemetry, manual_move, request, response,
     };
     use std::net::SocketAddr;
     use std::time::{Duration, SystemTime};
@@ -739,11 +739,20 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_requests_each_get_their_response() {
+        const CALLERS: u32 = 5;
+        // Each caller asks for its own rate; the fake answers with a time derived from the
+        // rate it received, so a response delivered to the wrong caller is caught.
+        let time_for = |az_deg_s: f32| 2_000_000 + u64::from(az_deg_s as u32) * 1_000;
         let (session, mut fake) = connected().await;
         let telescope = tokio::spawn(async move {
-            for _ in 0..5 {
-                let request = fake.read_request().await.unwrap();
-                assert!(matches!(request.command, Some(request::Command::Ping(_))));
+            let mut answered = 0;
+            while answered < CALLERS {
+                let request::Command::ManualMove(ManualMove {
+                    r#move: Some(manual_move::Move::Rate(rate)),
+                }) = fake.next_command().await
+                else {
+                    panic!("expected a manual rate");
+                };
                 let mut peek = [0u8; 1];
                 assert!(
                     timeout(Duration::from_millis(20), fake.stream.peek(&mut peek))
@@ -751,23 +760,37 @@ mod tests {
                         .is_err(),
                     "a second request arrived before the first was answered"
                 );
+                fake.clock_us = time_for(rate.az_deg_s) - 1_000;
                 fake.accept().await;
+                answered += 1;
             }
             fake
         });
-        let callers: Vec<_> = (0..5)
-            .map(|_| {
+        let callers: Vec<_> = (1..=CALLERS)
+            .map(|n| {
                 let session = session.clone();
-                tokio::spawn(async move { session.request(request::Command::Ping(Ping {})).await })
+                tokio::spawn(async move {
+                    let rate = manual_move::Move::Rate(AzElRate {
+                        az_deg_s: n as f32,
+                        el_deg_s: 0.0,
+                    });
+                    let response = session
+                        .request(request::Command::ManualMove(ManualMove {
+                            r#move: Some(rate),
+                        }))
+                        .await;
+                    (n, response)
+                })
             })
             .collect();
-        let mut times = Vec::new();
         for caller in callers {
-            times.push(caller.await.unwrap().unwrap().telescope_time_us);
+            let (n, response) = caller.await.unwrap();
+            assert_eq!(
+                response.unwrap().telescope_time_us,
+                time_for(n as f32),
+                "caller {n} got another caller's response"
+            );
         }
         let _fake = telescope.await.unwrap();
-        times.sort_unstable();
-        times.dedup();
-        assert_eq!(times.len(), 5, "responses were shared between callers");
     }
 }
