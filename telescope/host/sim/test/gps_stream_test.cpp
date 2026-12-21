@@ -28,13 +28,13 @@ constexpr uint64_t SECOND_US{1'000'000};
 
 /// UTC at telescope time 0: 2026-12-15 03:12:44.300, so UTC seconds start at telescope
 /// times 0.7 s, 1.7 s, ...
-const int64_t UTC_AT_ZERO_MS{[]
-                             {
-                               using namespace std::chrono;
-                               const sys_time<milliseconds> utc{sys_days{2026y / 12 / 15} + 3h +
-                                                                12min + 44s + 300ms};
-                               return utc.time_since_epoch().count();
-                             }()};
+const int64_t UTC_AT_ZERO_MS{
+    []
+    {
+      using namespace std::chrono;
+      const sys_time<milliseconds> utc{sys_days{2026y / 12 / 15} + 3h + 12min + 44s + 300ms};
+      return utc.time_since_epoch().count();
+    }()};
 
 /// A receiver in the southern and western hemispheres, below sea level.
 constexpr sim::GpsParams_t PARAMS{.latDeg = -33.8568,

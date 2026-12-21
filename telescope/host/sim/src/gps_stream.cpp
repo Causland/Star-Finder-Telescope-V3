@@ -91,8 +91,8 @@ std::string GpsModel::sentences(int64_t utcUnixSec, bool fixed) const
   }
   const std::string lat{angleFields(m_params.latDeg, 2, 'N', 'S')};
   const std::string lon{angleFields(m_params.lonDeg, 3, 'E', 'W')};
-  return sentence(
-             std::format("GNGGA,{},{},{},1,08,1.00,{:.1f},M,0.0,M,,", time, lat, lon, m_params.altM)) +
+  return sentence(std::format("GNGGA,{},{},{},1,08,1.00,{:.1f},M,0.0,M,,", time, lat, lon,
+                              m_params.altM)) +
          sentence(std::format("GNRMC,{},A,{},{},0.000,,{},,,A", time, lat, lon, dateField));
 }
 

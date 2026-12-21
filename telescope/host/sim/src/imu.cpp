@@ -186,8 +186,8 @@ std::optional<core::ImuSample_t> SimImu::readAt(uint64_t nowUs)
     return m_latest;
   }
   const MountTruth_t truth{m_mount.truth(sampleUs)};
-  m_latest = m_model.sample(sampleUs, truth.axes.at(core::AZ).axisDeg,
-                            truth.axes.at(core::EL).axisDeg);
+  m_latest =
+      m_model.sample(sampleUs, truth.axes.at(core::AZ).axisDeg, truth.axes.at(core::EL).axisDeg);
   return m_latest;
 }
 

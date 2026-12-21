@@ -17,6 +17,7 @@
 #include "sim/imu.hpp"
 #include "sim/mount.hpp"
 #include "sim/runtime.hpp"
+#include "sim/truth_publisher.hpp"
 
 #include <charconv>
 #include <csignal>
@@ -136,18 +137,22 @@ sim::GpsParams_t gpsParams()
           .rxBufferBytes = 1024};
 }
 
+/// UDP port on 127.0.0.1 that gets the truth channel when `--truth-port` is not given.
+constexpr uint16_t DEFAULT_TRUTH_PORT{8002};
+
 /// Command-line options.
 struct Options_t
 {
   std::string settingsPath{DEFAULT_SETTINGS}; ///< The settings file.
   sim::RuntimePorts_t ports;                  ///< Where to listen and send.
+  uint16_t truthPort{DEFAULT_TRUTH_PORT};     ///< UDP port of the truth channel; 0 disables it.
 };
 
 /// Print the usage line.
 void usage()
 {
   (void)std::fputs("usage: telescope-sim [--settings FILE] [--port TCP_PORT] "
-                   "[--telemetry-port UDP_PORT]\n",
+                   "[--telemetry-port UDP_PORT] [--truth-port UDP_PORT]\n",
                    stderr);
 }
 
@@ -199,6 +204,10 @@ std::optional<Options_t> parseOptions(std::span<char*> args)
     else if (name == "--telemetry-port")
     {
       options.ports.telemetry = *port;
+    }
+    else if (name == "--truth-port")
+    {
+      options.truthPort = *port;
     }
     else
     {
@@ -322,11 +331,29 @@ int main(int argc, char** argv)
     return 1;
   }
   (void)std::printf("listening on port %u\n", static_cast<unsigned>(runtime.commandPort()));
+
+  std::optional<sim::TruthPublisher> truth;
+  if (options->truthPort != 0)
+  {
+    truth.emplace(clock, mount, options->truthPort);
+    if (const std::expected<void, int> started{truth->start()}; !started)
+    {
+      (void)std::fprintf(stderr, "cannot start the truth channel: %s\n",
+                         std::strerror(started.error()));
+      runtime.stop();
+      return 1;
+    }
+    (void)std::printf("truth to port %u\n", static_cast<unsigned>(options->truthPort));
+  }
   (void)std::fflush(stdout);
 
   int signal{};
   sigwait(&stopSignals, &signal);
   (void)std::printf("stopping (%s)\n", signal == SIGINT ? "SIGINT" : "SIGTERM");
+  if (truth)
+  {
+    truth->stop();
+  }
   runtime.stop();
   return 0;
 }

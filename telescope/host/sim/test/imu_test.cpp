@@ -58,7 +58,8 @@ sim::MountParams_t mountAt(double azDeg, double elDeg)
 
 /// @param[in] change sets some fields.
 /// @return the default params with those fields changed.
-template <typename Change> sim::ImuParams_t paramsWith(Change change)
+template <typename Change>
+sim::ImuParams_t paramsWith(Change change)
 {
   sim::ImuParams_t params{};
   change(params);
@@ -133,9 +134,9 @@ TEST(ImuModel, LevelBaseAccelDoesNotDependOnAzimuth)
 TEST(ImuModel, LevelBaseMagTurnsWithAzimuthAboutTheVertical)
 {
   // No declination, heading 0: azimuth axis angle is the tube's compass azimuth.
-  const sim::ImuModel model{paramsWith(
-      [](sim::ImuParams_t& p)
-      { p.field = {.totalUT = 50.0, .inclinationDeg = 60.0, .declinationDeg = 0.0}; })};
+  const sim::ImuModel model{
+      paramsWith([](sim::ImuParams_t& p)
+                 { p.field = {.totalUT = 50.0, .inclinationDeg = 60.0, .declinationDeg = 0.0}; })};
   const double horizontalUT{50.0 * cosDeg(60.0)};
   const double downUT{50.0 * sinDeg(60.0)};
 
