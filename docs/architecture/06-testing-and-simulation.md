@@ -69,7 +69,33 @@ sync of telemetry to UTC, manual rate, idle pings keeping a manual move alive pa
 silence timeout, go-to into the hold band, stop, a rejected `ClearFault`, and the session
 closing when the simulator exits. They read the simulator path from `TELESCOPE_SIM`
 (default `telescope/build/host/sim/telescope-sim`) and fail, never skip, when it is
-missing. The scenario tests below are planned.
+missing.
+
+`ground/ground-core/tests/tracker_sim.rs` checks the trajectory tracker the same way,
+with a small config (`step` 0.5 s, `lead` 6 s, `refill_below` 3 s) and paths built from
+the measured angles. Measured angles are held to 4°, not the 3° hold band: the axis holds
+until its error exceeds the band, so the measured error briefly passes 3° by design.
+Where the axes follow a path (outside the catch-up after a start or a splice), the
+telescope's own setpoint must also match the path within 0.01°, the exact proof that the
+tracker uploads the right points.
+
+1. Rolling top-up: a 2°/s az sweep for 15 s stays on the path after a 2 s catch-up, in
+   Trajectory throughout, with more than one upload and no retries.
+2. A finite sweep ends `Completed`, in Hold, within the band of its end.
+3. A one-point path (+15° az) ends `Completed` within the band.
+4. `replace_path` turns a +2°/s sweep around to −2°/s without leaving Trajectory, and
+   the az follows the new path.
+5. `stop()` ends `Stopped`, with Hold within 1 s.
+6. Link loss: after `close()` the track ends `LinkClosed`; past the last uploaded point
+   plus the 5 s settle timeout, a new session sees Hold.
+7. A `TrajectoryAbort` sent behind the tracker's back ends it `TelescopeEnded` in Hold,
+   and the trajectory is not restarted.
+8. Points buffered in Hold but never started (ending 90° away) are cleared: the az never
+   runs ahead of the sweep that follows.
+9. A manual move during a track is rejected (`ABORT_TRAJECTORY_FIRST`) and tracking
+   continues on the path.
+
+The scenario tests below are planned.
 
 Written in Rust against `ground-core` (no UI). Each test starts `telescope-sim` with
 a scenario, connects a `Session`, issues high-level commands, and asserts on

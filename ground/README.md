@@ -6,7 +6,7 @@ The laptop side of Star Finder: a Cargo workspace in Rust. See
 | Crate | Contents |
 | --- | --- |
 | [`proto/`](proto/) | `starfinder-proto`: Rust types generated from [`../proto`](../proto) at build time |
-| [`ground-core/`](ground-core/) | The session with the telescope: command link, idle pings, time sync, telemetry |
+| [`ground-core/`](ground-core/) | The session with the telescope: command link, idle pings, time sync, telemetry; `Session::track` follows a path with a rolling trajectory |
 
 ## Prerequisites
 
@@ -30,9 +30,10 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-`cargo test` includes `ground-core/tests/sim.rs`, which starts `telescope-sim` for each
-test. The simulator is found at `telescope/build/host/sim/telescope-sim`, or at the path
-in `TELESCOPE_SIM`. Without it those tests fail with the build command; they never skip.
+`cargo test` includes `ground-core/tests/sim.rs` and `ground-core/tests/tracker_sim.rs`,
+which start `telescope-sim` for each test. The simulator is found at
+`telescope/build/host/sim/telescope-sim`, or at the path in `TELESCOPE_SIM`. Without it
+those tests fail with the build command; they never skip.
 
 ## Talking to the real telescope
 

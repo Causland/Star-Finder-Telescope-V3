@@ -63,9 +63,28 @@ the first slice of `ground-core`, tested against `telescope-sim`:
   default) and decodes them. It counts datagrams that fail to decode and failed
   receives, and drops (and counts) a datagram older than the telemetry it already holds,
   so reordering on Wi-Fi never shows an older position.
+- **Tracker** (the planner's rolling trajectory, without the planning):
+  `Session::track(path, config)` follows a `Path` (axis angles at a UTC time; `Sweep`
+  and `Point` so far). It first sends `TrajectoryAbort` to clear stale points, uploads
+  the first `lead` of points (batches of at most 32, on a grid of `step` in telescope
+  time, the first one a margin ahead of now: twice the round trip, at least
+  `min_margin`), starts the trajectory, and then tops the buffer up to `lead` whenever
+  less than `refill_below` is left. Defaults: `step` 1 s, `lead` 60 s, `refill_below`
+  30 s, `min_margin` 200 ms. An upload rejected with `POINT_IN_PAST` is retried once,
+  from twice the margin. `replace_path` splices a new path into the buffer without stopping;
+  `stop()` stops topping up, then aborts. Progress (phase, uploads, retries, buffered
+  horizon, last error) is published on a `watch` channel, and `finished()` says why the
+  track ended: `Completed` (a finite path's end passed and the telescope left
+  Trajectory), `Stopped`, `TelescopeEnded { mode }` (the telescope left Trajectory on
+  its own, for instance after an abort from elsewhere or a fault; the tracker never
+  restarts it), `LinkClosed`, or `Failed`. Leaving Trajectory counts only from
+  telemetry received after the start, once telemetry has shown Trajectory or 500 ms
+  have passed. One track per session at a time, and none while the telescope already
+  runs a trajectory. A running track holds a clone of the session, so the session stays
+  open until the track ends, even with every other handle dropped.
 
 Not built yet: logs and live-view receivers, telemetry history, reconnect, and every
-module from the mount model on.
+module from the mount model on (the tracker follows paths it is given).
 
 ## Duties that follow from the firmware design
 
