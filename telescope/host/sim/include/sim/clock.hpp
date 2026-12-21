@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "sim/time_source.hpp"
+
 #include <chrono>
 #include <cstdint>
 
@@ -11,7 +13,7 @@ namespace sim
 
 /// Telescope time for the simulator: µs of the host's steady clock since construction, as
 /// `esp_timer_get_time` gives µs since boot on the ESP32. Thread-safe.
-class Clock
+class Clock final : public TimeSource
 {
 public:
   /// Start the clock at 0.
@@ -23,7 +25,7 @@ public:
   ~Clock() = default;
 
   /// @return µs since the clock started.
-  [[nodiscard]] uint64_t nowUs() const;
+  [[nodiscard]] uint64_t nowUs() const override;
 
   /// @param[in] us a telescope time, in µs.
   /// @return the steady-clock time point of that telescope time.

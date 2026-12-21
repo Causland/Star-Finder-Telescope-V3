@@ -1,6 +1,7 @@
 # Unit tests for platform_sim, run with GoogleTest (fetched by host/test).
 add_executable(sim_tests
   bounded_queue_test.cpp
+  closed_loop_test.cpp
   file_settings_store_test.cpp
   mount_test.cpp)
 target_link_libraries(sim_tests PRIVATE platform_sim GTest::gmock_main)
