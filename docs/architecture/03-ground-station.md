@@ -60,7 +60,9 @@ the first slice of `ground-core`, tested against `telescope-sim`:
 - **Time sync**: every response is a sample; the estimate uses the smallest round trip of
   the last 16; a telescope clock going backwards clears the window and counts a reset.
 - **Telemetry**: one task receives datagrams from the telescope's IP only (port 8001 by
-  default), decodes them and counts the ones that fail to decode.
+  default) and decodes them. It counts datagrams that fail to decode and failed
+  receives, and drops (and counts) a datagram older than the telemetry it already holds,
+  so reordering on Wi-Fi never shows an older position.
 
 Not built yet: logs and live-view receivers, telemetry history, reconnect, and every
 module from the mount model on.

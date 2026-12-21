@@ -205,6 +205,12 @@ impl Session {
 
     /// Sends one request and waits for its response. A `Rejected` result becomes
     /// `SessionError::Rejected`.
+    ///
+    /// Requests from all clones are queued and sent one at a time. `request_timeout`
+    /// counts from when this request goes on the wire, not from this call: time waiting
+    /// behind other requests is extra (at worst the queue length times the timeout).
+    /// Once queued, a request is not cancelled by dropping this future: it is still sent,
+    /// and the telescope still acts on it (a `ManualMove` still moves the mount).
     pub async fn request(&self, command: request::Command) -> Result<Response, SessionError> {
         if matches!(command, request::Command::Hello(_)) {
             return Err(SessionError::HelloNotAllowed);
