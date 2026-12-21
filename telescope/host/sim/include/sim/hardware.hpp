@@ -4,19 +4,15 @@
 #pragma once
 
 #include "core/axis_id.hpp"
-#include "core/hw/byte_stream.hpp"
 #include "core/hw/digital_input.hpp"
-#include "core/hw/imu_sensor.hpp"
 #include "core/hw/pulse_capture.hpp"
 #include "core/hw/pwm_output.hpp"
 #include "sim/clock.hpp"
 #include "sim/mount.hpp"
 #include "sim/time_source.hpp"
 
-#include <cstddef>
 #include <cstdint>
 #include <optional>
-#include <span>
 
 namespace sim
 {
@@ -78,33 +74,6 @@ private:
   const TimeSource& m_time; ///< Telescope time.
   core::AxisId m_axis;      ///< The switch's axis.
   LimitEnd m_end;           ///< The switch's end.
-};
-
-/// The tube's accelerometer, from the mount's true elevation, with no magnetometer.
-///
-/// A reading is taken at each call. With the tube at elevation e, gravity's reaction (1 g up)
-/// in the tube frame is (sin e, 0, cos e): x along the tube, y along the elevation axis.
-class SimImu final : public core::ImuSensor
-{
-public:
-  /// @param[in] mount the mount; must outlive the IMU.
-  /// @param[in] clock the telescope clock; must outlive the IMU.
-  SimImu(Mount& mount, const Clock& clock);
-
-  /// @copydoc core::ImuSensor::read
-  [[nodiscard]] std::optional<core::ImuSample_t> read() override;
-
-private:
-  Mount& m_mount;       ///< The mount.
-  const Clock& m_clock; ///< Telescope time.
-};
-
-/// A serial line with nothing on it: no GPS receiver is simulated yet.
-class SilentByteStream final : public core::ByteStream
-{
-public:
-  /// @return 0.
-  [[nodiscard]] std::size_t read(std::span<std::byte> out) override;
 };
 
 } // namespace sim

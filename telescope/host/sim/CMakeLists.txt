@@ -9,7 +9,9 @@ find_package(Threads REQUIRED)
 add_library(platform_sim STATIC
   src/clock.cpp
   src/file_settings_store.cpp
+  src/gps_stream.cpp
   src/hardware.cpp
+  src/imu.cpp
   src/key_value_file.cpp
   src/mount.cpp
   src/runtime.cpp)
