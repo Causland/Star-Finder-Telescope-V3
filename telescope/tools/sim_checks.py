@@ -2,10 +2,11 @@
 """End-to-end checks of telescope-sim over its real sockets.
 
 Each check starts the simulator itself, in a fresh temporary directory with its own settings
-file, on a free command port (--port 0) and on telemetry and truth ports this script binds. It
-talks to the simulator through link_client.py and asserts on responses, on telemetry, on the
-simulator's log lines (stdout), and on the truth channel (the simulated mount's ground truth).
-Prints ok:/FAIL:/skip: lines and exits 1 if any check failed. See telescope/README.md.
+file (and, for some, a scenario file written there), on a free command port (--port 0) and on
+telemetry and truth ports this script binds. It talks to the simulator through link_client.py,
+injects faults through the simulator's standard input, and asserts on responses, on telemetry,
+on the simulator's log lines (stdout), and on the truth channel (the simulation's ground truth).
+Prints ok:/FAIL: lines and exits 1 if any check failed. See telescope/README.md.
 """
 
 import argparse
@@ -33,6 +34,8 @@ START_TIMEOUT_S = 10
 HOLD_BAND_DEG = 3.0
 LINK_SILENCE_TIMEOUT_S = 3.0
 TRAJECTORY_SETTLE_TIMEOUT_S = 5.0
+HORIZON_LIMIT_DEG = 10.0
+GPS_TIME_TO_FIX_S = 5.0
 # Ping at least this often while waiting, so the link never looks silent.
 KEEPALIVE_S = 1.0
 # A true shaft speed below this counts as stopped, in °/s.
@@ -87,15 +90,17 @@ class Receiver:
 class Sim:
     """One telescope-sim process, with its stdout lines collected by a thread."""
 
-    def __init__(self, ctx):
+    def __init__(self, ctx, scenario=None):
         self.ctx = ctx
         self.lines = []
         self.lock = threading.Condition()
-        self.process = subprocess.Popen(
-            [str(ctx.sim_path), "--settings", str(ctx.settings), "--port", "0",
-             "--telemetry-port", str(ctx.telemetry.port), "--truth-port", str(ctx.truth.port)],
-            stdout=subprocess.PIPE, text=True, cwd=ctx.dir,
-        )
+        args = [str(ctx.sim_path), "--settings", str(ctx.settings), "--port", "0",
+                "--telemetry-port", str(ctx.telemetry.port), "--truth-port", str(ctx.truth.port)]
+        if scenario is not None:
+            args += ["--scenario", str(scenario)]
+        # stdin stays open: it carries the fault commands (send).
+        self.process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                        text=True, cwd=ctx.dir)
         self.reader = threading.Thread(target=self.read, daemon=True)
         self.reader.start()
         match = self.wait_line(r"listening on port (\d+)", START_TIMEOUT_S)
@@ -124,6 +129,15 @@ class Sim:
                     return None
                 self.lock.wait(min(remaining, 0.1))
 
+    def send(self, command):
+        """Send one fault command line on the simulator's stdin; wait for its `event:` line."""
+        first = self.line_count()
+        self.process.stdin.write(command + "\n")
+        self.process.stdin.flush()
+        if self.wait_line(re.escape(f"event: {command}"), 2, first) is None:
+            raise lc.CheckFailed(f"the simulator did not apply '{command}'")
+        print(f"    sent: {command}")
+
     def line_count(self):
         with self.lock:
             return len(self.lines)
@@ -143,6 +157,11 @@ class Sim:
         return link
 
     def stop(self):
+        if self.process.stdin and not self.process.stdin.closed:
+            try:
+                self.process.stdin.close()
+            except OSError:
+                pass
         if self.process.poll() is None:
             self.process.send_signal(signal.SIGTERM)
             try:
@@ -169,11 +188,15 @@ class Context:
         self.truth = Receiver(lambda data: json.loads(data))
         self.sims = []
 
-    def start(self):
-        """Start a simulator on this check's settings file."""
+    def start(self, scenario=None):
+        """Start a simulator on this check's settings file, with a scenario file's text if any."""
         self.telemetry.clear()
         self.truth.clear()
-        sim = Sim(self)
+        path = None
+        if scenario is not None:
+            path = self.dir / f"scenario-{len(self.sims)}.ini"
+            path.write_text(scenario)
+        sim = Sim(self, path)
         self.sims.append(sim)
         return sim
 
@@ -537,14 +560,253 @@ def check_link_drop_trajectory(ctx):
     link.close()
 
 
-def skip(reason):
-    def check(ctx):
-        raise Skipped(reason)
-    return check
+def focus_move(ctx, link, **kind):
+    """Send a Focus move: go_to_deg=... or jog_deg=..."""
+    return link.call(lc.request(ctx.pb, focus=ctx.pb.Focus(**kind)))
 
 
-class Skipped(Exception):
-    """A check that needs a simulator feature not built yet."""
+def clear_fault(ctx, link):
+    return link.call(lc.request(ctx.pb, clear_fault=ctx.pb.ClearFault()))
+
+
+def fault_name(ctx, message):
+    reason = ctx.tpb.FaultReason
+    return f"{reason.Kind.Name(message.fault.kind)} {ctx.tpb.Axis.Name(message.fault.axis)}"
+
+
+def wait_telemetry(ctx, link, what, predicate, timeout):
+    """Wait for a telemetry message for which `predicate` is true; return it."""
+    ctx.telemetry.clear()
+    return wait_for(ctx, link, what,
+                    lambda: (m := ctx.telemetry.latest()) and predicate(m) and m, timeout)
+
+
+def idle(ctx, link, seconds):
+    """Wait `seconds`, pinging `link` at the start and then every KEEPALIVE_S so it stays alive."""
+    end = time.monotonic() + seconds
+    while (now := time.monotonic()) < end:
+        ping(ctx, link)
+        time.sleep(min(KEEPALIVE_S, end - now))
+
+
+def check_horizon_limit(ctx):
+    # A level base, so the tube's elevation is the elevation axis angle: start 6° above the
+    # horizon limit (10°), well above the elevation low switch (3°). Elevation is geared 10:1,
+    # as on the real mount: with the default gear ratio 1, the servo's slowest speed past its
+    # deadband (about 45 °/s) is above the 10 °/s asked for, so elevation moves in bursts that
+    # overshoot the setpoint by degrees and the stopping point depends on the burst. The
+    # firmware is told the same ratio (a saved ConfigSet, applied at boot).
+    start_el = HORIZON_LIMIT_DEG + 6.0
+    scenario = f"[el]\nstart_deg = {start_el:g}\ngear_ratio = 10\n"
+    sim = ctx.start(scenario)
+    link = sim.connect()
+    r = config_set(ctx, link, "el.gear_ratio=10")
+    lc.expect(r.WhichOneof("result") == "config_set",
+              f"ConfigSet el.gear_ratio=10: applied (got {r.WhichOneof('result')}, "
+              f"{lc.reason_name(ctx.pb, r)})")
+    lc.expect_accepted(link.call(lc.request(ctx.pb, config_save=ctx.pb.ConfigSave())),
+                       "ConfigSave", ctx.pb)
+    link.close()
+    sim.stop()
+    sim = ctx.start(scenario)
+    link = sim.connect()
+    true = truth(ctx, link)
+    lc.expect(abs(true["tube_el_deg"] - start_el) < 0.01,
+              f"true tube elevation starts at {start_el:g}° (got {true['tube_el_deg']:.2f}°)")
+    lc.expect(not telemetry(ctx, link).horizon_limited, "no horizon limiting at the start")
+    # Drive el down and az across at once (safety-supervisor.md, horizon rule: the elevation
+    # permit blocks downward motion at the limit; azimuth is unaffected).
+    lc.expect_accepted(manual_move(ctx, link, rate=(10.0, -10.0)),
+                       "ManualMove rate az=10 el=-10 °/s", ctx.pb)
+    wait_telemetry(ctx, link, "horizon_limited in telemetry", lambda m: m.horizon_limited, 5)
+    # Let elevation coast to a stop, then watch it stay while az keeps turning.
+    idle(ctx, link, 1)
+    before = truth(ctx, link)
+    idle(ctx, link, 1.5)
+    after = truth(ctx, link)
+    message = telemetry(ctx, link)
+    # The limit is a soft floor (safety-supervisor.md, invariants): the IMU filter's lag
+    # (100 ms at 10 °/s is 1°) and the servo's coast carry the tube a little below it.
+    margin = 2.0
+    lowest = min(before["tube_el_deg"], after["tube_el_deg"])
+    print(f"    true tube elevation held at {after['tube_el_deg']:.2f}° "
+          f"(limit {HORIZON_LIMIT_DEG:g}°)")
+    lc.expect(lowest >= HORIZON_LIMIT_DEG - margin,
+              f"elevation stops at the horizon limit: true tube elevation {lowest:.2f}° "
+              f">= {HORIZON_LIMIT_DEG - margin:g}°")
+    lc.expect(lowest <= HORIZON_LIMIT_DEG + 0.5,
+              f"elevation went down to the limit (true tube elevation {lowest:.2f}°)")
+    el_drift = abs(after["el"]["axis_deg"] - before["el"]["axis_deg"])
+    lc.expect(el_drift < 0.2, f"elevation stays put at the limit (moved {el_drift:.3f}° in 1.5 s)")
+    lc.expect(not after["el"]["low_switch"], "the elevation low switch is not reached")
+    az_moved = after["az"]["axis_deg"] - before["az"]["axis_deg"]
+    lc.expect(az_moved > 10.0, f"azimuth keeps moving (az moved {az_moved:+.1f}° in 1.5 s)")
+    lc.expect(message.horizon_limited, "telemetry reports horizon_limited")
+    mode = mode_name(ctx, message)
+    lc.expect(mode == "MODE_MANUAL",
+              f"no fault: the mode stays MANUAL (got {mode}; logged {sim.modes()})")
+    # Moving back up is allowed.
+    lc.expect_accepted(manual_move(ctx, link, rate=(0.0, 10.0)),
+                       "ManualMove rate az=0 el=+10 °/s", ctx.pb)
+    up = wait_for(ctx, link, "true tube elevation to rise above the limit plus hysteresis",
+                  lambda: (t := ctx.truth.latest()) and t["tube_el_deg"] > HORIZON_LIMIT_DEG + 4
+                  and t, 5)
+    lc.expect(up["tube_el_deg"] > HORIZON_LIMIT_DEG + 4, "elevation moves up again")
+    wait_telemetry(ctx, link, "horizon_limited to clear", lambda m: not m.horizon_limited, 2)
+    lc.expect_accepted(manual_move(ctx, link, stop=True), "ManualMove stop", ctx.pb)
+    link.close()
+
+
+def check_focus_limit_switch(ctx):
+    # Focus starts 20° above its low switch (-190°, hard stop at -200°).
+    sim = ctx.start("[focus]\nstart_deg = -170\n")
+    link = sim.connect()
+    start = truth(ctx, link)["focus"]["axis_deg"]
+    # A jog to 60° below the start: past the switch and the stop.
+    lc.expect_accepted(focus_move(ctx, link, jog_deg=-60.0), "Focus jog -60°", ctx.pb)
+    wait_for(ctx, link, "the focus low switch",
+             lambda: (t := ctx.truth.latest()) and t["focus"]["low_switch"], 5)
+    true = wait_for(ctx, link, "focus to stop",
+                    lambda: (t := ctx.truth.latest()) and stopped(t, ("focus",)) and t, 3)
+    idle(ctx, link, 0.5)
+    true = truth(ctx, link)
+    focus = true["focus"]
+    print(f"    true focus stopped at {focus['axis_deg']:.2f}° (switch at -190°, stop at -200°)")
+    lc.expect(stopped(true, ("focus",)), "focus stays stopped at the switch")
+    lc.expect(focus["low_switch"], "the focus low switch is pressed")
+    lc.expect(not focus["at_low_stop"] and focus["axis_deg"] > -200.0,
+              f"focus stops before its hard stop (true {focus['axis_deg']:.2f}°)")
+    lc.expect(focus["axis_deg"] < start - 15.0,
+              f"focus moved down to the switch (true {focus['axis_deg'] - start:+.1f}°)")
+    message = telemetry(ctx, link)
+    lc.expect(message.focus.limit_low, "telemetry reports the focus low limit")
+    mode = mode_name(ctx, message)
+    lc.expect(mode == "MODE_HOLD", f"no fault: the mode stays HOLD (got {mode})")
+    # Away from the switch: the high direction is still allowed. The jog is relative to the
+    # measured angle, and settles within the hold band of it.
+    measured = message.focus.angle_deg
+    lc.expect_accepted(focus_move(ctx, link, jog_deg=30.0), "Focus jog +30°", ctx.pb)
+    wait_for(ctx, link, "focus to move up and settle",
+             lambda: (t := ctx.truth.latest()) and t["focus"]["axis_deg"] > focus["axis_deg"] + 20
+             and stopped(t, ("focus",)), 5)
+    idle(ctx, link, 0.5)
+    away = truth(ctx, link)
+    error = telemetry(ctx, link).focus.angle_deg - (measured + 30.0)
+    lc.expect(abs(error) <= HOLD_BAND_DEG,
+              f"the jog away reaches its target within the {HOLD_BAND_DEG:g}° hold band "
+              f"(measured error {error:+.2f}°, true move "
+              f"{away['focus']['axis_deg'] - focus['axis_deg']:+.2f}°)")
+    lc.expect(not away["focus"]["low_switch"], "the focus low switch is released")
+    link.close()
+
+
+def watch_gps(ctx, link, seconds):
+    """Watch telemetry for `seconds`; return the elapsed time of the first fix, or None."""
+    began = time.monotonic()
+    ctx.telemetry.clear()
+    next_ping = began + KEEPALIVE_S
+    while (now := time.monotonic()) - began < seconds:
+        message = ctx.telemetry.latest()
+        if message is not None and message.HasField("gps"):
+            return now - began
+        if now >= next_ping:
+            ping(ctx, link)
+            next_ping = now + KEEPALIVE_S
+        time.sleep(0.02)
+    return None
+
+
+def check_no_gps_fix(ctx):
+    # Default scenario: the receiver fixes 5 s after startup.
+    sim = ctx.start()
+    link = sim.connect()
+    fixed_after = watch_gps(ctx, link, GPS_TIME_TO_FIX_S + 2)
+    lc.expect(fixed_after is not None,
+              f"with the default scenario telemetry reports a fix by {GPS_TIME_TO_FIX_S + 2:g} s")
+    lc.expect(truth(ctx, link)["gps_fix"], "the truth channel reports the fix")
+    message = telemetry(ctx, link)
+    print(f"    default scenario: fix at {message.gps.lat_deg:.4f}, {message.gps.lon_deg:.4f}")
+    link.close()
+    sim.stop()
+
+    sim = ctx.start("[gps]\nnever_fix = true\n")
+    link = sim.connect()
+    lc.expect(watch_gps(ctx, link, 8.0) is None,
+              "with never_fix telemetry reports no fix over 8 s")
+    lc.expect(not truth(ctx, link)["gps_fix"], "the truth channel reports no fix")
+    print("    (the ground station's refusal to plan without a fix is not built yet)")
+    # The receiver fixes once allowed to: the fix in telemetry comes from the receiver.
+    sim.send("gps_fix on")
+    lc.expect(watch_gps(ctx, link, 3.0) is not None,
+              "after gps_fix on telemetry reports a fix within 3 s")
+    link.close()
+
+
+def expect_fault(ctx, link, sim, first_line, kind, axis):
+    """Wait for Fault with a reason; check every servo is unpowered."""
+    message = wait_telemetry(ctx, link, "MODE_FAULT in telemetry",
+                             lambda m: m.mode == ctx.tpb.MODE_FAULT, 2)
+    got = fault_name(ctx, message)
+    lc.expect(got == f"{kind} {axis}", f"telemetry fault is {kind} on {axis} (got {got})")
+    lc.expect(sim.wait_line(r"mode fault", 0.5, first_line) is not None,
+              f"the simulator logs mode fault (logged {sim.modes(first_line)})")
+    true = wait_for(ctx, link, "every servo to lose power",
+                    lambda: (t := ctx.truth.latest()) and unpowered(t, AXES) and t, 1)
+    lc.expect(unpowered(true, AXES), "every servo is unpowered (truth pulse_us null)")
+    return message
+
+
+def expect_clear_fault(ctx, link):
+    lc.expect_accepted(clear_fault(ctx, link), "ClearFault with no fault condition", ctx.pb)
+    message = wait_telemetry(ctx, link, "MODE_HOLD in telemetry",
+                             lambda m: m.mode == ctx.tpb.MODE_HOLD, 2)
+    lc.expect(message.mode == ctx.tpb.MODE_HOLD, "after ClearFault the mode is HOLD")
+
+
+def check_feedback_loss_fault(ctx):
+    sim = ctx.start()
+    link = sim.connect()
+    start_rate_move(ctx, link, (10.0, 5.0))
+    first_line = sim.line_count()
+    sim.send("feedback_lost el on")
+    message = expect_fault(ctx, link, sim, first_line, "KIND_FEEDBACK_LOST", "AXIS_EL")
+    lc.expect(not message.el.feedback_ok, "telemetry reports el feedback not ok")
+    # safety-supervisor.md: ClearFault is refused while the cause is still active.
+    lc.expect_rejected(ctx.pb, clear_fault(ctx, link), "REJECT_REASON_FAULT_ACTIVE",
+                       "ClearFault with the feedback still lost")
+    sim.send("feedback_lost el off")
+    wait_telemetry(ctx, link, "el feedback ok in telemetry", lambda m: m.el.feedback_ok, 2)
+    expect_clear_fault(ctx, link)
+    idle(ctx, link, 0.5)
+    true = truth(ctx, link)
+    lc.expect(stopped(true, AXES) and unpowered(true, AXES), "nothing moves after the fault")
+    link.close()
+
+
+def check_stuck_limit_switch(ctx):
+    # One switch held pressed is a blocked direction, not a fault; the scenario presses the el
+    # high switch 1 s in. Both switches of one axis pressed at once is LimitSwitchStuck
+    # (safety-supervisor.md, fault conditions).
+    sim = ctx.start("[events]\nat = 1 switch_stuck el high pressed\n")
+    lc.expect(sim.wait_line(r"event: switch_stuck el high pressed", 3) is not None,
+              "the scenario's event is applied")
+    link = sim.connect()
+    message = wait_telemetry(ctx, link, "el limit_high in telemetry", lambda m: m.el.limit_high, 2)
+    mode = mode_name(ctx, message)
+    lc.expect(mode == "MODE_HOLD", f"one switch held pressed is no fault (mode {mode})")
+    first_line = sim.line_count()
+    sim.send("switch_stuck el low pressed")
+    message = expect_fault(ctx, link, sim, first_line, "KIND_LIMIT_SWITCH_STUCK", "AXIS_EL")
+    lc.expect(message.el.limit_low and message.el.limit_high,
+              "telemetry reports both el switches active")
+    lc.expect_rejected(ctx.pb, clear_fault(ctx, link), "REJECT_REASON_FAULT_ACTIVE",
+                       "ClearFault with both switches still pressed")
+    sim.send("switch_stuck el low off")
+    sim.send("switch_stuck el high off")
+    wait_telemetry(ctx, link, "the el switches to release",
+                   lambda m: not m.el.limit_low and not m.el.limit_high, 2)
+    expect_clear_fault(ctx, link)
+    link.close()
 
 
 CHECKS = {
@@ -555,19 +817,11 @@ CHECKS = {
     "link-drop-manual": check_link_drop_manual,
     "link-silence-manual": check_link_silence_manual,
     "link-drop-trajectory": check_link_drop_trajectory,
-    # TODO: trajectory below the horizon -> el stops at the horizon limit, az continues,
-    # horizon_limited reported. Needs the base orientation (true tilt) in the sim.
-    "horizon-limit": skip("needs the simulated base orientation and horizon scenario"),
-    # TODO: focus jog into a limit switch -> motion stops at the switch. Needs simulated limit
-    # switches at configured positions.
-    "focus-limit-switch": skip("needs simulated limit switches"),
-    # TODO: no GPS fix -> no fix in telemetry (the ground station refuses to plan). Needs the
-    # scripted NMEA stream with a no-fix scenario.
-    "no-gps-fix": skip("needs the simulated GPS"),
-    # TODO: feedback loss on an axis -> Fault with the axis named. Needs fault injection.
-    "feedback-loss-fault": skip("needs feedback-loss fault injection"),
-    # TODO: a limit switch stuck active -> the supervisor's response. Needs fault injection.
-    "stuck-limit-switch": skip("needs stuck-limit-switch fault injection"),
+    "horizon-limit": check_horizon_limit,
+    "focus-limit-switch": check_focus_limit_switch,
+    "no-gps-fix": check_no_gps_fix,
+    "feedback-loss-fault": check_feedback_loss_fault,
+    "stuck-limit-switch": check_stuck_limit_switch,
 }
 
 
@@ -577,10 +831,6 @@ def run_check(name, check, sim_path, protocol):
     try:
         check(ctx)
         ctx.close()
-    except Skipped as reason:
-        ctx.close()
-        print(f"skip: {name}: {reason}")
-        return True
     except (lc.CheckFailed, OSError) as failure:
         try:
             ctx.close()
