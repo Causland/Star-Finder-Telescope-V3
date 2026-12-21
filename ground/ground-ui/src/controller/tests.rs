@@ -717,3 +717,283 @@ mod jog {
         fake.expect_no_command(Duration::from_millis(100)).await;
     }
 }
+
+mod track {
+    use super::jog::{alive, is_manual_stop, logged_text, rate};
+    use super::*;
+    use ground_core::tracker::{TrackEnd, TrackPhase};
+    use starfinder_proto::{AxisState, ManualMove, TrajectoryPoint, manual_move};
+
+    /// Telemetry in `mode`: measured az 10, el 20, setpoint `setpoint`.
+    fn telemetry(mode: Mode, time_us: u64, setpoint: Option<(f32, f32)>) -> Telemetry {
+        let axis = |angle: f32, setpoint: Option<f32>| AxisState {
+            angle_deg: angle,
+            setpoint_deg: setpoint,
+            ..Default::default()
+        };
+        Telemetry {
+            telescope_time_us: time_us,
+            mode: mode as i32,
+            az: Some(axis(10.0, setpoint.map(|s| s.0))),
+            el: Some(axis(20.0, setpoint.map(|s| s.1))),
+            ..Default::default()
+        }
+    }
+
+    /// Connected, with Hold telemetry (measured az 10, el 20) received.
+    async fn ready() -> (ControllerHandle, Fake, u16) {
+        let (controller, fake, port) = connected().await;
+        send_telemetry_to(port, telemetry(Mode::Hold, 1_000_000, None)).await;
+        wait_snapshot(&controller, |s| s.telemetry.is_some()).await;
+        (controller, fake, port)
+    }
+
+    fn appended(command: &request::Command) -> Option<&[TrajectoryPoint]> {
+        match command {
+            request::Command::TrajectoryAppend(append) => Some(&append.points),
+            _ => None,
+        }
+    }
+
+    /// Accepts the tracker's start: the clearing abort, the appends, `TrajectoryStart`.
+    /// The points uploaded, in order.
+    async fn accept_track_start(fake: &mut Fake) -> Vec<TrajectoryPoint> {
+        assert!(is_abort(&next(fake).await));
+        fake.accept().await;
+        let mut points = Vec::new();
+        loop {
+            let command = next(fake).await;
+            fake.accept().await;
+            match appended(&command) {
+                Some(batch) => points.extend_from_slice(batch),
+                None => {
+                    assert!(
+                        matches!(command, request::Command::TrajectoryStart(_)),
+                        "{command:?}"
+                    );
+                    assert!(!points.is_empty());
+                    return points;
+                }
+            }
+        }
+    }
+
+    /// Starts a 1 °/s az sweep and waits until the controller shows it tracking.
+    async fn start_sweep(controller: &ControllerHandle, fake: &mut Fake) -> Vec<TrajectoryPoint> {
+        controller.send(Intent::TrackSweep {
+            az_rate_dps: 1.0,
+            el_rate_dps: 0.0,
+            duration: None,
+        });
+        let points = accept_track_start(fake).await;
+        wait_snapshot(controller, |s| {
+            s.track
+                .as_ref()
+                .is_some_and(|t| t.phase == TrackPhase::Tracking)
+        })
+        .await;
+        points
+    }
+
+    #[tokio::test]
+    async fn track_sweep_starts_a_tracker_from_the_measured_position() {
+        let (controller, mut fake, _) = ready().await;
+        let points = start_sweep(&controller, &mut fake).await;
+        // The first point lies the margin (200 ms) ahead: 10 + 1 °/s × 0.2 s.
+        let first = points[0].az_deg as f64;
+        assert!((first - 10.2).abs() < 0.5, "first az {first}");
+        assert!((points[0].el_deg as f64 - 20.0).abs() < 1e-3);
+        let snapshot = controller.snapshot().borrow().clone();
+        assert_eq!(snapshot.last_track_end, None);
+        fake.expect_no_command(Duration::from_millis(100)).await;
+    }
+
+    #[tokio::test]
+    async fn nudge_replaces_the_path_with_an_offset() {
+        let (controller, mut fake, _) = ready().await;
+        let points = start_sweep(&controller, &mut fake).await;
+        controller.send(Intent::Nudge {
+            daz_deg: 0.5,
+            del_deg: 0.0,
+        });
+        let command = next(&mut fake).await;
+        fake.accept().await;
+        let splice = appended(&command).expect("a splice append");
+        let mut compared = 0;
+        for point in splice {
+            if let Some(original) = points.iter().find(|p| p.t_us == point.t_us) {
+                let daz = point.az_deg as f64 - original.az_deg as f64;
+                assert!((daz - 0.5).abs() < 1e-3, "az offset {daz}");
+                assert!((point.el_deg - original.el_deg).abs() < 1e-3);
+                compared += 1;
+            }
+        }
+        assert!(compared > 0, "no splice point on the original grid");
+    }
+
+    #[tokio::test]
+    async fn jog_during_own_track_stops_it_then_moves() {
+        let (controller, mut fake, _) = ready().await;
+        let _alive = alive(&controller);
+        start_sweep(&controller, &mut fake).await;
+        controller.send(Intent::JogPressed(Dir::AzPlus));
+        assert!(is_abort(&next(&mut fake).await));
+        fake.accept().await;
+        assert_eq!(rate(&next(&mut fake).await), Some((2.0, 0.0)));
+        fake.accept().await;
+        let snapshot = wait_snapshot(&controller, |s| s.track.is_none()).await;
+        assert_eq!(snapshot.last_track_end, Some(TrackEnd::Stopped));
+        assert_eq!(snapshot.jog.held, [Dir::AzPlus]);
+    }
+
+    #[tokio::test]
+    async fn disconnect_during_track_stops_it() {
+        let (controller, mut fake, _) = ready().await;
+        start_sweep(&controller, &mut fake).await;
+        controller.send(Intent::Disconnect);
+        assert!(is_abort(&next(&mut fake).await));
+        fake.accept().await;
+        // The session is closed.
+        let closed = timeout(WAIT, fake.try_next_command()).await;
+        assert!(matches!(closed, Ok(None)), "{closed:?}");
+        let snapshot = wait_snapshot(&controller, |s| {
+            s.connection == ConnectionView::Disconnected
+        })
+        .await;
+        assert_eq!(snapshot.track, None);
+        assert_eq!(snapshot.last_track_end, Some(TrackEnd::Stopped));
+    }
+
+    #[tokio::test]
+    async fn track_end_is_published() {
+        let (controller, mut fake, port) = ready().await;
+        start_sweep(&controller, &mut fake).await;
+        let time_us = fake.clock_us + 1_000;
+        send_telemetry_to(port, telemetry(Mode::Trajectory, time_us, None)).await;
+        send_telemetry_to(port, telemetry(Mode::Hold, time_us + 100_000, None)).await;
+        let snapshot = wait_snapshot(&controller, |s| s.last_track_end.is_some()).await;
+        assert_eq!(
+            snapshot.last_track_end,
+            Some(TrackEnd::TelescopeEnded { mode: Mode::Hold })
+        );
+        assert_eq!(snapshot.track, None);
+        // Nothing is stopped: the telescope ended the track.
+        fake.expect_no_command(Duration::from_millis(100)).await;
+    }
+
+    #[tokio::test]
+    async fn stop_during_track_stops_the_tracker() {
+        let (controller, mut fake, _) = ready().await;
+        start_sweep(&controller, &mut fake).await;
+        controller.send(Intent::Stop);
+        assert!(is_abort(&next(&mut fake).await));
+        fake.accept().await;
+        let snapshot = wait_snapshot(&controller, |s| s.track.is_none()).await;
+        assert_eq!(snapshot.last_track_end, Some(TrackEnd::Stopped));
+        assert!(logged_text(&snapshot, "stop: track stop"));
+        fake.expect_no_command(Duration::from_millis(100)).await;
+    }
+
+    #[tokio::test]
+    async fn track_sweep_is_refused_while_a_jog_is_held() {
+        let (controller, mut fake, _) = ready().await;
+        let _alive = alive(&controller);
+        controller.send(Intent::JogPressed(Dir::AzPlus));
+        assert_eq!(rate(&next(&mut fake).await), Some((2.0, 0.0)));
+        fake.accept().await;
+        controller.send(Intent::TrackSweep {
+            az_rate_dps: 1.0,
+            el_rate_dps: 0.0,
+            duration: None,
+        });
+        let snapshot = wait_snapshot(&controller, |s| {
+            logged_text(s, "track: release the jog first")
+        })
+        .await;
+        assert_eq!(snapshot.track, None);
+        assert_eq!(snapshot.jog.held, [Dir::AzPlus]);
+        fake.expect_no_command(Duration::from_millis(100)).await;
+    }
+
+    #[tokio::test]
+    async fn a_rejected_track_start_is_shown() {
+        let (controller, mut fake, _) = ready().await;
+        controller.send(Intent::TrackSweep {
+            az_rate_dps: 1.0,
+            el_rate_dps: 0.0,
+            duration: None,
+        });
+        assert!(is_abort(&next(&mut fake).await));
+        fake.reject(RejectReason::Busy).await;
+        let snapshot = wait_snapshot(&controller, |s| {
+            s.track.is_none() && logged_text(s, "track not started")
+        })
+        .await;
+        assert_eq!(snapshot.last_track_end, None);
+    }
+
+    #[tokio::test]
+    async fn step_target_resets_after_the_apps_track_ends() {
+        use starfinder_proto::manual_move::Move;
+        let (controller, mut fake, port) = ready().await;
+        controller.send(Intent::GoTo {
+            az_deg: 11.0,
+            el_deg: 20.0,
+        });
+        let command = next(&mut fake).await;
+        assert!(matches!(
+            command,
+            request::Command::ManualMove(ManualMove {
+                r#move: Some(Move::GoTo(_))
+            })
+        ));
+        fake.accept().await;
+        wait_snapshot(&controller, |s| s.jog.step_target == Some((11.0, 20.0))).await;
+
+        start_sweep(&controller, &mut fake).await;
+        // The telescope ends the track in Manual (another client's move). Manual telemetry
+        // alone keeps the step target; only the end of this app's track resets it.
+        let time_us = fake.clock_us + 1_000;
+        let target = Some((11.0, 20.0));
+        send_telemetry_to(port, telemetry(Mode::Trajectory, time_us, target)).await;
+        let elsewhere = Some((50.0, 30.0));
+        let manual = telemetry(Mode::Manual, time_us + 100_000, elsewhere);
+        send_telemetry_to(port, manual).await;
+        let snapshot = wait_snapshot(&controller, |s| s.last_track_end.is_some()).await;
+        assert_eq!(snapshot.jog.step_target, None);
+
+        controller.send(Intent::JogMode(JogMode::Step));
+        controller.send(Intent::Step(Dir::AzPlus));
+        let command = next(&mut fake).await;
+        let Some(manual_move::Move::GoTo(angle)) = (match command {
+            request::Command::ManualMove(ManualMove { r#move }) => r#move,
+            _ => None,
+        }) else {
+            panic!("not a go-to: {command:?}")
+        };
+        assert_eq!((angle.az_deg, angle.el_deg), (51.0, 30.0));
+        fake.accept().await;
+        assert!(!is_manual_stop(&command));
+    }
+
+    #[tokio::test]
+    async fn series_follow_telemetry_and_the_path() {
+        let (controller, mut fake, port) = ready().await;
+        start_sweep(&controller, &mut fake).await;
+        let mut time_us = fake.clock_us;
+        for _ in 0..3 {
+            time_us += 100_000;
+            send_telemetry_to(
+                port,
+                telemetry(Mode::Trajectory, time_us, Some((10.0, 20.0))),
+            )
+            .await;
+        }
+        let snapshot = wait_snapshot(&controller, |s| !s.series.az.path.is_empty()).await;
+        let az = &snapshot.series.az;
+        assert_eq!(az.measured.last().map(|p| p[0]), Some(0.0));
+        assert!(!az.setpoint.is_empty() && !az.error.is_empty());
+        let path = az.path.last().unwrap()[1];
+        assert!((path - 10.0).abs() < 1.0, "path az {path}");
+    }
+}

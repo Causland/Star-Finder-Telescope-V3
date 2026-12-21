@@ -8,11 +8,12 @@
 //! finish. Cancelling never interrupts the wait for the task before, which keeps the order
 //! through a chain of cancelled tasks.
 
-use super::connection::{stop_tracker, trajectory_abort};
+use super::connection::trajectory_abort;
 use super::jog::{JogCommand, Prelude, move_prelude, positive};
+use super::track::{rejected, tracker_for};
 use super::{Controller, Dir, JogMode, LogKind};
 use ground_core::session::{Session, SessionError};
-use ground_core::tracker::Tracker;
+use ground_core::tracker::{TrackError, Tracker};
 use starfinder_proto::{AzElAngle, AzElRate, ManualMove, manual_move, request, response};
 use std::future::Future;
 use tokio::sync::oneshot;
@@ -82,15 +83,16 @@ async fn run_move(
     kind: MoveKind,
     r#move: Move,
     aborted: impl FnOnce(),
-) -> Result<u64, (&'static str, SessionError)> {
+) -> Result<u64, (&'static str, TrackError)> {
     match (prelude, tracker) {
-        (Prelude::StopOwnTrack, Some(tracker)) => stop_tracker(tracker)
+        (Prelude::StopOwnTrack, Some(tracker)) => tracker
+            .stop()
             .await
             .map_err(|error| ("track stop before the move", error))?,
         (Prelude::AbortForeign, _) => {
             trajectory_abort(session)
                 .await
-                .map_err(|error| ("trajectory abort before the move", error))?;
+                .map_err(|error| ("trajectory abort before the move", error.into()))?;
             aborted();
         }
         _ => {}
@@ -109,10 +111,13 @@ async fn run_move(
         r#move: Some(r#move),
     });
     let what = kind.name();
-    let response = session.request(command).await.map_err(|e| (what, e))?;
+    let response = session
+        .request(command)
+        .await
+        .map_err(|e| (what, e.into()))?;
     match response.result {
         Some(response::Result::Accepted(_)) => Ok(response.telescope_time_us),
-        _ => Err((what, SessionError::UnexpectedReply)),
+        _ => Err((what, SessionError::UnexpectedReply.into())),
     }
 }
 
@@ -171,13 +176,12 @@ impl Controller {
             return;
         };
         let mode = self.telemetry.as_ref().map(|telemetry| telemetry.mode());
-        let prelude = move_prelude(mode, self.tracker.is_some());
-        let tracker = match prelude {
-            Prelude::StopOwnTrack => self.tracker.take(),
-            Prelude::Nothing | Prelude::AbortForeign => None,
-        };
+        let prelude = move_prelude(mode, self.own_track());
         match prelude {
-            Prelude::StopOwnTrack => self.log(LogKind::Command, "stopping the track first"),
+            Prelude::StopOwnTrack => {
+                self.track_stopping();
+                self.log(LogKind::Command, "stopping the track first");
+            }
             Prelude::AbortForeign => self.log(LogKind::Command, "trajectory abort first"),
             Prelude::Nothing => {}
         }
@@ -195,7 +199,11 @@ impl Controller {
         let was_moving = self.manual_moved;
         self.manual_moved = true;
         let events = self.events.clone();
+        let slot = self.tracker.clone();
         self.spawn_motion(false, move |generation| async move {
+            // Taken now, not when the move was queued: a track start before it may have
+            // just left its tracker.
+            let tracker = tracker_for(prelude, &slot);
             let aborted = || {
                 let _ = events.send((generation, MoveEvent::ForeignAborted.into()));
             };
@@ -205,7 +213,7 @@ impl Controller {
                 Err((what, error)) => MoveEvent::Failed {
                     kind,
                     what,
-                    rejected: matches!(error, SessionError::Rejected { .. }),
+                    rejected: rejected(&error),
                     error: error.to_string(),
                     was_moving,
                 },
@@ -260,7 +268,7 @@ impl Controller {
         }
     }
 
-    fn connected_for(&mut self, what: &str) -> bool {
+    pub(super) fn connected_for(&mut self, what: &str) -> bool {
         if self.session.is_none() {
             self.log(LogKind::Warning, format!("{what}: not connected"));
         }
@@ -311,7 +319,7 @@ impl Controller {
 
     /// A step or go-to while a rate jog is held is refused: if the telescope rejected it,
     /// the rate would go on with nothing held to stop it.
-    fn jog_held_for(&mut self, what: &str) -> bool {
+    pub(super) fn jog_held_for(&mut self, what: &str) -> bool {
         let held = !self.jog.view.held.is_empty();
         if held {
             self.log(LogKind::Warning, format!("{what}: release the jog first"));

@@ -5,17 +5,21 @@
 mod connection;
 mod jog;
 mod motion;
+mod series;
 #[cfg(test)]
 mod tests;
+mod track;
 
 use self::connection::StopEvent;
 use self::jog::Jog;
 pub use self::jog::JogView;
 use self::motion::{MotionTask, MoveEvent};
+pub use self::series::{AxisSeries, PlotSeries};
+use self::track::{Track, TrackEvent, TrackerSlot};
 use ground_core::session::{Session, SessionError, SessionState};
 use ground_core::telemetry_store::TelemetryStore;
 use ground_core::time_sync::TimeSyncEstimate;
-use ground_core::tracker::{TrackEnd, Tracker, TrackerStatus};
+use ground_core::tracker::{TrackEnd, TrackerStatus};
 use starfinder_proto::Telemetry;
 use std::collections::VecDeque;
 use std::net::SocketAddr;
@@ -161,9 +165,6 @@ pub enum LogKind {
     Warning,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct PlotSeries {}
-
 type Repaint = Arc<dyn Fn() + Send + Sync>;
 
 /// The UI's side of the controller.
@@ -214,7 +215,14 @@ struct Controller {
     session: Option<Session>,
     session_state: Option<watch::Receiver<SessionState>>,
     connecting: Option<JoinHandle<ConnectResult>>,
-    tracker: Option<Tracker>,
+
+    /// The running track's tracker, for the motion tasks to take.
+    tracker: TrackerSlot,
+    /// This app's track, from the request to start it until it ended.
+    track: Option<Track>,
+    /// Numbers track starts.
+    track_ids: u64,
+    last_track_end: Option<TrackEnd>,
 
     /// The latest motion command (move or stop) running in the background.
     motion: Option<MotionTask>,
@@ -237,6 +245,9 @@ struct Controller {
     time_sync: Option<TimeSyncEstimate>,
     counters: Counters,
     log: VecDeque<LogEntry>,
+    series: PlotSeries,
+    /// Telemetry or the path changed since the series were built.
+    series_dirty: bool,
 }
 
 impl Controller {
@@ -255,7 +266,10 @@ impl Controller {
             session: None,
             session_state: None,
             connecting: None,
-            tracker: None,
+            tracker: TrackerSlot::default(),
+            track: None,
+            track_ids: 0,
+            last_track_end: None,
             motion: None,
             motion_generation: 0,
             events,
@@ -268,6 +282,8 @@ impl Controller {
             time_sync: None,
             counters: Counters::default(),
             log: VecDeque::new(),
+            series: PlotSeries::default(),
+            series_dirty: false,
         }
     }
 
@@ -306,11 +322,20 @@ impl Controller {
                 Some((generation, event)) = self.events_rx.recv() => match event {
                     MotionEvent::Stop(event) => self.stop_event(generation, event),
                     MotionEvent::Move(event) => self.move_event(generation, event),
+                    MotionEvent::Track(event) => self.track_event(event),
                 },
+                alive = track::status_changed(&mut self.track), if self.track_started() => {
+                    self.track_status_changed(alive);
+                }
                 () = watchdog, if jogging => self.watchdog_fired(),
             }
+            self.refresh_series();
             self.publish();
         }
+    }
+
+    fn track_started(&self) -> bool {
+        self.track.as_ref().is_some_and(Track::started)
     }
 
     async fn handle(&mut self, intent: Intent) {
@@ -333,7 +358,12 @@ impl Controller {
             Intent::GoTo { az_deg, el_deg } => self.go_to(az_deg, el_deg),
             Intent::FocusLost => self.release_jog("window lost focus"),
             Intent::PageChanged => self.release_jog("page changed"),
-            Intent::TrackSweep { .. } | Intent::Nudge { .. } => {}
+            Intent::TrackSweep {
+                az_rate_dps,
+                el_rate_dps,
+                duration,
+            } => self.track_sweep(az_rate_dps, el_rate_dps, duration),
+            Intent::Nudge { daz_deg, del_deg } => self.nudge(daz_deg, del_deg),
         }
     }
 
@@ -346,9 +376,9 @@ impl Controller {
             counters: self.counters,
             jog: self.jog.view.clone(),
             stop_unconfirmed: self.stop_unconfirmed.clone(),
-            track: None,
-            last_track_end: None,
-            series: PlotSeries::default(),
+            track: self.track.as_ref().map(Track::status),
+            last_track_end: self.last_track_end.clone(),
+            series: self.series.clone(),
             log: self.log.iter().cloned().collect(),
         };
         self.snapshot.send_replace(Arc::new(snapshot));
@@ -374,6 +404,15 @@ impl Drop for Controller {
     /// However the controller ends, no stop keeps retrying (and holding the session) after.
     fn drop(&mut self) {
         self.cancel_motion();
+        // Dropping the tracker would leave the track running, and the session open with
+        // it: stop it in the background.
+        if let Some(tracker) = track::take(&self.tracker)
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            runtime.spawn(async move {
+                let _ = tracker.stop().await;
+            });
+        }
     }
 }
 
@@ -382,11 +421,18 @@ impl Drop for Controller {
 enum MotionEvent {
     Stop(StopEvent),
     Move(MoveEvent),
+    Track(TrackEvent),
 }
 
 impl From<StopEvent> for MotionEvent {
     fn from(event: StopEvent) -> Self {
         MotionEvent::Stop(event)
+    }
+}
+
+impl From<TrackEvent> for MotionEvent {
+    fn from(event: TrackEvent) -> Self {
+        MotionEvent::Track(event)
     }
 }
 

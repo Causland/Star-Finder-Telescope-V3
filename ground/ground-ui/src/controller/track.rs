@@ -1,0 +1,473 @@
+//! This app's track: starting a test sweep, nudging it, following the tracker's status and
+//! recording how the track ended.
+//!
+//! The `Tracker` itself lives in a `TrackerSlot` that the motion tasks take it from when
+//! they run, not when they are queued: a stop or a move queued behind a track start that
+//! has not finished yet still finds the tracker that start leaves there.
+
+use super::jog::Prelude;
+use super::series::build_series;
+use super::{Controller, LogKind, MotionEvent};
+use ground_core::session::SessionError;
+use ground_core::tracker::path::{AxisTarget, Path, Sweep};
+use ground_core::tracker::plan::TrackerConfig;
+use ground_core::tracker::{TrackEnd, TrackError, TrackPhase, Tracker, TrackerStatus};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
+use tokio::sync::{mpsc, watch};
+
+/// Where the running track's `Tracker` is kept; empty while a motion task has it.
+pub(super) type TrackerSlot = Arc<Mutex<Option<Tracker>>>;
+
+/// Takes the tracker out of `slot`, if there is one.
+pub(super) fn take(slot: &TrackerSlot) -> Option<Tracker> {
+    slot.lock().unwrap().take()
+}
+
+/// A path shifted by a constant offset; ends with it.
+pub(crate) struct Offset(pub Arc<dyn Path>, pub AxisTarget);
+
+impl Path for Offset {
+    fn at(&self, utc: SystemTime) -> AxisTarget {
+        let base = self.0.at(utc);
+        AxisTarget {
+            az_deg: base.az_deg + self.1.az_deg,
+            el_deg: base.el_deg + self.1.el_deg,
+        }
+    }
+
+    fn end(&self) -> Option<SystemTime> {
+        self.0.end()
+    }
+}
+
+/// This app's track, from the request to start it until it ended.
+pub(super) struct Track {
+    /// Tells this track's start events from an earlier one's.
+    id: u64,
+    /// `None` while the track is starting.
+    status: Option<watch::Receiver<TrackerStatus>>,
+    /// The path asked for, and the nudges added up.
+    base: Arc<dyn Path>,
+    offset: AxisTarget,
+    /// The path followed: `base` plus `offset`.
+    pub path: Arc<dyn Path>,
+    /// Telescope time the path starts being plotted at.
+    pub since_us: u64,
+    /// A stop or a move is ending the track: no more nudges.
+    stopping: bool,
+}
+
+impl Track {
+    /// The tracker has started; its status is followed.
+    pub fn started(&self) -> bool {
+        self.status.is_some()
+    }
+
+    /// The status to publish; while starting, one made up to say so.
+    pub fn status(&self) -> TrackerStatus {
+        match &self.status {
+            Some(status) => status.borrow().clone(),
+            None => TrackerStatus {
+                phase: TrackPhase::Starting,
+                trajectory_id: 0,
+                uploads: 0,
+                points_uploaded: 0,
+                last_point_us: None,
+                buffered_horizon: None,
+                retries: 0,
+                last_error: None,
+            },
+        }
+    }
+}
+
+/// Progress of a track start or a nudge.
+#[derive(Debug)]
+pub(super) enum TrackEvent {
+    Started {
+        id: u64,
+        status: watch::Receiver<TrackerStatus>,
+    },
+    Failed {
+        id: u64,
+        error: String,
+        rejected: bool,
+    },
+    /// The start was cancelled (by a stop, or the session closing) before it finished.
+    Cancelled {
+        id: u64,
+    },
+    NudgeFailed {
+        error: String,
+        rejected: bool,
+    },
+}
+
+/// The telescope refused the request.
+pub(super) fn rejected(error: &TrackError) -> bool {
+    matches!(error, TrackError::Session(SessionError::Rejected { .. }))
+}
+
+type Events = mpsc::UnboundedSender<(u64, MotionEvent)>;
+
+/// Sends `Cancelled` when dropped before the start finished, also if never polled.
+struct StartGuard {
+    id: u64,
+    generation: u64,
+    events: Events,
+    finished: bool,
+}
+
+impl StartGuard {
+    fn send(mut self, event: TrackEvent) {
+        self.finished = true;
+        let _ = self.events.send((self.generation, event.into()));
+    }
+}
+
+impl Drop for StartGuard {
+    fn drop(&mut self) {
+        if !self.finished {
+            let event = TrackEvent::Cancelled { id: self.id };
+            let _ = self.events.send((self.generation, event.into()));
+        }
+    }
+}
+
+/// The tracker taken out of its slot for a while; put back when dropped, also when the
+/// task is cancelled, unless its track has ended or the slot has been filled meanwhile.
+struct Loan {
+    slot: TrackerSlot,
+    tracker: Option<Tracker>,
+}
+
+impl Drop for Loan {
+    fn drop(&mut self) {
+        if let Some(tracker) = self.tracker.take() {
+            let ended = matches!(tracker.status().borrow().phase, TrackPhase::Ended(_));
+            let mut slot = self.slot.lock().unwrap();
+            if !ended && slot.is_none() {
+                *slot = Some(tracker);
+            }
+        }
+    }
+}
+
+/// Waits for the track's status to change; `false` once the tracker task is gone. Only
+/// polled while there is a started track.
+pub(super) async fn status_changed(track: &mut Option<Track>) -> bool {
+    match track.as_mut().and_then(|track| track.status.as_mut()) {
+        Some(status) => status.changed().await.is_ok(),
+        None => std::future::pending().await,
+    }
+}
+
+impl Controller {
+    /// Starts tracking a sweep from the measured position, at constant rates, for
+    /// `duration` or without end. Refused while a jog is held or a track runs.
+    pub(super) fn track_sweep(
+        &mut self,
+        az_rate_dps: f64,
+        el_rate_dps: f64,
+        duration: Option<Duration>,
+    ) {
+        if !(az_rate_dps.is_finite() && el_rate_dps.is_finite()) {
+            self.log(LogKind::Warning, "track: not a number");
+            return;
+        }
+        if !self.connected_for("track") || self.jog_held_for("track") {
+            return;
+        }
+        if self.track.is_some() {
+            self.log(LogKind::Warning, "track: a track is already running");
+            return;
+        }
+        let measured = self.telemetry.as_ref().and_then(|telemetry| {
+            let az = telemetry.az.as_ref()?.angle_deg;
+            let el = telemetry.el.as_ref()?.angle_deg;
+            Some(AxisTarget {
+                az_deg: az.into(),
+                el_deg: el.into(),
+            })
+        });
+        let Some(start) = measured else {
+            self.log(LogKind::Warning, "track: no telemetry to start from");
+            return;
+        };
+        let Some(estimate) = self.time_sync else {
+            self.log(LogKind::Warning, "track: no time sync with the telescope");
+            return;
+        };
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        let now = SystemTime::now();
+        let path: Arc<dyn Path> = Arc::new(Sweep {
+            start_utc: now,
+            start,
+            az_rate_dps,
+            el_rate_dps,
+            end: duration.map(|duration| now + duration),
+        });
+        self.track_ids += 1;
+        let id = self.track_ids;
+        self.track = Some(Track {
+            id,
+            status: None,
+            base: path.clone(),
+            offset: AxisTarget {
+                az_deg: 0.0,
+                el_deg: 0.0,
+            },
+            path: path.clone(),
+            since_us: estimate.to_telescope_us(now),
+            stopping: false,
+        });
+        self.series_dirty = true;
+        let lasting = match duration {
+            Some(duration) => format!("for {:.1} s", duration.as_secs_f64()),
+            None => "without end".to_string(),
+        };
+        self.log(
+            LogKind::Command,
+            format!(
+                "track sweep: az {az_rate_dps:+.3} el {el_rate_dps:+.3} °/s from az {:.3} \
+                 el {:.3} °, {lasting}",
+                start.az_deg, start.el_deg
+            ),
+        );
+        if self.stop_unconfirmed.take().is_some() {
+            self.log(
+                LogKind::Info,
+                "the unconfirmed stop is replaced by this track",
+            );
+        }
+        let slot = self.tracker.clone();
+        let events = self.events.clone();
+        self.spawn_motion(false, move |generation| {
+            // Made before the task is polled, so a start cancelled before it ran is told.
+            let guard = StartGuard {
+                id,
+                generation,
+                events,
+                finished: false,
+            };
+            async move {
+                let event = match session.track(path, TrackerConfig::default()).await {
+                    Ok(tracker) => {
+                        let status = tracker.status();
+                        *slot.lock().unwrap() = Some(tracker);
+                        TrackEvent::Started { id, status }
+                    }
+                    Err(error) => TrackEvent::Failed {
+                        id,
+                        rejected: rejected(&error),
+                        error: error.to_string(),
+                    },
+                };
+                guard.send(event);
+            }
+        });
+    }
+
+    /// Shifts the running track by (`daz_deg`, `del_deg`), adding up with earlier nudges.
+    pub(super) fn nudge(&mut self, daz_deg: f64, del_deg: f64) {
+        if !(daz_deg.is_finite() && del_deg.is_finite()) {
+            self.log(LogKind::Warning, "nudge: not a number");
+            return;
+        }
+        let running = self
+            .track
+            .as_mut()
+            .filter(|track| track.status.is_some() && !track.stopping);
+        let Some(track) = running else {
+            self.log(LogKind::Warning, "nudge: no track running");
+            return;
+        };
+        track.offset.az_deg += daz_deg;
+        track.offset.el_deg += del_deg;
+        let path: Arc<dyn Path> = Arc::new(Offset(track.base.clone(), track.offset));
+        track.path = path.clone();
+        let offset = track.offset;
+        self.series_dirty = true;
+        self.log(
+            LogKind::Command,
+            format!(
+                "nudge: az {daz_deg:+.3} el {del_deg:+.3} ° (offset az {:+.3} el {:+.3} °)",
+                offset.az_deg, offset.el_deg
+            ),
+        );
+        let slot = self.tracker.clone();
+        let events = self.events.clone();
+        self.spawn_motion(false, move |generation| async move {
+            let loan = Loan {
+                tracker: take(&slot),
+                slot,
+            };
+            // No tracker: the track is ending; its end shows in its status.
+            let Some(tracker) = &loan.tracker else {
+                return;
+            };
+            if let Err(error) = tracker.replace_path(path).await {
+                let event = TrackEvent::NudgeFailed {
+                    rejected: rejected(&error),
+                    error: error.to_string(),
+                };
+                let _ = events.send((generation, event.into()));
+            }
+        });
+    }
+
+    pub(super) fn track_event(&mut self, event: TrackEvent) {
+        let current = |track: &Option<Track>, id: u64| {
+            track
+                .as_ref()
+                .is_some_and(|track| track.id == id && track.status.is_none())
+        };
+        match event {
+            TrackEvent::Started { id, status } => {
+                if !current(&self.track, id) {
+                    return;
+                }
+                // The start's abort ended any manual move of this app.
+                self.manual_moved = false;
+                let trajectory_id = status.borrow().trajectory_id;
+                if let Some(track) = self.track.as_mut() {
+                    track.status = Some(status);
+                }
+                self.log(
+                    LogKind::Info,
+                    format!("tracking, trajectory {trajectory_id}"),
+                );
+                // It may have ended already: no change would tell.
+                self.track_status_changed(true);
+            }
+            TrackEvent::Failed {
+                id,
+                error,
+                rejected,
+            } => {
+                if current(&self.track, id) {
+                    self.track = None;
+                    self.series_dirty = true;
+                    let kind = if rejected {
+                        LogKind::Rejected
+                    } else {
+                        LogKind::Warning
+                    };
+                    self.log(kind, format!("track not started: {error}"));
+                }
+            }
+            TrackEvent::Cancelled { id } => {
+                if current(&self.track, id) {
+                    self.track = None;
+                    self.series_dirty = true;
+                    self.log(LogKind::Info, "track start cancelled");
+                }
+            }
+            TrackEvent::NudgeFailed { error, rejected } => {
+                let kind = if rejected {
+                    LogKind::Rejected
+                } else {
+                    LogKind::Warning
+                };
+                self.log(kind, format!("nudge not accepted: {error}"));
+            }
+        }
+    }
+
+    /// Takes in the track's latest status; `alive` is false once the tracker task is gone.
+    pub(super) fn track_status_changed(&mut self, alive: bool) {
+        let Some(status) = self.track.as_mut().and_then(|t| t.status.as_mut()) else {
+            return;
+        };
+        let phase = status.borrow_and_update().phase.clone();
+        match phase {
+            TrackPhase::Ended(end) => self.end_track(end),
+            _ if !alive => {
+                self.end_track(TrackEnd::Failed("the tracker task stopped".into()));
+            }
+            _ => {}
+        }
+    }
+
+    /// Records how the track ended and drops it, and its tracker. The next step starts
+    /// from telemetry.
+    fn end_track(&mut self, end: TrackEnd) {
+        let kind = match end {
+            TrackEnd::Completed | TrackEnd::Stopped => LogKind::Info,
+            _ => LogKind::Warning,
+        };
+        self.log(kind, format!("track ended: {end:?}"));
+        self.last_track_end = Some(end);
+        self.track = None;
+        drop(take(&self.tracker));
+        self.jog.forget_target();
+        self.series_dirty = true;
+    }
+
+    /// A stop or a move is about to take the tracker: no more nudges.
+    pub(super) fn track_stopping(&mut self) {
+        if let Some(track) = self.track.as_mut() {
+            track.stopping = true;
+        }
+    }
+
+    /// What a move needs before it, given this app's track.
+    pub(super) fn own_track(&self) -> bool {
+        self.track.is_some()
+    }
+
+    /// After the session closed (by this app): the track's end, as its status shows it,
+    /// else the link closing. A track still starting just goes.
+    pub(super) fn track_closed(&mut self) {
+        let Some(track) = self.track.take() else {
+            return;
+        };
+        self.series_dirty = true;
+        let Some(status) = track.status else {
+            return;
+        };
+        let end = match &status.borrow().phase {
+            TrackPhase::Ended(end) => end.clone(),
+            _ => TrackEnd::LinkClosed {
+                reason: "disconnected".into(),
+            },
+        };
+        self.end_track(end);
+    }
+
+    /// The link closed: the tracker goes (its task sees the link closed and ends the
+    /// track, which the status shows); a track still starting just goes.
+    pub(super) fn track_link_closed(&mut self) {
+        drop(take(&self.tracker));
+        if self.track.as_ref().is_some_and(|t| t.status.is_none()) {
+            self.track = None;
+            self.series_dirty = true;
+        }
+    }
+
+    /// Rebuilds the plot series if telemetry or the path changed.
+    pub(super) fn refresh_series(&mut self) {
+        if !self.series_dirty {
+            return;
+        }
+        self.series_dirty = false;
+        let track = self.track.as_ref();
+        self.series = build_series(
+            &self.store,
+            self.time_sync.as_ref(),
+            track.map(|track| &*track.path),
+            track.map(|track| track.since_us),
+        );
+    }
+}
+
+/// A move's prelude takes the tracker only to stop this app's track.
+pub(super) fn tracker_for(prelude: Prelude, slot: &TrackerSlot) -> Option<Tracker> {
+    match prelude {
+        Prelude::StopOwnTrack => take(slot),
+        Prelude::Nothing | Prelude::AbortForeign => None,
+    }
+}

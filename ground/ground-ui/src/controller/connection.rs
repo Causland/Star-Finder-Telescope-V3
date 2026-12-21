@@ -1,5 +1,6 @@
 //! Connecting, disconnecting, following the session state, and stopping the telescope.
 
+use super::track::{rejected, take};
 use super::{ConnectResult, ConnectionView, Controller, Counters, LogKind};
 use ground_core::session::{LinkState, Session, SessionConfig, SessionError, TelemetryBind};
 use ground_core::tracker::{TrackError, Tracker};
@@ -39,20 +40,21 @@ pub(super) fn manual_stop_wanted(
 }
 
 /// The telescope refuses the request in its current mode.
-fn wrong_mode(error: &SessionError) -> bool {
+fn wrong_mode(error: &TrackError) -> bool {
     matches!(
         error,
-        SessionError::Rejected {
+        TrackError::Session(SessionError::Rejected {
             reason: RejectReason::WrongMode,
             ..
-        }
+        })
     )
 }
 
 /// Sends a stop until the telescope accepts it, retrying every `backoff` on any error but
 /// a closed link. The first attempt stops `tracker` if there is one; otherwise each attempt
-/// picks by `manual_stop_wanted` with the latest telemetry. Returns `Err` only when the
-/// link has closed.
+/// picks by `manual_stop_wanted` with the latest telemetry. A failed track stop is retried
+/// as a `TrajectoryAbort`; its error is reported as the tracker gave it. Returns `Err`
+/// only when the link has closed.
 pub(super) async fn send_stop_until_accepted(
     session: &Session,
     mut tracker: Option<Tracker>,
@@ -67,9 +69,12 @@ pub(super) async fn send_stop_until_accepted(
         let manual_stop = manual_stop_wanted(mode(session), manual, first, manual_refused);
         first = false;
         let (kind, result) = match tracker.take() {
-            Some(tracker) => ("track stop", stop_tracker(tracker).await),
-            None if manual_stop => ("manual stop", session.manual_stop().await),
-            None => ("trajectory abort", trajectory_abort(session).await),
+            Some(tracker) => ("track stop", tracker.stop().await),
+            None if manual_stop => ("manual stop", session.manual_stop().await.map_err(into)),
+            None => (
+                "trajectory abort",
+                trajectory_abort(session).await.map_err(into),
+            ),
         };
         if last_kind != Some(kind) {
             report(StopEvent::Sending(kind));
@@ -80,11 +85,11 @@ pub(super) async fn send_stop_until_accepted(
                 report(StopEvent::Accepted);
                 return Ok(());
             }
-            Err(error @ SessionError::Closed { .. }) => return Err(error),
+            Err(TrackError::Session(error @ SessionError::Closed { .. })) => return Err(error),
             Err(error) => {
                 manual_refused |= kind == "manual stop" && wrong_mode(&error);
                 report(StopEvent::Failed {
-                    rejected: matches!(error, SessionError::Rejected { .. }),
+                    rejected: rejected(&error),
                     error: error.to_string(),
                 })
             }
@@ -112,14 +117,8 @@ pub(super) async fn trajectory_abort(session: &Session) -> Result<(), SessionErr
     }
 }
 
-/// A tracker error other than a session error counts as a failed stop, to be retried
-/// with `TrajectoryAbort`.
-pub(super) async fn stop_tracker(tracker: Tracker) -> Result<(), SessionError> {
-    match tracker.stop().await {
-        Ok(()) => Ok(()),
-        Err(TrackError::Session(error)) => Err(error),
-        Err(error) => Err(SessionError::Io(std::io::Error::other(error.to_string()))),
-    }
+fn into(error: SessionError) -> TrackError {
+    TrackError::Session(error)
 }
 
 impl Controller {
@@ -148,6 +147,9 @@ impl Controller {
                 );
                 self.connection = ConnectionView::Connected { telescope };
                 self.store.clear();
+                self.series_dirty = true;
+                // A start that raced the close of the last session may have left one.
+                drop(take(&self.tracker));
                 self.telemetry = None;
                 self.counters = Counters::default();
                 self.session_state = Some(session.state());
@@ -190,6 +192,7 @@ impl Controller {
             && state.telemetry_count != self.counters.telemetry_count
         {
             self.store.push(received.message.clone());
+            self.series_dirty = true;
             self.jog.telemetry(&received.message);
             self.telemetry = Some(received.message.clone());
         }
@@ -212,7 +215,7 @@ impl Controller {
         self.forget_motion();
         self.session_state = None;
         self.session = None;
-        self.tracker = None;
+        self.track_link_closed();
     }
 
     /// Without a session nothing is held or moving; the next step starts from telemetry.
@@ -231,11 +234,17 @@ impl Controller {
             return;
         };
         self.stop_unconfirmed = None;
+        self.track_stopping();
         let events = self.events.clone();
-        let tracker = self.tracker.take();
+        let slot = self.tracker.clone();
+        // Without a track of this app (or its start) any tracker left is stale.
+        let own_track = self.own_track();
         let manual = self.manual_moved;
         let backoff = self.config.stop_retry_backoff;
         self.spawn_motion(true, move |generation| async move {
+            // Taken now, not when the stop was queued: a track start before it may have
+            // just left its tracker.
+            let tracker = take(&slot).filter(|_| own_track);
             // A closed link shows in the session state.
             let _ = send_stop_until_accepted(&session, tracker, manual, backoff, |event| {
                 let _ = events.send((generation, event.into()));
@@ -278,10 +287,11 @@ impl Controller {
         }
         self.cancel_motion();
         self.session_state = None;
-        let tracker = self.tracker.take();
+        let tracker = take(&self.tracker);
         let manual = self.manual_moved;
         self.forget_motion();
         let Some(session) = self.session.take() else {
+            self.track_closed();
             return;
         };
         let generation = self.motion_generation;
@@ -302,6 +312,7 @@ impl Controller {
         }
         self.stop_unconfirmed = None;
         session.close().await;
+        self.track_closed();
     }
 
     /// Stops and closes the session within `exit_stop_wait`.
