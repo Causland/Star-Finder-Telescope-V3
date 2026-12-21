@@ -360,6 +360,8 @@ mod tests {
         let window = config.lead - config.min_margin;
         let expected = (window.as_micros() / config.step.as_micros()) as u64 + 1;
         assert_eq!(times.len() as u64, expected);
+        // The abort's reply was stamped before the tracker read its clock, and the fake's
+        // clock is real time, so the tracker's "now" is past that stamp.
         assert!(times[0] >= received[1].clock_us + 200_000, "{times:?}");
 
         let status = tracker.status().borrow().clone();

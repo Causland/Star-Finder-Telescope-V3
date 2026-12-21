@@ -50,11 +50,14 @@ impl Fake {
         Some(Request::decode(body.as_slice()).unwrap())
     }
 
-    /// Stamps the reply with the real time since boot, and at least 1 ms after the last
-    /// reply (a test may set `clock_us` ahead to pick the stamp).
+    /// Stamps the reply with the real time since boot, like a telescope whose clock runs
+    /// at the laptop's rate, so time sync estimates it to within a round trip. Stamps
+    /// strictly increase, by 1 µs at least: a larger floor would run the clock ahead of
+    /// real time when replies come quickly. A test may set `clock_us` ahead to pick the
+    /// next stamp (`clock_us + 1`).
     pub(crate) async fn reply(&mut self, result: response::Result) {
         let since_boot = u64::try_from(self.booted.elapsed().as_micros()).unwrap();
-        self.clock_us = (self.clock_us + 1_000).max(BOOT_CLOCK_US + since_boot);
+        self.clock_us = (self.clock_us + 1).max(BOOT_CLOCK_US + since_boot);
         let response = Response {
             telescope_time_us: self.clock_us,
             result: Some(result),

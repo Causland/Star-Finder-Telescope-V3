@@ -673,7 +673,7 @@ mod tests {
                         .is_err(),
                     "a second request arrived before the first was answered"
                 );
-                fake.clock_us = time_for(rate.az_deg_s) - 1_000;
+                fake.clock_us = time_for(rate.az_deg_s) - 1;
                 fake.accept().await;
                 answered += 1;
             }
