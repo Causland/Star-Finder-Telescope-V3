@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime};
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
 
 /// A command and where to send its outcome.
 pub(crate) type Envelope = (
@@ -24,6 +25,7 @@ pub(crate) struct CommandTask {
     state: watch::Sender<SessionState>,
     time_sync: TimeSync,
     last_exchange: Instant,
+    stop_on_close: Option<JoinHandle<()>>,
 }
 
 impl CommandTask {
@@ -40,7 +42,13 @@ impl CommandTask {
             state,
             time_sync: TimeSync::new(DEFAULT_WINDOW),
             last_exchange: Instant::now(),
+            stop_on_close: None,
         }
+    }
+
+    /// A task (telemetry) to stop when this one ends, however it ends.
+    pub(crate) fn stop_on_close(&mut self, task: JoinHandle<()>) {
+        self.stop_on_close = Some(task);
     }
 
     pub(crate) fn state(&self) -> &watch::Sender<SessionState> {
@@ -122,6 +130,11 @@ impl CommandTask {
             }
         };
         self.publish_closed(&reason);
+        if let Some(task) = self.stop_on_close.take() {
+            task.abort();
+            // Wait until it is gone, so its socket is closed when `close()` returns.
+            let _ = task.await;
+        }
         commands.close();
         while let Some((_, reply)) = commands.recv().await {
             let _ = reply.send(Err(SessionError::Closed {

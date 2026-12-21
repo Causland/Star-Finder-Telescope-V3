@@ -3,6 +3,7 @@
 
 use crate::command_task::{CommandTask, Envelope};
 use crate::framing::FrameError;
+use crate::telemetry_task;
 use crate::time_sync::TimeSyncEstimate;
 use starfinder_proto::{
     AzElAngle, AzElRate, Hello, ManualMove, ProtocolVersion, RejectReason, Response, Telemetry,
@@ -116,7 +117,6 @@ pub enum SessionError {
 struct Shared {
     shutdown: Arc<Notify>,
     command_task: Mutex<Option<JoinHandle<()>>>,
-    _telemetry_socket: UdpSocket,
 }
 
 /// A connected telescope. Cheap to clone; every clone sends through the same link,
@@ -125,6 +125,7 @@ struct Shared {
 pub struct Session {
     commands: mpsc::Sender<Envelope>,
     state: watch::Receiver<SessionState>,
+    telemetry_addr: SocketAddr,
     shared: Arc<Shared>,
 }
 
@@ -170,16 +171,25 @@ impl Session {
             }
         });
 
+        // Datagrams that arrived since the bind wait in the socket's buffer.
+        let telemetry_addr = telemetry_socket.local_addr()?;
+        let telemetry = telemetry_task::spawn(
+            telemetry_socket,
+            config.telescope.ip(),
+            task.state().clone(),
+        );
+        task.stop_on_close(telemetry);
+
         let (commands, receiver) = mpsc::channel(COMMAND_QUEUE);
         let shutdown = Arc::new(Notify::new());
         let command_task = tokio::spawn(task.run(receiver, shutdown.clone()));
         Ok(Session {
             commands,
             state: state_rx,
+            telemetry_addr,
             shared: Arc::new(Shared {
                 shutdown,
                 command_task: Mutex::new(Some(command_task)),
-                _telemetry_socket: telemetry_socket,
             }),
         })
     }
@@ -233,6 +243,11 @@ impl Session {
         self.state.clone()
     }
 
+    /// Where telemetry is received.
+    pub fn telemetry_addr(&self) -> SocketAddr {
+        self.telemetry_addr
+    }
+
     /// Closes the link for every clone and waits for the command task to finish.
     pub async fn close(self) {
         self.shared.shutdown.notify_one();
@@ -279,11 +294,11 @@ fn expect_accepted(response: Response) -> Result<(), SessionError> {
 mod tests {
     use super::*;
     use starfinder_proto::{
-        Accepted, AzElRate, ClearFault, Hello, HelloReply, ManualMove, Message, Ping, RejectReason,
-        Rejected, Request, Response, manual_move, request, response,
+        Accepted, AzElRate, ClearFault, Hello, HelloReply, ManualMove, Message, Mode, Ping,
+        RejectReason, Rejected, Request, Response, Telemetry, manual_move, request, response,
     };
     use std::net::SocketAddr;
-    use std::time::Duration;
+    use std::time::{Duration, SystemTime};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
     use tokio::time::{Instant, timeout};
@@ -544,6 +559,113 @@ mod tests {
             session.manual_stop().await,
             Err(SessionError::Closed { .. })
         ));
+    }
+
+    fn telemetry(time_us: u64) -> Vec<u8> {
+        Telemetry {
+            telescope_time_us: time_us,
+            mode: Mode::Hold as i32,
+            ..Default::default()
+        }
+        .encode_to_vec()
+    }
+
+    async fn send_datagram(to: SocketAddr, bytes: &[u8]) {
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        socket.send_to(bytes, to).await.unwrap();
+    }
+
+    async fn wait_state(
+        session: &Session,
+        within: Duration,
+        f: impl FnMut(&SessionState) -> bool,
+    ) -> SessionState {
+        let mut state = session.state();
+        let result = timeout(within, state.wait_for(f)).await;
+        match result {
+            Ok(Ok(state)) => state.clone(),
+            _ => panic!("state never matched; last: {:?}", *session.state().borrow()),
+        }
+    }
+
+    #[tokio::test]
+    async fn telemetry_updates_state() {
+        let (session, _fake) = connected().await;
+        let port = session.telemetry_addr().port();
+        let to = SocketAddr::from(([127, 0, 0, 1], port));
+        for n in 1..=3 {
+            send_datagram(to, &telemetry(n)).await;
+        }
+        let state = wait_state(&session, Duration::from_secs(1), |s| s.telemetry_count == 3).await;
+        let latest = state.telemetry.unwrap();
+        assert_eq!(latest.message.telescope_time_us, 3);
+        assert_eq!(latest.message.mode(), Mode::Hold);
+        let age = SystemTime::now().duration_since(latest.received).unwrap();
+        assert!(age < Duration::from_secs(1), "received {age:?} ago");
+    }
+
+    #[tokio::test]
+    async fn undecodable_telemetry_is_counted() {
+        let (session, _fake) = connected().await;
+        let to = SocketAddr::from(([127, 0, 0, 1], session.telemetry_addr().port()));
+        send_datagram(to, &[0xff, 0xff, 0xff]).await;
+        let state = wait_state(&session, Duration::from_secs(1), |s| {
+            s.telemetry_decode_errors == 1
+        })
+        .await;
+        assert_eq!(state.telemetry_count, 0);
+        assert_eq!(state.link, LinkState::Connected);
+    }
+
+    #[tokio::test]
+    async fn telemetry_bind_in_use_fails_connect() {
+        let taken = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut config = test_config(listener.local_addr().unwrap());
+        config.telemetry = TelemetryBind::Addr(taken.local_addr().unwrap());
+        let result = Session::connect(config).await;
+        assert!(
+            matches!(result, Err(SessionError::Io(_))),
+            "{:?}",
+            result.err()
+        );
+        assert!(
+            timeout(Duration::from_millis(100), listener.accept())
+                .await
+                .is_err(),
+            "connect made a TCP connection despite the bind failure"
+        );
+    }
+
+    #[tokio::test]
+    async fn prebound_socket_is_used() {
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let to = socket.local_addr().unwrap();
+        let (session, _fake, _) = connect_fake(
+            move |telescope| SessionConfig {
+                telemetry: TelemetryBind::Socket(socket),
+                ..test_config(telescope)
+            },
+            1,
+        )
+        .await;
+        let session = session.unwrap();
+        assert_eq!(session.telemetry_addr(), to);
+        send_datagram(to, &telemetry(7)).await;
+        wait_state(&session, Duration::from_secs(1), |s| s.telemetry_count == 1).await;
+    }
+
+    #[tokio::test]
+    async fn telemetry_stops_when_the_session_closes() {
+        let (session, _fake) = connected().await;
+        let to = SocketAddr::from(([127, 0, 0, 1], session.telemetry_addr().port()));
+        let state = session.state();
+        session.close().await;
+        // The socket is released once the telemetry task is stopped.
+        tokio::net::UdpSocket::bind(to)
+            .await
+            .expect("telemetry socket still bound after close");
+        assert_eq!(state.borrow().telemetry_count, 0);
     }
 
     #[tokio::test]

@@ -3,4 +3,5 @@
 mod command_task;
 pub mod framing;
 pub mod session;
+mod telemetry_task;
 pub mod time_sync;
