@@ -243,18 +243,18 @@ int main(int argc, char** argv)
     (void)std::printf("config: %s\n", core::sourceName(config.snapshot().source));
   }
 
-  sim::Mount mount{clock, mountParams()};
-  sim::SimPwmOutput azPwm{mount, core::AxisId::AZ};
-  sim::SimPwmOutput elPwm{mount, core::AxisId::EL};
-  sim::SimPwmOutput focusPwm{mount, core::AxisId::FOCUS};
-  sim::SimPulseCapture azCapture{mount, core::AxisId::AZ};
-  sim::SimPulseCapture elCapture{mount, core::AxisId::EL};
-  sim::SimPulseCapture focusCapture{mount, core::AxisId::FOCUS};
+  sim::Mount mount{mountParams()};
+  sim::SimPwmOutput azPwm{mount, clock, core::AxisId::AZ};
+  sim::SimPwmOutput elPwm{mount, clock, core::AxisId::EL};
+  sim::SimPwmOutput focusPwm{mount, clock, core::AxisId::FOCUS};
+  sim::SimPulseCapture azCapture{mount, clock, core::AxisId::AZ};
+  sim::SimPulseCapture elCapture{mount, clock, core::AxisId::EL};
+  sim::SimPulseCapture focusCapture{mount, clock, core::AxisId::FOCUS};
   sim::OpenLimitSwitch elLow;
   sim::OpenLimitSwitch elHigh;
   sim::OpenLimitSwitch focusLow;
   sim::OpenLimitSwitch focusHigh;
-  sim::SimImu imu{mount};
+  sim::SimImu imu{mount, clock};
   sim::SilentByteStream gpsStream;
 
   core::Gps gps{config.current().gps, gpsStream};

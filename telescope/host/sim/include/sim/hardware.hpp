@@ -25,8 +25,9 @@ class SimPwmOutput final : public core::PwmOutput
 {
 public:
   /// @param[in] mount the mount; must outlive the output.
+  /// @param[in] clock the telescope clock; must outlive the output.
   /// @param[in] axis the servo's axis.
-  SimPwmOutput(Mount& mount, core::AxisId axis);
+  SimPwmOutput(Mount& mount, const Clock& clock, core::AxisId axis);
 
   /// @copydoc core::PwmOutput::setPulseUs
   void setPulseUs(uint32_t widthUs) override;
@@ -35,8 +36,9 @@ public:
   void stop() override;
 
 private:
-  Mount& m_mount;      ///< The mount.
-  core::AxisId m_axis; ///< The servo's axis.
+  Mount& m_mount;       ///< The mount.
+  const Clock& m_clock; ///< Telescope time.
+  core::AxisId m_axis;  ///< The servo's axis.
 };
 
 /// One servo's feedback signal, read from the simulated mount.
@@ -44,15 +46,17 @@ class SimPulseCapture final : public core::PulseCapture
 {
 public:
   /// @param[in] mount the mount; must outlive the capture.
+  /// @param[in] clock the telescope clock; must outlive the capture.
   /// @param[in] axis the servo's axis.
-  SimPulseCapture(Mount& mount, core::AxisId axis);
+  SimPulseCapture(Mount& mount, const Clock& clock, core::AxisId axis);
 
   /// @copydoc core::PulseCapture::latest
   [[nodiscard]] std::optional<core::PulseSample_t> latest() override;
 
 private:
-  Mount& m_mount;      ///< The mount.
-  core::AxisId m_axis; ///< The servo's axis.
+  Mount& m_mount;       ///< The mount.
+  const Clock& m_clock; ///< Telescope time.
+  core::AxisId m_axis;  ///< The servo's axis.
 };
 
 /// A limit switch that is never pressed: no mechanical ends are simulated yet.
@@ -71,13 +75,15 @@ class SimImu final : public core::ImuSensor
 {
 public:
   /// @param[in] mount the mount; must outlive the IMU.
-  explicit SimImu(Mount& mount);
+  /// @param[in] clock the telescope clock; must outlive the IMU.
+  SimImu(Mount& mount, const Clock& clock);
 
   /// @copydoc core::ImuSensor::read
   [[nodiscard]] std::optional<core::ImuSample_t> read() override;
 
 private:
-  Mount& m_mount; ///< The mount.
+  Mount& m_mount;       ///< The mount.
+  const Clock& m_clock; ///< Telescope time.
 };
 
 /// A serial line with nothing on it: no GPS receiver is simulated yet.

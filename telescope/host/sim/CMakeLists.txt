@@ -19,3 +19,5 @@ target_link_libraries(platform_sim PUBLIC core runtime Threads::Threads)
 add_executable(telescope-sim src/main.cpp)
 target_compile_options(telescope-sim PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(telescope-sim PRIVATE platform_sim)
+
+add_subdirectory(test)

@@ -5,7 +5,6 @@
 
 #include "core/axis_id.hpp"
 #include "core/hw/pulse_capture.hpp"
-#include "sim/clock.hpp"
 
 #include <array>
 #include <cstdint>
@@ -59,16 +58,16 @@ struct MountTruth_t
   std::array<AxisTruth_t, core::AXIS_COUNT> axes{}; ///< Per axis.
 };
 
-/// The mount's physics. The hardware adapters drive and read it; it advances to the clock's time
-/// on each call. Thread-safe.
+/// The mount's physics. The hardware adapters drive and read it, passing the telescope time; each
+/// call first advances the mount to that time (a time earlier than the last is taken as the
+/// last). Thread-safe.
 class Mount
 {
 public:
   /// Start the mount at its startup pose, every servo unpowered.
   ///
-  /// @param[in] clock the telescope clock; must outlive the mount.
   /// @param[in] params the mount.
-  Mount(const Clock& clock, const MountParams_t& params);
+  explicit Mount(const MountParams_t& params);
   Mount(const Mount&) = delete;
   Mount& operator=(const Mount&) = delete;
   Mount(Mount&&) = delete;
@@ -77,24 +76,28 @@ public:
 
   /// Drive one servo with a pulse width from now on.
   ///
+  /// @param[in] nowUs the telescope time, in µs.
   /// @param[in] axis the axis.
   /// @param[in] widthUs the pulse width, in µs.
-  void setPulseUs(core::AxisId axis, uint32_t widthUs);
+  void setPulseUs(uint64_t nowUs, core::AxisId axis, uint32_t widthUs);
 
-  /// Stop driving one servo; it coasts to a stop.
+  /// Stop driving one servo.
   ///
+  /// @param[in] nowUs the telescope time, in µs.
   /// @param[in] axis the axis.
-  void stopPulses(core::AxisId axis);
+  void stopPulses(uint64_t nowUs, core::AxisId axis);
 
   /// The servo's latest complete feedback period.
   ///
+  /// @param[in] nowUs the telescope time, in µs.
   /// @param[in] axis the axis.
   ///
   /// @return the period, timed as `core::PulseCapture` reports it.
-  [[nodiscard]] std::optional<core::PulseSample_t> feedback(core::AxisId axis);
+  [[nodiscard]] std::optional<core::PulseSample_t> feedback(uint64_t nowUs, core::AxisId axis);
 
-  /// @return the true state now.
-  [[nodiscard]] MountTruth_t truth();
+  /// @param[in] nowUs the telescope time, in µs.
+  /// @return the true state at that time.
+  [[nodiscard]] MountTruth_t truth(uint64_t nowUs);
 
 private:
   /// Per-axis state.
@@ -105,16 +108,17 @@ private:
     std::optional<uint32_t> pulseUs; ///< Pulse width driving the servo, or none.
   };
 
-  /// Advance every axis to the clock's time. The caller holds `m_mutex`.
+  /// Advance every axis to a time. The caller holds `m_mutex`.
   ///
-  /// @return the time advanced to, in µs.
-  uint64_t advanceLocked();
+  /// @param[in] nowUs the telescope time, in µs.
+  ///
+  /// @return the time advanced to, in µs: `nowUs`, or the last time if that is later.
+  uint64_t advanceLocked(uint64_t nowUs);
 
   /// @param[in] axis an axis index.
   /// @return the axis's true state. The caller holds `m_mutex`.
   [[nodiscard]] AxisTruth_t truthLocked(std::size_t axis) const;
 
-  const Clock& m_clock;                               ///< Telescope time.
   MountParams_t m_params;                             ///< The mount.
   std::mutex m_mutex;                                 ///< Guards the state below.
   uint64_t m_lastUs{};                                ///< Time the state is at, in µs.
