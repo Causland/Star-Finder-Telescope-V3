@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "core/permit.hpp"
+
 #include <cstdint>
 #include <optional>
 
@@ -26,8 +28,9 @@ struct FocusMove_t
 /// Gives the focus target in Hold, Manual, and Trajectory.
 ///
 /// A jog is resolved to an absolute target when it is set, so the target does not move
-/// while the axis does. The target holds until the focus shaper reports settled, then
-/// becomes none, so the output stops. It does not decide the mode or read hardware.
+/// while the axis does. The target holds until the focus shaper reports settled, or until
+/// the permit blocks the direction toward it (a limit switch), then becomes none, so the
+/// output stops. It does not decide the mode or read hardware.
 class FocusControl
 {
 public:
@@ -43,10 +46,14 @@ public:
   /// This tick's focus target. Call once per tick in the modes that move focus.
   ///
   /// @param[in] settled the previous tick's focus shaper reported settled.
+  /// @param[in] permit this tick's focus permit; a blocked direction toward the target
+  ///            ends the move.
+  /// @param[in] measuredDeg this tick's measured focus angle, in degrees.
   ///
-  /// @return the target angle, in degrees, or none when there is no target or it has
-  ///         settled.
-  [[nodiscard]] std::optional<double> target(bool settled);
+  /// @return the target angle, in degrees, or none when there is no target, it has
+  ///         settled, or the permit blocks the way to it.
+  [[nodiscard]] std::optional<double> target(bool settled, const Permit_t& permit,
+                                             double measuredDeg);
 
   /// The current focus target, for telemetry and the supervisor's `focusTargetActive`.
   ///

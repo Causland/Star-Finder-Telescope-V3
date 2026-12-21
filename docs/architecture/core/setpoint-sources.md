@@ -42,7 +42,11 @@ None of them decides the mode or reads hardware.
   tick ahead of the axis and never runs away while a direction is blocked. A go-to
   returns none once settled, so the outputs stop and the mode stays Manual.
 - Focus control: `set(move, measured)` (a jog is resolved against the measured angle
-  here, once); `target(settled) → focus | none`. None once settled. `clear()` on
+  here, once); `target(settled, permit, measured) → focus | none`. None once settled,
+  or once this tick's focus permit blocks the direction from the measured angle toward
+  the target (a limit switch): a move into a switch never settles, so it ends there,
+  on any tick including the first, and the servo is unpowered. The response was already
+  `ok`; telemetry shows the active switch. A released switch does not restart it. `clear()` on
   entering Fault or Updating (supervisor `clearFocus`). It has no refusal of its own:
   the supervisor's focus-move gate is the only check, so the response is always `ok`
   after the gate.
@@ -144,6 +148,10 @@ and `settled`.
   reaches the rate within the acceleration cap, and a blocked direction leaves no
   catch-up burst when it clears;
 - jog resolves to measured + delta, once;
+- a focus move blocked by its switch ends (also on the first tick, toward a pressed
+  switch) and does not restart when the switch is released; a move away from a pressed
+  switch continues (`focus_control_test.cpp`; in the loop, `control_loop_test.cpp`: the
+  servo stops and `ConfigSave` is accepted);
 - manual and focus `clear()` leave no target (no motion after Fault → Hold).
 
 **SIL only:** manual moves and focus jogs into a limit switch from the ground station

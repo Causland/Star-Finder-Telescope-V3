@@ -22,10 +22,12 @@ void FocusControl::clear()
 
 /// @details
 /// The settled flag comes from the previous tick, so on the first call after `set` it
-/// describes the previous target and is ignored.
-std::optional<double> FocusControl::target(bool settled)
+/// describes the previous target and is ignored. The permit is this tick's, so a blocked
+/// direction ends the move on any call, the first included: a move into a limit switch
+/// never settles, and would otherwise keep the servo powered.
+std::optional<double> FocusControl::target(bool settled, const Permit_t& permit, double measuredDeg)
 {
-  if (m_targetDeg && m_started && settled)
+  if (m_targetDeg && ((m_started && settled) || blocks(permit, *m_targetDeg - measuredDeg)))
   {
     clear();
   }

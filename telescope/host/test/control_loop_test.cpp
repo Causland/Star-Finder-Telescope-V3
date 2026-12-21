@@ -456,6 +456,22 @@ TEST_F(ControlLoopTest, FocusMovesInHoldAndEndsSettled)
   EXPECT_EQ(lastPwm(FOCUS).kind, test::PwmCall_t::Kind::STOP);
 }
 
+TEST_F(ControlLoopTest, FocusMoveStoppedByItsSwitchEndsAndAllowsConfigSave)
+{
+  submit(core::FocusIntent_t{.move = {.kind = core::FocusMoveKind::GO_TO, .deg = 90.0}});
+  ticks(20);
+  ASSERT_TRUE(snapshot().focusTargetDeg);
+  ASSERT_EQ(lastPwm(FOCUS).kind, test::PwmCall_t::Kind::SET_PULSE);
+
+  m_focusHigh.setActive(true);
+  ticks(1);
+  EXPECT_EQ(mode(), Mode::HOLD);
+  EXPECT_FALSE(snapshot().focusTargetDeg);
+  EXPECT_EQ(lastPwm(FOCUS).kind, test::PwmCall_t::Kind::STOP);
+  submit(core::SaveConfigIntent_t{});
+  EXPECT_EQ(tickOne(), std::nullopt);
+}
+
 TEST_F(ControlLoopTest, ManualRateMovesThenStopReturnsToHold)
 {
   submit(core::ManualMoveIntent_t{.target = core::AzElRate_t{.azDps = 10.0, .elDps = 0.0}});

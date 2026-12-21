@@ -682,6 +682,14 @@ def check_focus_limit_switch(ctx):
     lc.expect(message.focus.limit_low, "telemetry reports the focus low limit")
     mode = mode_name(ctx, message)
     lc.expect(mode == "MODE_HOLD", f"no fault: the mode stays HOLD (got {mode})")
+    # The switch ends the move: no target left, the servo unpowered, nothing "moving".
+    lc.expect(not message.focus.HasField("setpoint_deg"),
+              "the blocked move ends: no focus setpoint in telemetry")
+    lc.expect(not message.focus.HasField("output_pulse_us"),
+              "telemetry reports the focus servo stopped")
+    lc.expect(unpowered(true, ("focus",)), "the focus servo is unpowered (truth pulse_us null)")
+    lc.expect_accepted(link.call(lc.request(ctx.pb, config_save=ctx.pb.ConfigSave())),
+                       "ConfigSave after the blocked move", ctx.pb)
     # Away from the switch: the high direction is still allowed. The jog is relative to the
     # measured angle, and settles within the hold band of it.
     measured = message.focus.angle_deg

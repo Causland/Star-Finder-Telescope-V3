@@ -165,7 +165,8 @@ std::span<const IntentResult_t> ControlLoop::tick(uint64_t nowUs, const TickInpu
   }
   if (isOperating(out.mode))
   {
-    targets.at(FOCUS) = m_focus.target(previousShaped.at(FOCUS).settled);
+    targets.at(FOCUS) = m_focus.target(previousShaped.at(FOCUS).settled, out.permits.at(FOCUS),
+                                       m_measured.at(FOCUS).angleDeg);
   }
 
   // 6. Shape; 7 and 8. Actuate and write outputs.

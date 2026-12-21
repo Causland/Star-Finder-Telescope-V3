@@ -72,7 +72,8 @@ telemetry and truth. Example scenarios:
   expected bound.
 - Upload, then drop the link → telescope finishes the buffer, enters Hold.
 - Telescope reboot mid-session → ground station detects clock reset, re-syncs, resumes.
-- Focus jog into a limit switch → motion stops at the switch.
+- Focus jog into a limit switch → motion stops at the switch, the move ends (servo
+  unpowered, no focus setpoint), and `ConfigSave` is accepted.
 - No GPS fix → ground station refuses to plan, reports why.
 - Trajectory below the horizon → elevation stops at the horizon limit, azimuth
   continues, `horizon_limited` reported.
