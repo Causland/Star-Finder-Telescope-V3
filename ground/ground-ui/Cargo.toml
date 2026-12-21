@@ -1,0 +1,17 @@
+[package]
+name = "ground-ui"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+ground-core = { path = "../ground-core" }
+starfinder-proto = { path = "../proto" }
+tokio.workspace = true
+
+[dev-dependencies]
+ground-core = { path = "../ground-core", features = ["test-support"] }
+
+[lints]
+workspace = true

@@ -104,6 +104,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ground-ui"
+version = "0.1.0"
+dependencies = [
+ "ground-core",
+ "starfinder-proto",
+ "tokio",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.15.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"

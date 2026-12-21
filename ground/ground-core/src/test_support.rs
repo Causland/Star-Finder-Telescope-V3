@@ -113,23 +113,27 @@ pub async fn connect_fake(
 ) -> (Result<Session, SessionError>, Fake, Request) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let config = config(listener.local_addr().unwrap());
-    let fake = async {
-        let (stream, _) = listener.accept().await.unwrap();
-        let mut fake = Fake {
-            stream,
-            clock_us: BOOT_CLOCK_US,
-            booted: Instant::now(),
-        };
-        let hello = fake.read_request().await.unwrap();
-        fake.reply(response::Result::Hello(HelloReply {
-            protocol_version: version,
-            firmware_version: FIRMWARE.into(),
-        }))
-        .await;
-        (fake, hello)
-    };
-    let (session, (fake, hello)) = tokio::join!(Session::connect(config), fake);
+    let (session, (fake, hello)) =
+        tokio::join!(Session::connect(config), accept_fake(&listener, version));
     (session, fake, hello)
+}
+
+/// Accepts the next connection on `listener` as a fake telescope that answers Hello
+/// with `version`; for tests where something else calls `Session::connect`.
+pub async fn accept_fake(listener: &TcpListener, version: u32) -> (Fake, Request) {
+    let (stream, _) = listener.accept().await.unwrap();
+    let mut fake = Fake {
+        stream,
+        clock_us: BOOT_CLOCK_US,
+        booted: Instant::now(),
+    };
+    let hello = fake.read_request().await.unwrap();
+    fake.reply(response::Result::Hello(HelloReply {
+        protocol_version: version,
+        firmware_version: FIRMWARE.into(),
+    }))
+    .await;
+    (fake, hello)
 }
 
 pub async fn connected() -> (Session, Fake) {
@@ -152,7 +156,12 @@ pub async fn wait_state(
 
 /// Sends `telemetry` to the session's telemetry socket from the telescope's address.
 pub async fn send_telemetry(session: &Session, telemetry: Telemetry) {
-    let to = SocketAddr::from(([127, 0, 0, 1], session.telemetry_addr().port()));
+    send_telemetry_to(session.telemetry_addr().port(), telemetry).await;
+}
+
+/// Sends `telemetry` to `127.0.0.1:port` from the telescope's address.
+pub async fn send_telemetry_to(port: u16, telemetry: Telemetry) {
+    let to = SocketAddr::from(([127, 0, 0, 1], port));
     let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
     socket
         .send_to(&telemetry.encode_to_vec(), to)

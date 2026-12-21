@@ -1,5 +1,5 @@
 [workspace]
-members = ["proto", "ground-core"]
+members = ["proto", "ground-core", "ground-ui"]
 resolver = "3"
 
 [workspace.package]
