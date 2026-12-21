@@ -688,7 +688,9 @@ mod tests {
         const CALLERS: u32 = 5;
         // Each caller asks for its own rate; the fake answers with a time derived from the
         // rate it received, so a response delivered to the wrong caller is caught.
-        let time_for = |az_deg_s: f32| 2_000_000 + u64::from(az_deg_s as u32) * 1_000;
+        // The times are 1000 s past the fake's boot clock, so its real-time stamps never
+        // pass them, however slow the run.
+        let time_for = |az_deg_s: f32| 1_001_000_000 + u64::from(az_deg_s as u32) * 1_000;
         let (session, mut fake) = connected().await;
         let telescope = tokio::spawn(async move {
             let mut answered = 0;

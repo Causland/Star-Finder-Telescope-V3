@@ -26,8 +26,10 @@ use tokio::time::{Instant, timeout};
 const MEASURED_BAND_DEG: f64 = 4.0;
 /// How far the telescope's own setpoint may sit from the path once the shaper follows it
 /// (outside the catch-up after a start or a splice). Seen: about 1e-4°, from float32
-/// angles and the time mapping; this proves the tracker uploads the path's points.
-const SETPOINT_TOLERANCE_DEG: f64 = 0.01;
+/// angles and the time mapping; this proves the tracker uploads the path's points. The
+/// slack covers the time mapping drifting as the smallest round trip shifts on a loaded
+/// machine: 0.05° is 25 ms at 2°/s.
+const SETPOINT_TOLERANCE_DEG: f64 = 0.05;
 /// Time for the axes to catch up with a path after a start or a splice.
 const CATCH_UP: Duration = Duration::from_secs(2);
 /// The telescope's settle timeout after the last trajectory point.

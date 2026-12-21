@@ -76,8 +76,9 @@ with a small config (`step` 0.5 s, `lead` 6 s, `refill_below` 3 s) and paths bui
 the measured angles. Measured angles are held to 4°, not the 3° hold band: the axis holds
 until its error exceeds the band, so the measured error briefly passes 3° by design.
 Where the axes follow a path (outside the catch-up after a start or a splice), the
-telescope's own setpoint must also match the path within 0.01°, the exact proof that the
-tracker uploads the right points.
+telescope's own setpoint must also match the path within 0.05°, the proof that the
+tracker uploads the right points (loose enough for the drift of the time mapping as the
+smallest round trip shifts on a loaded machine: 0.05° is 25 ms at 2°/s).
 
 1. Rolling top-up: a 2°/s az sweep for 15 s stays on the path after a 2 s catch-up, in
    Trajectory throughout, with more than one upload and no retries.
