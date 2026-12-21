@@ -34,6 +34,7 @@ for build in host esp32; do
            --suppress=unmatchedSuppression \
            --suppress='*:*/_deps/*' \
            --suppress='unusedFunction:*host/test/*_test.cpp' \
+           --suppress='unusedFunction:*host/sim/test/*_test.cpp' \
            ${IDF_PATH:+--suppress="*:${IDF_PATH}/*"} \
            ${IDF_PATH:+-i"${IDF_PATH}"} \
            -ibuild -imanaged_components \

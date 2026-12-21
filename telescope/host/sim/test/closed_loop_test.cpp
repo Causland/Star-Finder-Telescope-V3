@@ -188,7 +188,10 @@ protected:
 
     const std::optional<uint64_t> settledUs{
         tickUntil([this] { return !m_loop.snapshot().manual.has_value(); }, 30 * SECOND_US)};
-    ASSERT_TRUE(settledUs) << "the go-to never settled";
+    if (!settledUs)
+    {
+      FAIL() << "the go-to never settled";
+    }
     const double azErrorAtSettleDeg{trueDeg(core::AxisId::AZ) - targetDeg.azDeg};
     const double elErrorAtSettleDeg{trueDeg(core::AxisId::EL) - START_EL_DEG - targetDeg.elDeg};
 

@@ -109,7 +109,10 @@ TEST(Mount, FeedbackDecodesToTheStartingShaftAngle)
 
   const std::optional<double> angleDeg{decodedAzDeg(mount, SECOND_US)};
 
-  ASSERT_TRUE(angleDeg);
+  if (!angleDeg)
+  {
+    FAIL() << "no angleDeg";
+  }
   EXPECT_NEAR(*angleDeg, 90.0, 0.5);
 }
 
@@ -421,8 +424,14 @@ TEST(Mount, RestoredFeedbackGivesNewPeriods)
   const std::optional<core::PulseSample_t> restored{
       mount.feedback(2 * SECOND_US, core::AxisId::AZ)};
 
-  ASSERT_TRUE(lost);
-  ASSERT_TRUE(restored);
+  if (!lost)
+  {
+    FAIL() << "no lost";
+  }
+  if (!restored)
+  {
+    FAIL() << "no restored";
+  }
   EXPECT_GT(restored->atUs, lost->atUs);
   EXPECT_FALSE(mount.truth(2 * SECOND_US).axes.at(core::AZ).feedbackLost);
 }
@@ -446,7 +455,10 @@ TEST(Mount, FeedbackJitterStaysWithinOneMicrosecond)
   for (uint64_t nowUs{periodUs}; nowUs < SECOND_US; nowUs += periodUs)
   {
     const std::optional<core::PulseSample_t> sample{mount.feedback(nowUs, core::AxisId::AZ)};
-    ASSERT_TRUE(sample);
+    if (!sample)
+    {
+      FAIL() << "no sample";
+    }
     // At rest at shaft angle 0 the duty cycle is dutyMax.
     const auto idealUs{std::lround(params.axes.at(core::AZ).servo.dutyMax * periodUs)};
     errorsUs.insert(static_cast<int64_t>(sample->highUs) - idealUs);
@@ -473,7 +485,10 @@ TEST(Mount, FeedbackPeriodEndsAtTheLatestFallingEdge)
   const std::optional<core::PulseSample_t> sample{
       mount.feedback((10 * periodUs) + 5, core::AxisId::AZ)};
 
-  ASSERT_TRUE(sample);
+  if (!sample)
+  {
+    FAIL() << "no sample";
+  }
   EXPECT_EQ(sample->atUs, 10 * periodUs);
 }
 

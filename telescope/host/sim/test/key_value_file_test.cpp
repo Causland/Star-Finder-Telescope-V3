@@ -14,7 +14,10 @@ TEST(KeyValueFile, PrefixesKeysWithTheirSection)
 {
   const auto entries{sim::parseKeyValues("top = 1\n[site]\nlat_deg = 40.5\n")};
 
-  ASSERT_TRUE(entries);
+  if (!entries)
+  {
+    FAIL() << "no entries";
+  }
   ASSERT_EQ(entries->size(), 2U);
   EXPECT_EQ(entries->at(0).key, "top");
   EXPECT_EQ(entries->at(1).key, "site.lat_deg");
@@ -26,7 +29,10 @@ TEST(KeyValueFile, SkipsCommentsAndBlankLines)
 {
   const auto entries{sim::parseKeyValues("# heading\n\n  key = a b  # note\n")};
 
-  ASSERT_TRUE(entries);
+  if (!entries)
+  {
+    FAIL() << "no entries";
+  }
   ASSERT_EQ(entries->size(), 1U);
   EXPECT_EQ(entries->at(0).value, "a b");
 }
@@ -35,7 +41,10 @@ TEST(KeyValueFile, ReadsALastLineWithoutANewline)
 {
   const auto entries{sim::parseKeyValues("a = 1\nb = 2")};
 
-  ASSERT_TRUE(entries);
+  if (!entries)
+  {
+    FAIL() << "no entries";
+  }
   EXPECT_EQ(entries->size(), 2U);
 }
 
@@ -43,7 +52,10 @@ TEST(KeyValueFile, KeepsRepeatedKeysInOrder)
 {
   const auto entries{sim::parseKeyValues("[events]\nat = 1 x\nat = 2 y\n")};
 
-  ASSERT_TRUE(entries);
+  if (!entries)
+  {
+    FAIL() << "no entries";
+  }
   ASSERT_EQ(entries->size(), 2U);
   EXPECT_EQ(entries->at(1).value, "2 y");
 }

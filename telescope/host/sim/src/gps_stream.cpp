@@ -24,6 +24,13 @@ constexpr uint64_t US_PER_SEC{1'000'000};
 /// ms per second.
 constexpr int64_t MS_PER_SEC{1000};
 
+/// @param[in] unixMs a UTC time, as Unix ms.
+/// @return the first whole UTC second at or after it, as Unix s.
+int64_t firstWholeSecond(int64_t unixMs)
+{
+  return (unixMs + MS_PER_SEC - 1) / MS_PER_SEC;
+}
+
 /// A latitude or longitude in units of 1e-5 arcminute, the precision sent.
 constexpr double UNITS_PER_DEG{60.0 * 100'000.0};
 
@@ -56,8 +63,7 @@ std::string angleFields(double angleDeg, int degreeDigits, char positive, char n
 
 GpsModel::GpsModel(const GpsParams_t& params, int64_t utcAtZeroUnixMs)
     : m_params{params}, m_utcAtZeroUnixMs{utcAtZeroUnixMs},
-      // The first whole second at or after telescope time 0.
-      m_nextSec{(utcAtZeroUnixMs + MS_PER_SEC - 1) / MS_PER_SEC}
+      m_nextSec{firstWholeSecond(utcAtZeroUnixMs)}
 {
 }
 
