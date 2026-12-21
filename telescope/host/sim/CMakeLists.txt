@@ -11,7 +11,8 @@ add_library(platform_sim STATIC
   src/file_settings_store.cpp
   src/hardware.cpp
   src/mount.cpp
-  src/runtime.cpp)
+  src/runtime.cpp
+  src/truth_publisher.cpp)
 target_include_directories(platform_sim PUBLIC include)
 target_compile_options(platform_sim PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(platform_sim PUBLIC core runtime Threads::Threads)
