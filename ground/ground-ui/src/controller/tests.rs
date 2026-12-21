@@ -9,6 +9,7 @@ const WAIT: Duration = Duration::from_secs(2);
 
 fn config() -> ControllerConfig {
     ControllerConfig {
+        heartbeat_timeout: Duration::from_millis(100),
         stop_retry_backoff: Duration::from_millis(20),
         ..ControllerConfig::default()
     }
@@ -73,6 +74,14 @@ fn hold(time_us: u64) -> Telemetry {
     }
 }
 
+/// The fake's next command; fails the test if none comes within `WAIT`.
+async fn next(fake: &mut Fake) -> request::Command {
+    match timeout(WAIT, fake.next_command()).await {
+        Ok(command) => command,
+        Err(_) => panic!("the fake telescope received no command"),
+    }
+}
+
 fn is_abort(command: &request::Command) -> bool {
     matches!(command, request::Command::TrajectoryAbort(_))
 }
@@ -134,7 +143,7 @@ async fn stop_when_idle_sends_trajectory_abort() {
     send_telemetry_to(port, hold(1_000_000)).await;
     wait_snapshot(&controller, |s| s.telemetry.is_some()).await;
     controller.send(Intent::Stop);
-    assert!(is_abort(&fake.next_command().await));
+    assert!(is_abort(&next(&mut fake).await));
     fake.accept().await;
     wait_snapshot(&controller, |s| logged(s, LogKind::Command)).await;
 }
@@ -146,14 +155,14 @@ async fn rejected_stop_is_retried_until_accepted() {
     wait_snapshot(&controller, |s| s.telemetry.is_some()).await;
     controller.send(Intent::Stop);
 
-    assert!(is_abort(&fake.next_command().await));
+    assert!(is_abort(&next(&mut fake).await));
     fake.reject(RejectReason::WrongMode).await;
     wait_snapshot(&controller, |s| s.stop_unconfirmed.is_some()).await;
 
-    assert!(is_abort(&fake.next_command().await));
+    assert!(is_abort(&next(&mut fake).await));
     fake.reject(RejectReason::WrongMode).await;
 
-    assert!(is_abort(&fake.next_command().await));
+    assert!(is_abort(&next(&mut fake).await));
     fake.accept().await;
     let snapshot = wait_snapshot(&controller, |s| s.stop_unconfirmed.is_none()).await;
     assert!(logged(&snapshot, LogKind::Rejected));
@@ -170,7 +179,7 @@ async fn connect_while_connected_replaces_the_session() {
         telemetry: local(port),
     });
 
-    assert!(is_abort(&first.next_command().await));
+    assert!(is_abort(&next(&mut first).await));
     first.accept().await;
     assert!(first.try_next_command().await.is_none());
 
@@ -187,7 +196,7 @@ async fn exit_sends_a_stop_and_completes() {
     let (done, exited) = oneshot::channel();
     let start = Instant::now();
     controller.send(Intent::Exit(done));
-    assert!(is_abort(&fake.next_command().await));
+    assert!(is_abort(&next(&mut fake).await));
     fake.accept().await;
     let wait = config().exit_stop_wait;
     timeout(wait.saturating_sub(start.elapsed()), exited)
@@ -196,4 +205,398 @@ async fn exit_sends_a_stop_and_completes() {
         .unwrap();
     // The controller has stopped; sending more is harmless.
     controller.send(Intent::Stop);
+}
+
+#[test]
+fn stop_is_manual_for_manual_telemetry_or_this_apps_manual_move() {
+    use super::connection::manual_stop_wanted as manual;
+    assert!(manual(Some(Mode::Manual), false, false));
+    assert!(!manual(Some(Mode::Hold), false, true));
+    assert!(!manual(None, false, true));
+    // Telemetry lags behind this app's move.
+    assert!(manual(Some(Mode::Hold), true, false));
+    assert!(manual(None, true, false));
+    // Right after aborting a foreign trajectory telemetry may still show it; a retry
+    // trusts telemetry that keeps showing one.
+    assert!(manual(Some(Mode::Trajectory), true, true));
+    assert!(!manual(Some(Mode::Trajectory), true, false));
+}
+
+#[tokio::test]
+async fn intents_are_handled_while_a_stop_is_retried() {
+    let (controller, mut fake, port) = connected().await;
+    send_telemetry_to(port, hold(1_000_000)).await;
+    wait_snapshot(&controller, |s| s.telemetry.is_some()).await;
+    controller.send(Intent::Stop);
+    assert!(is_abort(&next(&mut fake).await));
+    fake.reject(RejectReason::WrongMode).await;
+    wait_snapshot(&controller, |s| s.stop_unconfirmed.is_some()).await;
+
+    // A retry is in flight (unanswered): the controller still takes intents and publishes.
+    assert!(is_abort(&next(&mut fake).await));
+    controller.send(Intent::SetRate(5.0));
+    wait_snapshot(&controller, |s| s.jog.rate_dps == 5.0).await;
+
+    // A jog replaces the stop being retried; it is sent once the retry in flight is answered.
+    let alive = jog::alive(&controller);
+    controller.send(Intent::JogPressed(Dir::AzPlus));
+    wait_snapshot(&controller, |s| s.jog.held == [Dir::AzPlus]).await;
+    fake.reject(RejectReason::WrongMode).await;
+    assert_eq!(jog::rate(&next(&mut fake).await), Some((5.0, 0.0)));
+    fake.accept().await;
+    wait_snapshot(&controller, |s| s.stop_unconfirmed.is_none()).await;
+
+    // The watchdog still fires, and its stop is retried while further intents are handled.
+    drop(alive);
+    assert!(jog::is_manual_stop(&next(&mut fake).await));
+    fake.reject(RejectReason::WrongMode).await;
+    wait_snapshot(&controller, |s| {
+        s.stop_unconfirmed.is_some() && jog::logged_text(s, "UI unresponsive")
+    })
+    .await;
+    assert!(jog::is_manual_stop(&next(&mut fake).await));
+    controller.send(Intent::Stop);
+    wait_snapshot(&controller, |s| s.stop_unconfirmed.is_none()).await;
+    fake.reject(RejectReason::WrongMode).await;
+    assert!(jog::is_manual_stop(&next(&mut fake).await));
+    fake.accept().await;
+    fake.expect_no_command(Duration::from_millis(100)).await;
+    assert!(controller.snapshot().borrow().stop_unconfirmed.is_none());
+}
+
+#[tokio::test]
+async fn a_retried_stop_ends_with_the_controller() {
+    use starfinder_proto::{Message, Rejected, Response, response};
+    use tokio::io::AsyncWriteExt;
+
+    let (controller, mut fake, port) = connected().await;
+    send_telemetry_to(port, hold(1_000_000)).await;
+    wait_snapshot(&controller, |s| s.telemetry.is_some()).await;
+    controller.send(Intent::Stop);
+    assert!(is_abort(&next(&mut fake).await));
+    fake.reject(RejectReason::WrongMode).await;
+    wait_snapshot(&controller, |s| s.stop_unconfirmed.is_some()).await;
+
+    // Every handle is dropped without Exit: the stop must not keep the session alive.
+    drop(controller);
+    let closed = timeout(WAIT, async {
+        while fake.try_next_command().await.is_some() {
+            // The session may be closing already: ignore write errors.
+            fake.clock_us += 1;
+            let response = Response {
+                telescope_time_us: fake.clock_us,
+                result: Some(response::Result::Rejected(Rejected {
+                    reason: RejectReason::WrongMode as i32,
+                    detail: String::new(),
+                })),
+            };
+            let bytes = response.encode_length_delimited_to_vec();
+            let _ = fake.stream.write_all(&bytes).await;
+        }
+    })
+    .await;
+    assert!(
+        closed.is_ok(),
+        "the stop kept retrying after the controller ended"
+    );
+}
+
+mod jog {
+    use super::*;
+    use starfinder_proto::{AxisState, ManualMove, manual_move};
+
+    /// Sends `Heartbeat` every 20 ms, like a UI drawing frames, until dropped.
+    pub(super) struct Alive(tokio::task::JoinHandle<()>);
+
+    impl Drop for Alive {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+
+    pub(super) fn alive(controller: &ControllerHandle) -> Alive {
+        let intents = controller.intents.clone();
+        Alive(tokio::spawn(async move {
+            loop {
+                let _ = intents.send(Intent::Heartbeat);
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }))
+    }
+
+    fn manual(command: &request::Command) -> Option<manual_move::Move> {
+        match command {
+            request::Command::ManualMove(ManualMove { r#move }) => *r#move,
+            _ => None,
+        }
+    }
+
+    pub(super) fn rate(command: &request::Command) -> Option<(f32, f32)> {
+        match manual(command)? {
+            manual_move::Move::Rate(rate) => Some((rate.az_deg_s, rate.el_deg_s)),
+            _ => None,
+        }
+    }
+
+    fn go_to(command: &request::Command) -> Option<(f32, f32)> {
+        match manual(command)? {
+            manual_move::Move::GoTo(angle) => Some((angle.az_deg, angle.el_deg)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn is_manual_stop(command: &request::Command) -> bool {
+        matches!(manual(command), Some(manual_move::Move::Stop(_)))
+    }
+
+    pub(super) fn logged_text(snapshot: &Snapshot, text: &str) -> bool {
+        snapshot.log.iter().any(|entry| entry.text.contains(text))
+    }
+
+    fn telemetry(mode: Mode, time_us: u64, setpoint: Option<(f32, f32)>) -> Telemetry {
+        let axis = |setpoint: Option<f32>, angle: f32| AxisState {
+            angle_deg: angle,
+            setpoint_deg: setpoint,
+            ..Default::default()
+        };
+        Telemetry {
+            telescope_time_us: time_us,
+            mode: mode as i32,
+            az: Some(axis(setpoint.map(|s| s.0), 100.25)),
+            el: Some(axis(setpoint.map(|s| s.1), 40.5)),
+            ..Default::default()
+        }
+    }
+
+    /// Connected, with telemetry in `mode` (setpoint az 10, el 20) received.
+    async fn ready(mode: Mode) -> (ControllerHandle, Fake, u16) {
+        let (controller, fake, port) = connected().await;
+        send_telemetry_to(port, telemetry(mode, 1_000_000, Some((10.0, 20.0)))).await;
+        wait_snapshot(&controller, |s| s.telemetry.is_some()).await;
+        (controller, fake, port)
+    }
+
+    /// Presses AzPlus and accepts its rate.
+    async fn hold_az_plus(controller: &ControllerHandle, fake: &mut Fake) {
+        controller.send(Intent::JogPressed(Dir::AzPlus));
+        assert_eq!(rate(&next(fake).await), Some((2.0, 0.0)));
+        fake.accept().await;
+        wait_snapshot(controller, |s| s.jog.held == [Dir::AzPlus]).await;
+    }
+
+    #[tokio::test]
+    async fn press_sends_rate_release_sends_stop() {
+        let (controller, mut fake, _) = ready(Mode::Hold).await;
+        let _alive = alive(&controller);
+        let view = controller.snapshot().borrow().jog.clone();
+        assert_eq!(view, JogView::default());
+        assert_eq!(
+            (view.mode, view.rate_dps, view.step_deg),
+            (JogMode::Rate, 2.0, 1.0)
+        );
+
+        hold_az_plus(&controller, &mut fake).await;
+        controller.send(Intent::JogReleased(Dir::AzPlus));
+        assert!(is_manual_stop(&next(&mut fake).await));
+        fake.accept().await;
+        wait_snapshot(&controller, |s| s.jog.held.is_empty()).await;
+        fake.expect_no_command(Duration::from_millis(100)).await;
+    }
+
+    #[tokio::test]
+    async fn two_axes_combine_and_release_independently() {
+        let (controller, mut fake, _) = ready(Mode::Hold).await;
+        let _alive = alive(&controller);
+        hold_az_plus(&controller, &mut fake).await;
+        controller.send(Intent::JogPressed(Dir::ElPlus));
+        assert_eq!(rate(&next(&mut fake).await), Some((2.0, 2.0)));
+        fake.accept().await;
+        controller.send(Intent::JogReleased(Dir::AzPlus));
+        assert_eq!(rate(&next(&mut fake).await), Some((0.0, 2.0)));
+        fake.accept().await;
+        controller.send(Intent::JogReleased(Dir::ElPlus));
+        assert!(is_manual_stop(&next(&mut fake).await));
+        fake.accept().await;
+        wait_snapshot(&controller, |s| s.jog.held.is_empty()).await;
+    }
+
+    async fn held_jog_is_stopped_by(intent: Intent) {
+        let (controller, mut fake, _) = ready(Mode::Hold).await;
+        let _alive = alive(&controller);
+        hold_az_plus(&controller, &mut fake).await;
+        controller.send(intent);
+        assert!(is_manual_stop(&next(&mut fake).await));
+        fake.accept().await;
+        let snapshot = wait_snapshot(&controller, |s| s.jog.held.is_empty()).await;
+        assert!(!logged_text(&snapshot, "UI unresponsive"));
+        // The key comes up later: nothing more to send.
+        controller.send(Intent::JogReleased(Dir::AzPlus));
+        fake.expect_no_command(Duration::from_millis(100)).await;
+    }
+
+    #[tokio::test]
+    async fn focus_lost_stops_the_jog() {
+        held_jog_is_stopped_by(Intent::FocusLost).await;
+    }
+
+    #[tokio::test]
+    async fn page_change_stops_the_jog() {
+        held_jog_is_stopped_by(Intent::PageChanged).await;
+    }
+
+    #[tokio::test]
+    async fn heartbeat_gap_stops_the_jog() {
+        let (controller, mut fake, _) = ready(Mode::Hold).await;
+        let alive = alive(&controller);
+        hold_az_plus(&controller, &mut fake).await;
+        // Heartbeats keep the jog going well past the timeout.
+        fake.expect_no_command(Duration::from_millis(300)).await;
+
+        drop(alive);
+        let frozen = Instant::now();
+        let command = timeout(WAIT, fake.next_command()).await.unwrap();
+        let after = frozen.elapsed();
+        assert!(is_manual_stop(&command));
+        // The last heartbeat went out at most 20 ms before the UI froze.
+        assert!(
+            after >= Duration::from_millis(80),
+            "stopped early: {after:?}"
+        );
+        assert!(
+            after <= Duration::from_millis(200),
+            "stopped late: {after:?}"
+        );
+        fake.accept().await;
+        let snapshot = wait_snapshot(&controller, |s| s.jog.held.is_empty()).await;
+        assert!(logged_text(&snapshot, "UI unresponsive"));
+    }
+
+    #[tokio::test]
+    async fn no_watchdog_stop_without_a_held_jog() {
+        let (_controller, mut fake, _) = ready(Mode::Hold).await;
+        fake.expect_no_command(Duration::from_millis(300)).await;
+    }
+
+    #[tokio::test]
+    async fn step_accumulates_from_the_last_target() {
+        let (controller, mut fake, _) = ready(Mode::Hold).await;
+        controller.send(Intent::JogMode(JogMode::Step));
+        for _ in 0..3 {
+            controller.send(Intent::Step(Dir::AzPlus));
+        }
+        for az in [11.0, 12.0, 13.0] {
+            assert_eq!(go_to(&next(&mut fake).await), Some((az, 20.0)));
+            fake.accept().await;
+        }
+        let snapshot = wait_snapshot(&controller, |s| s.jog.mode == JogMode::Step).await;
+        assert_eq!(snapshot.jog.step_target, Some((13.0, 20.0)));
+    }
+
+    #[tokio::test]
+    async fn step_target_resets_after_a_track_or_foreign_move() {
+        let (controller, mut fake, port) = ready(Mode::Hold).await;
+        controller.send(Intent::JogMode(JogMode::Step));
+        controller.send(Intent::Step(Dir::AzPlus));
+        assert_eq!(go_to(&next(&mut fake).await), Some((11.0, 20.0)));
+        fake.accept().await;
+
+        // A trajectory moves the mount elsewhere; telemetry sampled after the step was
+        // accepted shows it. Sent until the controller has taken in the acceptance too.
+        let mut time_us = fake.clock_us;
+        let mut snapshot = controller.snapshot();
+        let reset = timeout(WAIT, async {
+            loop {
+                time_us += 1_000;
+                let moved = telemetry(Mode::Trajectory, time_us, Some((50.0, 30.0)));
+                send_telemetry_to(port, moved).await;
+                let wait = Duration::from_millis(20);
+                if let Ok(Ok(_)) =
+                    timeout(wait, snapshot.wait_for(|s| s.jog.step_target.is_none())).await
+                {
+                    return;
+                }
+            }
+        })
+        .await;
+        assert!(reset.is_ok(), "the step target was kept");
+
+        send_telemetry_to(
+            port,
+            telemetry(Mode::Hold, time_us + 1_000, Some((50.0, 30.0))),
+        )
+        .await;
+        wait_snapshot(&controller, |s| {
+            s.telemetry.as_ref().unwrap().mode() == Mode::Hold
+        })
+        .await;
+        controller.send(Intent::Step(Dir::AzPlus));
+        assert_eq!(go_to(&next(&mut fake).await), Some((51.0, 30.0)));
+        fake.accept().await;
+    }
+
+    #[tokio::test]
+    async fn step_and_go_to_are_refused_while_a_jog_is_held() {
+        let (controller, mut fake, _) = ready(Mode::Hold).await;
+        let _alive = alive(&controller);
+        hold_az_plus(&controller, &mut fake).await;
+        controller.send(Intent::Step(Dir::ElPlus));
+        controller.send(Intent::GoTo {
+            az_deg: 1.0,
+            el_deg: 2.0,
+        });
+        wait_snapshot(&controller, |s| {
+            s.log
+                .iter()
+                .filter(|e| e.text.contains("release the jog first"))
+                .count()
+                == 2
+        })
+        .await;
+        fake.expect_no_command(Duration::from_millis(100)).await;
+        assert_eq!(controller.snapshot().borrow().jog.held, [Dir::AzPlus]);
+    }
+
+    #[tokio::test]
+    async fn go_to_sends_manual_go_to() {
+        let (controller, mut fake, _) = ready(Mode::Hold).await;
+        controller.send(Intent::GoTo {
+            az_deg: 123.5,
+            el_deg: 45.25,
+        });
+        assert_eq!(go_to(&next(&mut fake).await), Some((123.5, 45.25)));
+        fake.accept().await;
+        let snapshot = wait_snapshot(&controller, |s| s.jog.step_target.is_some()).await;
+        assert_eq!(snapshot.jog.step_target, Some((123.5, 45.25)));
+    }
+
+    #[tokio::test]
+    async fn move_during_foreign_trajectory_aborts_first() {
+        let (controller, mut fake, _) = ready(Mode::Trajectory).await;
+        let _alive = alive(&controller);
+        controller.send(Intent::JogPressed(Dir::AzPlus));
+        assert!(is_abort(&next(&mut fake).await));
+        fake.accept().await;
+        assert_eq!(rate(&next(&mut fake).await), Some((2.0, 0.0)));
+        fake.accept().await;
+        let snapshot = wait_snapshot(&controller, |s| logged_text(s, "did not start")).await;
+        assert_eq!(snapshot.jog.held, [Dir::AzPlus]);
+    }
+
+    #[tokio::test]
+    async fn move_in_fault_is_sent_and_rejection_shown() {
+        let (controller, mut fake, _) = ready(Mode::Fault).await;
+        let _alive = alive(&controller);
+        controller.send(Intent::JogPressed(Dir::AzPlus));
+        assert_eq!(rate(&next(&mut fake).await), Some((2.0, 0.0)));
+        fake.reject(RejectReason::WrongMode).await;
+        wait_snapshot(&controller, |s| {
+            s.jog.held.is_empty()
+                && s.log
+                    .iter()
+                    .any(|e| e.kind == LogKind::Rejected && e.text.contains("WrongMode"))
+        })
+        .await;
+        // Nothing was moving before: no stop follows the rejection.
+        fake.expect_no_command(Duration::from_millis(100)).await;
+    }
 }

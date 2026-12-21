@@ -21,21 +21,33 @@ pub(super) enum StopEvent {
     Accepted,
 }
 
+/// The stop to send when there is no tracker to stop. Manual telemetry: `ManualMove`
+/// stop. `manual` (this app has sent a manual move) also picks it, as telemetry may lag
+/// behind the move: on the first attempt always, later unless telemetry shows a trajectory.
+/// Otherwise `TrajectoryAbort`.
+pub(super) fn manual_stop_wanted(mode: Option<Mode>, manual: bool, first: bool) -> bool {
+    mode == Some(Mode::Manual) || (manual && (first || mode != Some(Mode::Trajectory)))
+}
+
 /// Sends a stop until the telescope accepts it, retrying every `backoff` on any error but
-/// a closed link. The first attempt stops `tracker` if there is one; every other attempt
-/// picks by the latest telemetry: `ManualMove` stop in Manual mode, else `TrajectoryAbort`.
-/// Returns `Err` only when the link has closed.
+/// a closed link. The first attempt stops `tracker` if there is one; otherwise each attempt
+/// picks by `manual_stop_wanted` with the latest telemetry. Returns `Err` only when the
+/// link has closed.
 pub(super) async fn send_stop_until_accepted(
     session: &Session,
     mut tracker: Option<Tracker>,
+    manual: bool,
     backoff: Duration,
     mut report: impl FnMut(StopEvent),
 ) -> Result<(), SessionError> {
     let mut last_kind = None;
+    let mut first = true;
     loop {
+        let manual_stop = manual_stop_wanted(mode(session), manual, first);
+        first = false;
         let (kind, result) = match tracker.take() {
             Some(tracker) => ("track stop", stop_tracker(tracker).await),
-            None if in_manual(session) => ("manual stop", session.manual_stop().await),
+            None if manual_stop => ("manual stop", session.manual_stop().await),
             None => ("trajectory abort", trajectory_abort(session).await),
         };
         if last_kind != Some(kind) {
@@ -57,16 +69,16 @@ pub(super) async fn send_stop_until_accepted(
     }
 }
 
-fn in_manual(session: &Session) -> bool {
+fn mode(session: &Session) -> Option<Mode> {
     let state = session.state();
     let state = state.borrow();
     state
         .telemetry
         .as_ref()
-        .is_some_and(|telemetry| telemetry.message.mode() == Mode::Manual)
+        .map(|telemetry| telemetry.message.mode())
 }
 
-async fn trajectory_abort(session: &Session) -> Result<(), SessionError> {
+pub(super) async fn trajectory_abort(session: &Session) -> Result<(), SessionError> {
     let response = session
         .request(request::Command::TrajectoryAbort(TrajectoryAbort {}))
         .await?;
@@ -78,7 +90,7 @@ async fn trajectory_abort(session: &Session) -> Result<(), SessionError> {
 
 /// A tracker error other than a session error counts as a failed stop, to be retried
 /// with `TrajectoryAbort`.
-async fn stop_tracker(tracker: Tracker) -> Result<(), SessionError> {
+pub(super) async fn stop_tracker(tracker: Tracker) -> Result<(), SessionError> {
     match tracker.stop().await {
         Ok(()) => Ok(()),
         Err(TrackError::Session(error)) => Err(error),
@@ -154,6 +166,7 @@ impl Controller {
             && state.telemetry_count != self.counters.telemetry_count
         {
             self.store.push(received.message.clone());
+            self.jog.telemetry(&received.message);
             self.telemetry = Some(received.message.clone());
         }
         self.time_sync = state.time_sync;
@@ -171,34 +184,44 @@ impl Controller {
         };
         self.log(LogKind::Warning, format!("link closed: {reason}"));
         self.connection = ConnectionView::Closed { reason };
-        self.cancel_stop();
+        self.cancel_motion();
+        self.forget_motion();
         self.session_state = None;
         self.session = None;
         self.tracker = None;
     }
 
+    /// Without a session nothing is held or moving; the next step starts from telemetry.
+    fn forget_motion(&mut self) {
+        self.jog.release_all();
+        self.jog.forget_target();
+        self.manual_moved = false;
+    }
+
+    /// Stops the telescope, retrying until accepted, and ends any held jog. Runs after the
+    /// motion command before it (which it cancels; a stop being retried is replaced).
     pub(super) fn stop(&mut self) {
+        self.jog.release_all();
         let Some(session) = self.session.clone() else {
             self.log(LogKind::Warning, "stop: not connected");
             return;
         };
-        // A new stop replaces one still being retried.
-        self.cancel_stop();
-        let generation = self.stop_generation;
-        let events = self.stop_events.clone();
+        self.stop_unconfirmed = None;
+        let events = self.events.clone();
         let tracker = self.tracker.take();
+        let manual = self.manual_moved;
         let backoff = self.config.stop_retry_backoff;
-        self.stop_task = Some(tokio::spawn(async move {
+        self.spawn_motion(true, move |generation| async move {
             // A closed link shows in the session state.
-            let _ = send_stop_until_accepted(&session, tracker, backoff, |event| {
-                let _ = events.send((generation, event));
+            let _ = send_stop_until_accepted(&session, tracker, manual, backoff, |event| {
+                let _ = events.send((generation, event.into()));
             })
             .await;
-        }));
+        });
     }
 
     pub(super) fn stop_event(&mut self, generation: u64, event: StopEvent) {
-        if generation != self.stop_generation {
+        if generation != self.motion_generation {
             return;
         }
         match event {
@@ -218,18 +241,9 @@ impl Controller {
                 if self.stop_unconfirmed.take().is_some() {
                     self.log(LogKind::Info, "stop accepted");
                 }
-                self.stop_task = None;
+                self.manual_moved = false;
             }
         }
-    }
-
-    /// Abandons any stop being retried and clears its flag.
-    fn cancel_stop(&mut self) {
-        if let Some(task) = self.stop_task.take() {
-            task.abort();
-        }
-        self.stop_generation += 1;
-        self.stop_unconfirmed = None;
     }
 
     /// Stops the telescope, waiting up to `exit_stop_wait` for the stop to be accepted, then
@@ -238,17 +252,19 @@ impl Controller {
         if let Some(connecting) = self.connecting.take() {
             connecting.abort();
         }
-        self.cancel_stop();
+        self.cancel_motion();
         self.session_state = None;
         let tracker = self.tracker.take();
+        let manual = self.manual_moved;
+        self.forget_motion();
         let Some(session) = self.session.take() else {
             return;
         };
-        let generation = self.stop_generation;
+        let generation = self.motion_generation;
         let backoff = self.config.stop_retry_backoff;
         let stopped = timeout(
             self.config.exit_stop_wait,
-            send_stop_until_accepted(&session, tracker, backoff, |event| {
+            send_stop_until_accepted(&session, tracker, manual, backoff, |event| {
                 self.stop_event(generation, event);
                 self.publish();
             }),

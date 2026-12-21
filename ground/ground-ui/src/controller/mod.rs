@@ -3,10 +3,15 @@
 //! renders snapshots and sends intents.
 
 mod connection;
+mod jog;
+mod motion;
 #[cfg(test)]
 mod tests;
 
 use self::connection::StopEvent;
+use self::jog::Jog;
+pub use self::jog::JogView;
+use self::motion::{MotionTask, MoveEvent};
 use ground_core::session::{Session, SessionError, SessionState};
 use ground_core::telemetry_store::TelemetryStore;
 use ground_core::time_sync::TimeSyncEstimate;
@@ -18,6 +23,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
 #[derive(Clone, Debug)]
 pub struct ControllerConfig {
@@ -156,9 +162,6 @@ pub enum LogKind {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct JogView {}
-
-#[derive(Clone, Debug, Default, PartialEq)]
 pub struct PlotSeries {}
 
 type Repaint = Arc<dyn Fn() + Send + Sync>;
@@ -213,13 +216,21 @@ struct Controller {
     connecting: Option<JoinHandle<ConnectResult>>,
     tracker: Option<Tracker>,
 
-    /// A stop being retried in the background.
-    stop_task: Option<JoinHandle<()>>,
-    /// Tags stop events; events of an earlier stop are ignored.
-    stop_generation: u64,
-    stop_events: mpsc::UnboundedSender<(u64, StopEvent)>,
-    stop_events_rx: mpsc::UnboundedReceiver<(u64, StopEvent)>,
+    /// The latest motion command (move or stop) running in the background.
+    motion: Option<MotionTask>,
+    /// Tags motion events; bumped by every new motion task, so an event of an earlier one
+    /// is told apart.
+    motion_generation: u64,
+    events: mpsc::UnboundedSender<(u64, MotionEvent)>,
+    events_rx: mpsc::UnboundedReceiver<(u64, MotionEvent)>,
     stop_unconfirmed: Option<String>,
+    /// A manual move of this app may be in effect: set when one is sent, cleared when a
+    /// stop is accepted. Picks `ManualMove` stop while telemetry lags behind the move.
+    manual_moved: bool,
+
+    jog: Jog,
+    /// When the UI last sent an intent; any intent shows that it is alive.
+    last_heartbeat: Instant,
 
     store: TelemetryStore,
     telemetry: Option<Telemetry>,
@@ -234,7 +245,7 @@ impl Controller {
         snapshot: watch::Sender<Arc<Snapshot>>,
         repaint: Arc<Mutex<Option<Repaint>>>,
     ) -> Controller {
-        let (stop_events, stop_events_rx) = mpsc::unbounded_channel();
+        let (events, events_rx) = mpsc::unbounded_channel();
         Controller {
             store: TelemetryStore::new(config.history_window),
             config,
@@ -245,11 +256,14 @@ impl Controller {
             session_state: None,
             connecting: None,
             tracker: None,
-            stop_task: None,
-            stop_generation: 0,
-            stop_events,
-            stop_events_rx,
+            motion: None,
+            motion_generation: 0,
+            events,
+            events_rx,
             stop_unconfirmed: None,
+            manual_moved: false,
+            jog: Jog::default(),
+            last_heartbeat: Instant::now(),
             telemetry: None,
             time_sync: None,
             counters: Counters::default(),
@@ -259,14 +273,26 @@ impl Controller {
 
     async fn run(mut self, mut intents: mpsc::UnboundedReceiver<Intent>) {
         loop {
+            // The jog watchdog: armed while a jog is held, it fires once the UI has sent no
+            // intent for `heartbeat_timeout`.
+            let watchdog = tokio::time::sleep_until(self.watchdog_deadline());
+            let jogging = !self.jog.view.held.is_empty();
             tokio::select! {
                 intent = intents.recv() => match intent {
+                    Some(Intent::Heartbeat) => {
+                        // Nothing to show: publishing would only make the UI draw again.
+                        self.last_heartbeat = Instant::now();
+                        continue;
+                    }
                     Some(Intent::Exit(done)) => {
                         self.exit().await;
                         let _ = done.send(());
                         return;
                     }
-                    Some(intent) => self.handle(intent).await,
+                    Some(intent) => {
+                        self.last_heartbeat = Instant::now();
+                        self.handle(intent).await;
+                    }
                     // Every handle is gone: dropping the session closes it.
                     None => return,
                 },
@@ -277,9 +303,11 @@ impl Controller {
                 changed = changed(&mut self.session_state), if self.session_state.is_some() => {
                     self.session_changed(changed);
                 }
-                Some((generation, event)) = self.stop_events_rx.recv() => {
-                    self.stop_event(generation, event);
-                }
+                Some((generation, event)) = self.events_rx.recv() => match event {
+                    MotionEvent::Stop(event) => self.stop_event(generation, event),
+                    MotionEvent::Move(event) => self.move_event(generation, event),
+                },
+                () = watchdog, if jogging => self.watchdog_fired(),
             }
             self.publish();
         }
@@ -295,18 +323,17 @@ impl Controller {
             Intent::Stop => self.stop(),
             Intent::StartSim => self.log(LogKind::Info, "the simulator is not available"),
             Intent::Exit(_) => unreachable!("handled by run"),
-            Intent::Heartbeat
-            | Intent::JogMode(_)
-            | Intent::SetRate(_)
-            | Intent::SetStep(_)
-            | Intent::JogPressed(_)
-            | Intent::JogReleased(_)
-            | Intent::Step(_)
-            | Intent::GoTo { .. }
-            | Intent::TrackSweep { .. }
-            | Intent::Nudge { .. }
-            | Intent::FocusLost
-            | Intent::PageChanged => {}
+            Intent::Heartbeat => {}
+            Intent::JogMode(mode) => self.jog_mode(mode),
+            Intent::SetRate(rate_dps) => self.set_rate(rate_dps),
+            Intent::SetStep(step_deg) => self.set_step(step_deg),
+            Intent::JogPressed(dir) => self.jog_pressed(dir),
+            Intent::JogReleased(dir) => self.jog_released(dir),
+            Intent::Step(dir) => self.step(dir),
+            Intent::GoTo { az_deg, el_deg } => self.go_to(az_deg, el_deg),
+            Intent::FocusLost => self.release_jog("window lost focus"),
+            Intent::PageChanged => self.release_jog("page changed"),
+            Intent::TrackSweep { .. } | Intent::Nudge { .. } => {}
         }
     }
 
@@ -317,7 +344,7 @@ impl Controller {
             telemetry: self.telemetry.clone(),
             time_sync: self.time_sync,
             counters: self.counters,
-            jog: JogView::default(),
+            jog: self.jog.view.clone(),
             stop_unconfirmed: self.stop_unconfirmed.clone(),
             track: None,
             last_track_end: None,
@@ -340,6 +367,32 @@ impl Controller {
             kind,
             text: text.into(),
         });
+    }
+}
+
+impl Drop for Controller {
+    /// However the controller ends, no stop keeps retrying (and holding the session) after.
+    fn drop(&mut self) {
+        self.cancel_motion();
+    }
+}
+
+/// Progress of a motion task.
+#[derive(Debug)]
+enum MotionEvent {
+    Stop(StopEvent),
+    Move(MoveEvent),
+}
+
+impl From<StopEvent> for MotionEvent {
+    fn from(event: StopEvent) -> Self {
+        MotionEvent::Stop(event)
+    }
+}
+
+impl From<MoveEvent> for MotionEvent {
+    fn from(event: MoveEvent) -> Self {
+        MotionEvent::Move(event)
     }
 }
 
