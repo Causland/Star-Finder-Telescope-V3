@@ -36,18 +36,33 @@ Simulated hardware:
 - **IMU**: readings derived from the simulated true mount orientation, plus bias and
   noise.
 - **Camera**: generated JPEG frames (test pattern first; a rendered star field from
-  the true pointing direction is a later option).
+  the true pointing direction is a later option). *Not built yet.*
 - **Clock**: real time. The `Clock` interface leaves room for faster-than-real-time
   later if tests need it; not built now.
 
 **Scenario file**: true location, true mount heading/tilt, servo characteristics,
 sensor noise, injected faults (feedback loss, limit switch stuck, link drop).
+*Built* (`telescope-sim --scenario FILE`; keys in `telescope/README.md`), with the
+faults as timed events or as commands on the simulator's stdin, plus GPS fix loss.
+Link drop is not injected by the simulator: the test harness drops or silences the
+connection itself.
 
 **Truth output**: the simulator publishes ground-truth state (true axis angles, true
 sky pointing) on a sim-only channel, so tests can assert real pointing error, not
-just what the telescope believes.
+just what the telescope believes. *Built*: JSON datagrams on localhost, which also
+carry the switch, stop, fault-injection, and GPS fix state.
+
+Status: everything above is built except the camera and the faster-than-real-time
+clock.
 
 ## End-to-end tests
+
+Today `telescope/tools/sim_checks.py` drives `telescope-sim` directly over the wire
+protocol (no ground station yet) and covers the scenarios below that need only the
+telescope: link drop, focus jog into a limit switch, no GPS fix (the telescope side:
+no fix reported), horizon limit, config round trip, corrupt config, out-of-bounds
+`ConfigSet`, plus feedback loss and a stuck limit switch. The Rust tests below are
+planned.
 
 Written in Rust against `ground-core` (no UI). Each test starts `telescope-sim` with
 a scenario, connects a `Session`, issues high-level commands, and asserts on

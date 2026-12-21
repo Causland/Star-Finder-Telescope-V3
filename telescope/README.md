@@ -134,8 +134,8 @@ It keeps the saved config in a file (`telescope-sim-settings.bin` in the working
 `--settings FILE`), so a restart is a reboot that keeps it.
 
 ```bash
-build/host/sim/telescope-sim [--settings FILE] [--port TCP_PORT] [--telemetry-port UDP_PORT] \
-                             [--truth-port UDP_PORT]
+build/host/sim/telescope-sim [--settings FILE] [--scenario FILE] [--port TCP_PORT] \
+                             [--telemetry-port UDP_PORT] [--truth-port UDP_PORT]
 python3 tools/link_client.py --host 127.0.0.1 --motion --telemetry 5
 ```
 
@@ -143,32 +143,97 @@ Stop it with Ctrl-C. Telemetry reaches a client on the same machine, WSL include
 lets the OS pick a free command port; the simulator prints `listening on port N` once it
 listens, `config: SOURCE` for the config it booted with, and `mode NAME` on each mode change.
 
-**Truth channel.** The simulator also sends the simulated mount's ground truth, which the
-firmware never sees, so tests can measure real pointing error rather than what the telescope
-believes. It sends one UDP datagram 50 times a second to `127.0.0.1` on port 8002
-(`--truth-port`; `0` turns it off), holding one line of JSON:
+**Scenario file.** `--scenario FILE` changes the simulated hardware from its defaults (without
+it the simulator runs the defaults, `sim::defaultScenario()` in `host/sim/src/scenario.cpp`) and
+schedules fault events. It holds `key = value` lines under `[section]` headers; `#` starts a
+comment, and a key given twice takes its last value. An unknown key or a bad value stops the
+simulator before it starts, with exit status 2 and `scenario: line N: ...` on stderr. For
+example, a tilted base at a southern site whose receiver takes 30 s to fix, with the
+elevation feedback lost from 10 s to 15 s:
 
-```json
-{"t_us":1500000,
- "az":{"axis_deg":12.5,"shaft_deg":12.5,"shaft_speed_dps":0,"pulse_us":null},
- "el":{"axis_deg":45,"shaft_deg":0,"shaft_speed_dps":0,"pulse_us":null},
- "focus":{"axis_deg":0,"shaft_deg":0,"shaft_speed_dps":0,"pulse_us":null}}
+```ini
+[imu]
+base_heading_deg = 200
+base_pitch_deg = 1.5
+
+[gps]
+lat_deg = -33.86
+lon_deg = 151.21
+time_to_fix_s = 30
+
+[el]
+start_deg = 20
+
+[events]
+at = 10 feedback_lost el on
+at = 15 feedback_lost el off
 ```
 
-(sent on one line). `t_us` is telescope time in µs, the clock in telemetry and responses. Per
-axis: `axis_deg` is the true axis angle, `shaft_deg` the servo shaft angle since startup
-(multi-turn), `shaft_speed_dps` the shaft speed in °/s, and `pulse_us` the pulse width driving
-the servo, or `null` while it is unpowered. The telescope measures each axis from where it was
-at boot, so its angles differ from `axis_deg` by the start pose (the tube starts at 45°
-elevation). True sky pointing will be added once the simulator models the base orientation.
+| Section | Keys |
+| --- | --- |
+| `[mount]` | `seed` (speed noise and feedback jitter; same seed, same run) |
+| `[az]`, `[el]`, `[focus]` | `start_deg` (true axis angle at startup), `start_shaft_deg`, `gear_ratio` (shaft turns per axis turn), `reversed` (`true`/`false`), `low_stop_deg`, `low_switch_deg`, `high_stop_deg`, `high_switch_deg` (true axis angles; `none` removes the stop or switch), `servo_center_us`, `servo_deadband_us`, `servo_full_speed_offset_us`, `servo_max_speed_dps`, `servo_lag_us` (speed lag time constant), `servo_noise_dps`, `feedback_jitter_us` |
+| `[imu]` | `base_heading_deg` (heading of azimuth axis angle 0, clockwise from true north), `base_pitch_deg` (forward side up), `base_roll_deg` (left side up), `field_ut`, `inclination_deg`, `declination_deg` (the Earth's field), `accel_bias_g = x y z`, `accel_noise_g`, `mag_bias_ut = x y z`, `mag_noise_ut` (tube frame; noise is a standard deviation), `sample_period_us`, `seed` |
+| `[gps]` | `lat_deg`, `lon_deg`, `alt_m`, `time_to_fix_s` (first fix after startup), `never_fix` (`true`/`false`) |
+| `[events]` | `at = SECONDS COMMAND`, repeatable: apply a runtime command (below) once telescope time reaches SECONDS |
+
+The defaults: elevation starts at 45° with its low switch at 3° (hard stop 0°) and high switch at
+90° (stop 93°); focus starts at 0° with switches at ±190° (stops ±200°); azimuth has no ends (the
+firmware reads no azimuth switches); a level base heading 20°; first GPS fix at 5 s at 40° N,
+100° W. The frames and signs are documented in `host/sim/include/sim/imu.hpp` and `mount.hpp`.
+
+**Fault commands.** The simulator reads runtime commands, one per line, on its standard input
+(end of input stops the reading, not the simulator); the scenario's events use the same syntax:
+
+| Command | Effect |
+| --- | --- |
+| `feedback_lost <az\|el\|focus> <on\|off>` | Stop or restore the axis's Feedback 360 signal |
+| `switch_stuck <el\|focus> <low\|high> <pressed\|released\|off>` | Hold a limit switch pressed or released, or let it follow the axis again |
+| `gps_fix <on\|off>` | Take the receiver's fix away (as `never_fix`) or let it fix again |
+
+Each applied command prints `event: COMMAND` on stdout; a bad line prints `error: WHY` on stderr
+and is ignored. For example, `feedback_lost el on` puts the telescope in Fault with the elevation
+feedback named; `switch_stuck el low pressed` with the high switch also pressed is a stuck limit
+switch.
+
+**Truth channel.** The simulator also sends the simulation's ground truth, which the firmware
+never sees, so tests can measure real pointing error rather than what the telescope believes.
+It sends one UDP datagram 50 times a second to `127.0.0.1` on port 8002 (`--truth-port`; `0`
+turns it off), holding one line of JSON:
+
+```json
+{"t_us":1500000,"tube_az_deg":32.5,"tube_el_deg":45,"gps_fix":true,
+ "az":{"axis_deg":12.5,"shaft_deg":12.5,"shaft_speed_dps":0,"pulse_us":null,
+       "commanded_speed_dps":0,"low_switch":false,"high_switch":false,
+       "low_switch_stuck":null,"high_switch_stuck":null,"at_low_stop":false,
+       "at_high_stop":false,"feedback_lost":false},
+ "el":{...},"focus":{...}}
+```
+
+(sent on one line). `t_us` is telescope time in µs, the clock in telemetry and responses.
+`tube_az_deg` and `tube_el_deg` are the true sky pointing of the tube: azimuth clockwise from
+true north in [0, 360), and elevation above the horizon, from the true axis angles and the base's
+heading and tilt. `gps_fix` is whether the receiver has a fix now (its sentences from now on
+report one; telemetry follows within about a second). Per axis: `axis_deg` is the true axis
+angle, `shaft_deg` the servo shaft angle since startup (multi-turn), `shaft_speed_dps` the shaft
+speed in °/s, `pulse_us` the pulse width driving the servo or `null` while it is unpowered,
+`commanded_speed_dps` the speed that pulse asks for, `low_switch`/`high_switch` what the limit
+switches read (stuck or not), `low_switch_stuck`/`high_switch_stuck` an injected stuck value or
+`null`, `at_low_stop`/`at_high_stop` whether the axis is against a hard stop, and
+`feedback_lost` whether its feedback signal is injected lost. The telescope measures each axis
+from where it was at boot, so its angles differ from `axis_deg` by the start pose (the tube
+starts at 45° elevation by default).
 
 **End-to-end checks.** `tools/sim_checks.py` starts `telescope-sim` itself for each check, in a
 fresh temporary directory with its own settings file, on free ports, and drives it through
 `link_client.py`: config round trip across a restart, booting on defaults from a missing or
 corrupt settings file, out-of-bounds `ConfigSet`, manual go-to measured on the truth channel,
-and link drop and silence during a manual move and during a trajectory. It prints `ok:`,
-`FAIL:`, or `skip:` (checks waiting on simulator features) lines and exits 1 if any check
-fails. It needs the same Python packages as the test client.
+link drop and silence during a manual move and during a trajectory, elevation stopping at the
+horizon limit while azimuth continues, a focus jog into its limit switch, no GPS fix, and the
+feedback-loss and stuck-limit-switch faults (injected on the simulator's stdin or as scenario
+events) and clearing them. Checks that need other hardware write their own scenario file. It
+prints `ok:` or `FAIL:` lines and exits 1 if any check fails. It needs the same Python packages
+as the test client.
 
 ```bash
 python3 tools/sim_checks.py                      # all checks, against build/host/sim/telescope-sim
