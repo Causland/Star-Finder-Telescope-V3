@@ -3,7 +3,7 @@
 use super::{ConnectResult, ConnectionView, Controller, Counters, LogKind};
 use ground_core::session::{LinkState, Session, SessionConfig, SessionError, TelemetryBind};
 use ground_core::tracker::{TrackError, Tracker};
-use starfinder_proto::{Mode, TrajectoryAbort, request, response};
+use starfinder_proto::{Mode, RejectReason, TrajectoryAbort, request, response};
 use std::net::SocketAddr;
 use std::time::Duration;
 use tokio::time::timeout;
@@ -21,12 +21,32 @@ pub(super) enum StopEvent {
     Accepted,
 }
 
-/// The stop to send when there is no tracker to stop. Manual telemetry: `ManualMove`
-/// stop. `manual` (this app has sent a manual move) also picks it, as telemetry may lag
-/// behind the move: on the first attempt always, later unless telemetry shows a trajectory.
-/// Otherwise `TrajectoryAbort`.
-pub(super) fn manual_stop_wanted(mode: Option<Mode>, manual: bool, first: bool) -> bool {
-    mode == Some(Mode::Manual) || (manual && (first || mode != Some(Mode::Trajectory)))
+/// The stop to send when there is no tracker to stop. Once the telescope has rejected a
+/// `ManualMove` stop as not allowed in its mode (`manual_refused`), it is not in Manual, so
+/// `TrajectoryAbort` follows: accepted in every mode, it confirms the stop even when
+/// telemetry is stale. Otherwise Manual telemetry picks `ManualMove` stop, and so does
+/// `manual` (this app has sent a manual move), as telemetry may lag behind the move: on the
+/// first attempt always, later unless telemetry shows a trajectory. Otherwise
+/// `TrajectoryAbort`.
+pub(super) fn manual_stop_wanted(
+    mode: Option<Mode>,
+    manual: bool,
+    first: bool,
+    manual_refused: bool,
+) -> bool {
+    !manual_refused
+        && (mode == Some(Mode::Manual) || (manual && (first || mode != Some(Mode::Trajectory))))
+}
+
+/// The telescope refuses the request in its current mode.
+fn wrong_mode(error: &SessionError) -> bool {
+    matches!(
+        error,
+        SessionError::Rejected {
+            reason: RejectReason::WrongMode,
+            ..
+        }
+    )
 }
 
 /// Sends a stop until the telescope accepts it, retrying every `backoff` on any error but
@@ -42,8 +62,9 @@ pub(super) async fn send_stop_until_accepted(
 ) -> Result<(), SessionError> {
     let mut last_kind = None;
     let mut first = true;
+    let mut manual_refused = false;
     loop {
-        let manual_stop = manual_stop_wanted(mode(session), manual, first);
+        let manual_stop = manual_stop_wanted(mode(session), manual, first, manual_refused);
         first = false;
         let (kind, result) = match tracker.take() {
             Some(tracker) => ("track stop", stop_tracker(tracker).await),
@@ -60,10 +81,13 @@ pub(super) async fn send_stop_until_accepted(
                 return Ok(());
             }
             Err(error @ SessionError::Closed { .. }) => return Err(error),
-            Err(error) => report(StopEvent::Failed {
-                rejected: matches!(error, SessionError::Rejected { .. }),
-                error: error.to_string(),
-            }),
+            Err(error) => {
+                manual_refused |= kind == "manual stop" && wrong_mode(&error);
+                report(StopEvent::Failed {
+                    rejected: matches!(error, SessionError::Rejected { .. }),
+                    error: error.to_string(),
+                })
+            }
         }
         tokio::time::sleep(backoff).await;
     }

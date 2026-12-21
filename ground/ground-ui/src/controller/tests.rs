@@ -209,7 +209,8 @@ async fn exit_sends_a_stop_and_completes() {
 
 #[test]
 fn stop_is_manual_for_manual_telemetry_or_this_apps_manual_move() {
-    use super::connection::manual_stop_wanted as manual;
+    use super::connection::manual_stop_wanted;
+    let manual = |mode, moved, first| manual_stop_wanted(mode, moved, first, false);
     assert!(manual(Some(Mode::Manual), false, false));
     assert!(!manual(Some(Mode::Hold), false, true));
     assert!(!manual(None, false, true));
@@ -220,6 +221,16 @@ fn stop_is_manual_for_manual_telemetry_or_this_apps_manual_move() {
     // trusts telemetry that keeps showing one.
     assert!(manual(Some(Mode::Trajectory), true, true));
     assert!(!manual(Some(Mode::Trajectory), true, false));
+    // Once the telescope has refused a manual stop in its mode, it is not in Manual:
+    // abort, whatever telemetry or this app's moves suggest.
+    for mode in [
+        Some(Mode::Manual),
+        Some(Mode::Hold),
+        Some(Mode::Fault),
+        None,
+    ] {
+        assert!(!manual_stop_wanted(mode, true, false, true));
+    }
 }
 
 #[tokio::test]
@@ -247,9 +258,10 @@ async fn intents_are_handled_while_a_stop_is_retried() {
     wait_snapshot(&controller, |s| s.stop_unconfirmed.is_none()).await;
 
     // The watchdog still fires, and its stop is retried while further intents are handled.
+    // Busy, not WrongMode: a manual stop refused in its mode is followed by an abort.
     drop(alive);
     assert!(jog::is_manual_stop(&next(&mut fake).await));
-    fake.reject(RejectReason::WrongMode).await;
+    fake.reject(RejectReason::Busy).await;
     wait_snapshot(&controller, |s| {
         s.stop_unconfirmed.is_some() && jog::logged_text(s, "UI unresponsive")
     })
@@ -257,7 +269,7 @@ async fn intents_are_handled_while_a_stop_is_retried() {
     assert!(jog::is_manual_stop(&next(&mut fake).await));
     controller.send(Intent::Stop);
     wait_snapshot(&controller, |s| s.stop_unconfirmed.is_none()).await;
-    fake.reject(RejectReason::WrongMode).await;
+    fake.reject(RejectReason::Busy).await;
     assert!(jog::is_manual_stop(&next(&mut fake).await));
     fake.accept().await;
     fake.expect_no_command(Duration::from_millis(100)).await;
@@ -556,6 +568,93 @@ mod jog {
         assert_eq!(controller.snapshot().borrow().jog.held, [Dir::AzPlus]);
     }
 
+    /// The telescope refuses the manual stop as not allowed in its mode (it is not in
+    /// Manual): the stop is confirmed with a trajectory abort, accepted in every mode.
+    async fn manual_stop_refused_then_confirmed_by_abort(
+        controller: &ControllerHandle,
+        fake: &mut Fake,
+    ) {
+        assert!(is_manual_stop(&next(fake).await));
+        fake.reject(RejectReason::WrongMode).await;
+        assert!(is_abort(&next(fake).await));
+        fake.accept().await;
+        wait_snapshot(controller, |s| {
+            s.stop_unconfirmed.is_none() && logged_text(s, "stop accepted")
+        })
+        .await;
+        fake.expect_no_command(Duration::from_millis(150)).await;
+        assert!(controller.snapshot().borrow().stop_unconfirmed.is_none());
+    }
+
+    /// Sends newer telemetry in `mode` and waits until the controller shows it.
+    async fn telemetry_becomes(controller: &ControllerHandle, port: u16, mode: Mode) {
+        send_telemetry_to(port, telemetry(mode, 2_000_000_000, None)).await;
+        wait_snapshot(controller, |s| {
+            s.telemetry.as_ref().is_some_and(|t| t.mode() == mode)
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn release_after_a_fault_tripped_is_confirmed() {
+        let (controller, mut fake, port) = ready(Mode::Hold).await;
+        let _alive = alive(&controller);
+        hold_az_plus(&controller, &mut fake).await;
+        telemetry_becomes(&controller, port, Mode::Fault).await;
+        controller.send(Intent::JogReleased(Dir::AzPlus));
+        manual_stop_refused_then_confirmed_by_abort(&controller, &mut fake).await;
+    }
+
+    #[tokio::test]
+    async fn stop_after_a_rate_rejected_in_fault_is_confirmed() {
+        let (controller, mut fake, port) = ready(Mode::Hold).await;
+        let _alive = alive(&controller);
+        hold_az_plus(&controller, &mut fake).await;
+        telemetry_becomes(&controller, port, Mode::Fault).await;
+        // A rate change is refused: the earlier rate may still drive the mount, so a stop
+        // follows.
+        controller.send(Intent::SetRate(4.0));
+        assert_eq!(rate(&next(&mut fake).await), Some((4.0, 0.0)));
+        fake.reject(RejectReason::WrongMode).await;
+        manual_stop_refused_then_confirmed_by_abort(&controller, &mut fake).await;
+        assert!(controller.snapshot().borrow().jog.held.is_empty());
+    }
+
+    #[tokio::test]
+    async fn quick_tap_stop_is_confirmed() {
+        let (controller, mut fake, _) = ready(Mode::Hold).await;
+        let _alive = alive(&controller);
+        // Press and release in the same frame: the release's stop may cancel the rate
+        // before it was sent.
+        controller.send(Intent::JogPressed(Dir::AzPlus));
+        controller.send(Intent::JogReleased(Dir::AzPlus));
+        let mut command = next(&mut fake).await;
+        if rate(&command).is_some() {
+            fake.accept().await;
+            command = next(&mut fake).await;
+        }
+        assert!(is_manual_stop(&command));
+        // The telescope is still in Hold.
+        fake.reject(RejectReason::WrongMode).await;
+        assert!(is_abort(&next(&mut fake).await));
+        fake.accept().await;
+        wait_snapshot(&controller, |s| {
+            s.stop_unconfirmed.is_none() && logged_text(s, "stop accepted")
+        })
+        .await;
+        fake.expect_no_command(Duration::from_millis(150)).await;
+    }
+
+    #[tokio::test]
+    async fn release_after_another_client_stopped_the_jog_is_confirmed() {
+        let (controller, mut fake, port) = ready(Mode::Hold).await;
+        let _alive = alive(&controller);
+        hold_az_plus(&controller, &mut fake).await;
+        telemetry_becomes(&controller, port, Mode::Hold).await;
+        controller.send(Intent::JogReleased(Dir::AzPlus));
+        manual_stop_refused_then_confirmed_by_abort(&controller, &mut fake).await;
+    }
+
     #[tokio::test]
     async fn go_to_sends_manual_go_to() {
         let (controller, mut fake, _) = ready(Mode::Hold).await;
@@ -578,8 +677,26 @@ mod jog {
         fake.accept().await;
         assert_eq!(rate(&next(&mut fake).await), Some((2.0, 0.0)));
         fake.accept().await;
-        let snapshot = wait_snapshot(&controller, |s| logged_text(s, "did not start")).await;
+        let snapshot = wait_snapshot(&controller, |s| {
+            logged_text(s, "aborted a trajectory this app did not start")
+        })
+        .await;
         assert_eq!(snapshot.jog.held, [Dir::AzPlus]);
+    }
+
+    #[tokio::test]
+    async fn failed_foreign_abort_logs_its_error_and_sends_no_move() {
+        let (controller, mut fake, _) = ready(Mode::Trajectory).await;
+        let _alive = alive(&controller);
+        controller.send(Intent::JogPressed(Dir::AzPlus));
+        assert!(is_abort(&next(&mut fake).await));
+        fake.reject(RejectReason::Busy).await;
+        let snapshot = wait_snapshot(&controller, |s| {
+            s.jog.held.is_empty() && logged_text(s, "trajectory abort before the move")
+        })
+        .await;
+        assert!(!logged_text(&snapshot, "aborted a trajectory"));
+        fake.expect_no_command(Duration::from_millis(100)).await;
     }
 
     #[tokio::test]

@@ -54,9 +54,11 @@ impl MoveKind {
     }
 }
 
-/// How a move ended.
+/// How a move went.
 #[derive(Debug)]
 pub(super) enum MoveEvent {
+    /// The trajectory this app did not start was aborted; the move follows.
+    ForeignAborted,
     /// Accepted at this telescope time.
     Accepted { kind: MoveKind, at_us: u64 },
     Failed {
@@ -71,21 +73,26 @@ pub(super) enum MoveEvent {
 }
 
 /// Runs what must happen before the move, then the move; the telescope time of the move's
-/// acceptance, or the command that failed and why.
+/// acceptance, or the command that failed and why. `aborted` is called once a foreign
+/// trajectory has been aborted.
 async fn run_move(
     session: &Session,
     prelude: Prelude,
     tracker: Option<Tracker>,
     kind: MoveKind,
     r#move: Move,
+    aborted: impl FnOnce(),
 ) -> Result<u64, (&'static str, SessionError)> {
     match (prelude, tracker) {
         (Prelude::StopOwnTrack, Some(tracker)) => stop_tracker(tracker)
             .await
             .map_err(|error| ("track stop before the move", error))?,
-        (Prelude::AbortForeign, _) => trajectory_abort(session)
-            .await
-            .map_err(|error| ("trajectory abort before the move", error))?,
+        (Prelude::AbortForeign, _) => {
+            trajectory_abort(session)
+                .await
+                .map_err(|error| ("trajectory abort before the move", error))?;
+            aborted();
+        }
         _ => {}
     }
     let r#move = match r#move {
@@ -171,10 +178,7 @@ impl Controller {
         };
         match prelude {
             Prelude::StopOwnTrack => self.log(LogKind::Command, "stopping the track first"),
-            Prelude::AbortForeign => self.log(
-                LogKind::Command,
-                "aborting a trajectory this app did not start",
-            ),
+            Prelude::AbortForeign => self.log(LogKind::Command, "trajectory abort first"),
             Prelude::Nothing => {}
         }
         let text = match r#move {
@@ -192,7 +196,11 @@ impl Controller {
         self.manual_moved = true;
         let events = self.events.clone();
         self.spawn_motion(false, move |generation| async move {
-            let event = match run_move(&session, prelude, tracker, kind, r#move).await {
+            let aborted = || {
+                let _ = events.send((generation, MoveEvent::ForeignAborted.into()));
+            };
+            let result = run_move(&session, prelude, tracker, kind, r#move, aborted).await;
+            let event = match result {
                 Ok(at_us) => MoveEvent::Accepted { kind, at_us },
                 Err((what, error)) => MoveEvent::Failed {
                     kind,
@@ -209,6 +217,9 @@ impl Controller {
     pub(super) fn move_event(&mut self, generation: u64, event: MoveEvent) {
         let latest = generation == self.motion_generation;
         match event {
+            MoveEvent::ForeignAborted => {
+                self.log(LogKind::Info, "aborted a trajectory this app did not start");
+            }
             MoveEvent::Accepted { kind, at_us } => {
                 if latest && kind != MoveKind::Rate {
                     self.jog.target_accepted(at_us);
