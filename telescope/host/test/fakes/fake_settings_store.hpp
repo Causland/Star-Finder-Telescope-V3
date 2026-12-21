@@ -5,6 +5,7 @@
 
 #include "core/hw/settings_store.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <expected>
 #include <optional>
