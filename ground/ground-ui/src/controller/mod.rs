@@ -16,6 +16,7 @@ pub use self::jog::JogView;
 use self::motion::{MotionTask, MoveEvent};
 pub use self::series::{AxisSeries, PlotSeries};
 use self::track::{Track, TrackEvent, TrackerSlot};
+use crate::sim::SimProcess;
 use ground_core::session::{Session, SessionError, SessionState};
 use ground_core::telemetry_store::TelemetryStore;
 use ground_core::time_sync::TimeSyncEstimate;
@@ -41,6 +42,8 @@ pub struct ControllerConfig {
     pub history_window: Duration,
     /// How many log entries to keep.
     pub log_capacity: usize,
+    /// The simulator `StartSim` runs; `None` looks for it (`sim::find_binary`).
+    pub sim_binary: Option<std::path::PathBuf>,
 }
 
 impl Default for ControllerConfig {
@@ -51,6 +54,7 @@ impl Default for ControllerConfig {
             exit_stop_wait: Duration::from_secs(1),
             history_window: Duration::from_secs(120),
             log_capacity: 500,
+            sim_binary: None,
         }
     }
 }
@@ -215,6 +219,8 @@ struct Controller {
     session: Option<Session>,
     session_state: Option<watch::Receiver<SessionState>>,
     connecting: Option<JoinHandle<ConnectResult>>,
+    /// The simulator this app started; killed when dropped.
+    sim: Option<SimProcess>,
 
     /// The running track's tracker, for the motion tasks to take.
     tracker: TrackerSlot,
@@ -269,6 +275,7 @@ impl Controller {
             session: None,
             session_state: None,
             connecting: None,
+            sim: None,
             tracker: TrackerSlot::default(),
             track: None,
             track_ids: 0,
@@ -350,7 +357,7 @@ impl Controller {
             } => self.connect(telescope, telemetry).await,
             Intent::Disconnect => self.disconnect().await,
             Intent::Stop => self.stop(),
-            Intent::StartSim => self.log(LogKind::Info, "the simulator is not available"),
+            Intent::StartSim => self.start_sim().await,
             Intent::Exit(_) => unreachable!("handled by run"),
             Intent::Heartbeat => {}
             Intent::JogMode(mode) => self.jog_mode(mode),
@@ -374,7 +381,7 @@ impl Controller {
     fn publish(&self) {
         let snapshot = Snapshot {
             connection: self.connection.clone(),
-            sim_running: false,
+            sim_running: self.sim.is_some(),
             telemetry: self.telemetry.clone(),
             time_sync: self.time_sync,
             counters: self.counters,

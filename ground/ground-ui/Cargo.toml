@@ -8,6 +8,7 @@ publish = false
 [dependencies]
 ground-core = { path = "../ground-core" }
 starfinder-proto = { path = "../proto" }
+tempfile.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]

@@ -2,6 +2,7 @@
 
 use super::track::{rejected, take};
 use super::{ConnectResult, ConnectionView, Controller, Counters, LogKind};
+use crate::sim::{SimProcess, find_binary};
 use ground_core::session::{LinkState, Session, SessionConfig, SessionError, TelemetryBind};
 use ground_core::tracker::{TrackError, Tracker};
 use starfinder_proto::{Mode, RejectReason, TrajectoryAbort, request, response};
@@ -125,6 +126,44 @@ impl Controller {
     /// Closes any session first (stop, then close), then connects in the background.
     pub(super) async fn connect(&mut self, telescope: SocketAddr, telemetry: SocketAddr) {
         self.close_session().await;
+        self.sim = None;
+        self.connect_to(telescope, telemetry);
+    }
+
+    /// Starts the simulator and connects to it; any session and simulator before end first.
+    pub(super) async fn start_sim(&mut self) {
+        self.close_session().await;
+        self.sim = None;
+        self.connection = ConnectionView::Connecting;
+        self.log(LogKind::Info, "starting the simulator");
+        self.publish();
+        let binary = self.config.sim_binary.clone();
+        let started = tokio::task::spawn_blocking(move || {
+            let binary = match binary {
+                Some(binary) => binary,
+                None => find_binary()?,
+            };
+            SimProcess::start(&binary)
+        })
+        .await;
+        match started {
+            Ok(Ok(sim)) => {
+                let telescope = sim.telescope;
+                let telemetry = SocketAddr::from(([127, 0, 0, 1], sim.telemetry_port));
+                self.sim = Some(sim);
+                self.connect_to(telescope, telemetry);
+            }
+            Ok(Err(error)) => self.sim_failed(error.to_string()),
+            Err(error) => self.sim_failed(format!("the simulator start task stopped: {error}")),
+        }
+    }
+
+    fn sim_failed(&mut self, error: String) {
+        self.log(LogKind::Warning, error.clone());
+        self.connection = ConnectionView::Failed { error };
+    }
+
+    fn connect_to(&mut self, telescope: SocketAddr, telemetry: SocketAddr) {
         self.connection = ConnectionView::Connecting;
         self.log(LogKind::Info, format!("connecting to {telescope}"));
         let config = SessionConfig {
@@ -176,9 +215,11 @@ impl Controller {
 
     pub(super) async fn disconnect(&mut self) {
         if self.session.is_none() && self.connecting.is_none() {
+            self.sim = None;
             return;
         }
         self.close_session().await;
+        self.sim = None;
         self.connection = ConnectionView::Disconnected;
         self.log(LogKind::Info, "disconnected");
     }
@@ -322,5 +363,6 @@ impl Controller {
         if timeout(wait, self.close_session()).await.is_err() {
             self.log(LogKind::Warning, "exit: the session did not close in time");
         }
+        self.sim = None;
     }
 }

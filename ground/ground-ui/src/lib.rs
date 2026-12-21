@@ -2,3 +2,4 @@
 //! and (later) the egui pages that render its snapshots.
 
 pub mod controller;
+pub mod sim;
