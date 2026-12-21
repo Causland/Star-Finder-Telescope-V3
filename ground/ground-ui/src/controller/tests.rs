@@ -996,4 +996,171 @@ mod track {
         let path = az.path.last().unwrap()[1];
         assert!((path - 10.0).abs() < 1.0, "path az {path}");
     }
+
+    /// Accepts a splice's appends (one batch or more); its points.
+    async fn accept_splice(fake: &mut Fake) -> Vec<TrajectoryPoint> {
+        let mut points = Vec::new();
+        let mut command = next(fake).await;
+        loop {
+            let batch = appended(&command).expect("a splice append");
+            points.extend_from_slice(batch);
+            fake.accept().await;
+            match timeout(Duration::from_millis(100), fake.try_next_command()).await {
+                Ok(Some(more)) => command = more,
+                _ => return points,
+            }
+        }
+    }
+
+    /// The telescope clock now, by the controller's time sync.
+    fn telescope_now(controller: &ControllerHandle) -> u64 {
+        let estimate = controller.snapshot().borrow().time_sync.unwrap();
+        estimate.to_telescope_us(std::time::SystemTime::now())
+    }
+
+    /// Sends telemetry in `mode` stamped `ago_ms` before the telescope's now, oldest first,
+    /// and waits until the controller has the newest. The stamps sent.
+    async fn send_past(
+        controller: &ControllerHandle,
+        port: u16,
+        mode: Mode,
+        ago_ms: &[u64],
+    ) -> Vec<u64> {
+        let now = telescope_now(controller);
+        let times: Vec<u64> = ago_ms.iter().map(|ms| now - ms * 1_000).collect();
+        // One at a time: the session's state keeps only the newest sample, so a burst
+        // could reach the controller as its last sample alone.
+        for &time_us in &times {
+            send_telemetry_to(port, telemetry(mode, time_us, Some((10.0, 20.0)))).await;
+            wait_snapshot(controller, |s| {
+                s.telemetry
+                    .as_ref()
+                    .is_some_and(|t| t.telescope_time_us == time_us)
+            })
+            .await;
+        }
+        times
+    }
+
+    fn ys(series: &[[f64; 2]]) -> Vec<f64> {
+        series.iter().map(|p| p[1]).collect()
+    }
+
+    /// Three path (and error) points, then the break of the sample after the track.
+    fn plotted_then_break(snapshot: &Snapshot) {
+        for series in [&snapshot.series.az.path, &snapshot.series.az.error] {
+            let ys = ys(series);
+            assert_eq!(ys.len(), 4, "{ys:?}");
+            assert!(ys[..3].iter().all(|y| y.is_finite()), "{ys:?}");
+            assert!(ys[3].is_nan(), "{ys:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn path_and_error_stay_plotted_after_a_stopped_track() {
+        let (controller, mut fake, port) = ready().await;
+        start_sweep(&controller, &mut fake).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        send_past(&controller, port, Mode::Trajectory, &[30, 20, 10]).await;
+        wait_snapshot(&controller, |s| s.series.az.path.len() == 3).await;
+        controller.send(Intent::Stop);
+        assert!(is_abort(&next(&mut fake).await));
+        fake.accept().await;
+        wait_snapshot(&controller, |s| s.last_track_end == Some(TrackEnd::Stopped)).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        send_past(&controller, port, Mode::Hold, &[0]).await;
+        // The first sample (before the track), three during it, one after.
+        let snapshot = wait_snapshot(&controller, |s| s.series.az.measured.len() == 5).await;
+        plotted_then_break(&snapshot);
+    }
+
+    #[tokio::test]
+    async fn path_and_error_stay_plotted_after_a_completed_track() {
+        let (controller, mut fake, port) = ready().await;
+        controller.send(Intent::TrackSweep {
+            az_rate_dps: 1.0,
+            el_rate_dps: 0.0,
+            duration: Some(Duration::from_millis(500)),
+        });
+        accept_track_start(&mut fake).await;
+        wait_snapshot(&controller, |s| {
+            s.track
+                .as_ref()
+                .is_some_and(|t| t.phase == TrackPhase::Finishing)
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        send_past(&controller, port, Mode::Trajectory, &[30, 20, 10]).await;
+        wait_snapshot(&controller, |s| s.series.az.path.len() == 3).await;
+        // Past the path's end, the telescope holds: the track completed.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        send_past(&controller, port, Mode::Hold, &[0]).await;
+        let snapshot = wait_snapshot(&controller, |s| {
+            s.last_track_end.is_some() && s.series.az.measured.len() == 5
+        })
+        .await;
+        assert_eq!(snapshot.last_track_end, Some(TrackEnd::Completed));
+        plotted_then_break(&snapshot);
+    }
+
+    #[tokio::test]
+    async fn a_nudge_moves_the_path_only_from_then_on() {
+        let (controller, mut fake, port) = ready().await;
+        start_sweep(&controller, &mut fake).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let before = send_past(&controller, port, Mode::Trajectory, &[30, 20, 10]).await;
+        let snapshot = wait_snapshot(&controller, |s| s.series.az.path.len() == 3).await;
+        let old = ys(&snapshot.series.az.path);
+
+        controller.send(Intent::Nudge {
+            daz_deg: 0.5,
+            del_deg: 0.0,
+        });
+        assert!(!accept_splice(&mut fake).await.is_empty());
+        wait_snapshot(&controller, |s| logged_text(s, "nudge accepted")).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let after = send_past(&controller, port, Mode::Trajectory, &[20, 10]).await;
+        let snapshot = wait_snapshot(&controller, |s| s.series.az.path.len() == 5).await;
+        let new = ys(&snapshot.series.az.path);
+
+        // The samples before the nudge keep their path (up to time sync drift).
+        for (old, new) in old.iter().zip(&new) {
+            assert!((new - old).abs() < 5e-3, "past path moved: {old} → {new}");
+        }
+        // The samples after it are 0.5° above the old path's continuation at 1 °/s.
+        let last_before = *before.last().unwrap();
+        for (i, time_us) in after.iter().enumerate() {
+            let continued = new[2] + (time_us - last_before) as f64 / 1e6;
+            let offset = new[3 + i] - continued;
+            assert!((offset - 0.5).abs() < 1e-3, "offset {offset}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_nudge_is_not_sent_along_with_the_next() {
+        let (controller, mut fake, _) = ready().await;
+        let points = start_sweep(&controller, &mut fake).await;
+        // Finite, but not as the f32 the telescope takes: the tracker refuses the path and
+        // keeps following the old one.
+        controller.send(Intent::Nudge {
+            daz_deg: 1e39,
+            del_deg: 0.0,
+        });
+        let snapshot = wait_snapshot(&controller, |s| logged_text(s, "not accepted")).await;
+        assert!(snapshot.track.is_some());
+        fake.expect_no_command(Duration::from_millis(50)).await;
+
+        controller.send(Intent::Nudge {
+            daz_deg: 0.5,
+            del_deg: 0.0,
+        });
+        let splice = accept_splice(&mut fake).await;
+        let original = points.iter().find(|p| p.t_us == splice[0].t_us).unwrap();
+        let daz = splice[0].az_deg as f64 - original.az_deg as f64;
+        assert!((daz - 0.5).abs() < 1e-3, "az offset {daz}");
+        wait_snapshot(&controller, |s| {
+            logged_text(s, "nudge accepted: offset az +0.500")
+        })
+        .await;
+    }
 }

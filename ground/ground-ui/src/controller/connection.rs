@@ -147,6 +147,7 @@ impl Controller {
                 );
                 self.connection = ConnectionView::Connected { telescope };
                 self.store.clear();
+                self.segments.clear();
                 self.series_dirty = true;
                 // A start that raced the close of the last session may have left one.
                 drop(take(&self.tracker));

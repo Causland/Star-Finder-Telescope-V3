@@ -246,6 +246,9 @@ struct Controller {
     counters: Counters,
     log: VecDeque<LogEntry>,
     series: PlotSeries,
+    /// The paths followed over the telemetry history, oldest first; kept after a track
+    /// ends until they leave the window.
+    segments: Vec<series::PathSegment>,
     /// Telemetry or the path changed since the series were built.
     series_dirty: bool,
 }
@@ -283,6 +286,7 @@ impl Controller {
             counters: Counters::default(),
             log: VecDeque::new(),
             series: PlotSeries::default(),
+            segments: Vec::new(),
             series_dirty: false,
         }
     }

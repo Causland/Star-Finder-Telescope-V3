@@ -6,7 +6,7 @@
 //! has not finished yet still finds the tracker that start leaves there.
 
 use super::jog::Prelude;
-use super::series::build_series;
+use super::series::{PathSegment, build_series, trim_segments};
 use super::{Controller, LogKind, MotionEvent};
 use ground_core::session::SessionError;
 use ground_core::tracker::path::{AxisTarget, Path, Sweep};
@@ -47,13 +47,13 @@ pub(super) struct Track {
     id: u64,
     /// `None` while the track is starting.
     status: Option<watch::Receiver<TrackerStatus>>,
-    /// The path asked for, and the nudges added up.
+    /// The path asked for.
     base: Arc<dyn Path>,
-    offset: AxisTarget,
-    /// The path followed: `base` plus `offset`.
-    pub path: Arc<dyn Path>,
+    /// The nudges the tracker accepted, added up. Set by the nudge tasks, which run one
+    /// after another, so a nudge adds to the ones before it that were accepted.
+    offset: Arc<Mutex<AxisTarget>>,
     /// Telescope time the path starts being plotted at.
-    pub since_us: u64,
+    since_us: u64,
     /// A stop or a move is ending the track: no more nudges.
     stopping: bool,
 }
@@ -95,10 +95,18 @@ pub(super) enum TrackEvent {
         rejected: bool,
     },
     /// The start was cancelled (by a stop, or the session closing) before it finished.
-    Cancelled {
+    Cancelled { id: u64 },
+    /// The tracker follows `base` plus `offset` from about telescope time `at_us` (when
+    /// the splice was accepted; `None` without time sync).
+    NudgeAccepted {
         id: u64,
+        offset: AxisTarget,
+        at_us: Option<u64>,
     },
+    /// The nudge by (`daz_deg`, `del_deg`) was not taken: the offset stays as it was.
     NudgeFailed {
+        daz_deg: f64,
+        del_deg: f64,
         error: String,
         rejected: bool,
     },
@@ -216,11 +224,10 @@ impl Controller {
             id,
             status: None,
             base: path.clone(),
-            offset: AxisTarget {
+            offset: Arc::new(Mutex::new(AxisTarget {
                 az_deg: 0.0,
                 el_deg: 0.0,
-            },
-            path: path.clone(),
+            })),
             since_us: estimate.to_telescope_us(now),
             stopping: false,
         });
@@ -285,18 +292,13 @@ impl Controller {
             self.log(LogKind::Warning, "nudge: no track running");
             return;
         };
-        track.offset.az_deg += daz_deg;
-        track.offset.el_deg += del_deg;
-        let path: Arc<dyn Path> = Arc::new(Offset(track.base.clone(), track.offset));
-        track.path = path.clone();
-        let offset = track.offset;
-        self.series_dirty = true;
+        let (id, base, accepted) = (track.id, track.base.clone(), track.offset.clone());
+        let Some(session) = self.session.clone() else {
+            return;
+        };
         self.log(
             LogKind::Command,
-            format!(
-                "nudge: az {daz_deg:+.3} el {del_deg:+.3} ° (offset az {:+.3} el {:+.3} °)",
-                offset.az_deg, offset.el_deg
-            ),
+            format!("nudge: az {daz_deg:+.3} el {del_deg:+.3} °"),
         );
         let slot = self.tracker.clone();
         let events = self.events.clone();
@@ -309,13 +311,28 @@ impl Controller {
             let Some(tracker) = &loan.tracker else {
                 return;
             };
-            if let Err(error) = tracker.replace_path(path).await {
-                let event = TrackEvent::NudgeFailed {
+            // Added to the nudges accepted before this one runs, not when it was asked
+            // for: one that failed meanwhile is not sent along.
+            let before = *accepted.lock().unwrap();
+            let offset = AxisTarget {
+                az_deg: before.az_deg + daz_deg,
+                el_deg: before.el_deg + del_deg,
+            };
+            let event = match tracker.replace_path(Arc::new(Offset(base, offset))).await {
+                Ok(()) => {
+                    *accepted.lock().unwrap() = offset;
+                    let estimate = session.state().borrow().time_sync;
+                    let at_us = estimate.map(|e| e.to_telescope_us(SystemTime::now()));
+                    TrackEvent::NudgeAccepted { id, offset, at_us }
+                }
+                Err(error) => TrackEvent::NudgeFailed {
+                    daz_deg,
+                    del_deg,
                     rejected: rejected(&error),
                     error: error.to_string(),
-                };
-                let _ = events.send((generation, event.into()));
-            }
+                },
+            };
+            let _ = events.send((generation, event.into()));
         });
     }
 
@@ -335,6 +352,12 @@ impl Controller {
                 let trajectory_id = status.borrow().trajectory_id;
                 if let Some(track) = self.track.as_mut() {
                     track.status = Some(status);
+                    self.segments.push(PathSegment {
+                        path: track.base.clone(),
+                        since_us: track.since_us,
+                        until_us: None,
+                    });
+                    self.series_dirty = true;
                 }
                 self.log(
                     LogKind::Info,
@@ -366,13 +389,42 @@ impl Controller {
                     self.log(LogKind::Info, "track start cancelled");
                 }
             }
-            TrackEvent::NudgeFailed { error, rejected } => {
+            TrackEvent::NudgeAccepted { id, offset, at_us } => {
+                let Some(track) = self.track.as_ref().filter(|track| track.id == id) else {
+                    return;
+                };
+                let path: Arc<dyn Path> = Arc::new(Offset(track.base.clone(), offset));
+                let at_us = at_us.unwrap_or_else(|| self.telescope_now_us());
+                self.close_segment(at_us);
+                self.segments.push(PathSegment {
+                    path,
+                    since_us: at_us,
+                    until_us: None,
+                });
+                self.series_dirty = true;
+                self.log(
+                    LogKind::Info,
+                    format!(
+                        "nudge accepted: offset az {:+.3} el {:+.3} °",
+                        offset.az_deg, offset.el_deg
+                    ),
+                );
+            }
+            TrackEvent::NudgeFailed {
+                daz_deg,
+                del_deg,
+                error,
+                rejected,
+            } => {
                 let kind = if rejected {
                     LogKind::Rejected
                 } else {
                     LogKind::Warning
                 };
-                self.log(kind, format!("nudge not accepted: {error}"));
+                self.log(
+                    kind,
+                    format!("nudge az {daz_deg:+.3} el {del_deg:+.3} ° not accepted: {error}"),
+                );
             }
         }
     }
@@ -400,11 +452,27 @@ impl Controller {
             _ => LogKind::Warning,
         };
         self.log(kind, format!("track ended: {end:?}"));
+        let now_us = self.telescope_now_us();
+        self.close_segment(now_us);
         self.last_track_end = Some(end);
         self.track = None;
         drop(take(&self.tracker));
         self.jog.forget_target();
         self.series_dirty = true;
+    }
+
+    /// The telescope clock now, by time sync, else the newest telemetry's time.
+    fn telescope_now_us(&self) -> u64 {
+        let now = self.time_sync.map(|e| e.to_telescope_us(SystemTime::now()));
+        now.or_else(|| self.store.latest().map(|t| t.telescope_time_us))
+            .unwrap_or(u64::MAX)
+    }
+
+    /// Ends the open path segment, if any, at `at_us`.
+    fn close_segment(&mut self, at_us: u64) {
+        if let Some(open) = self.segments.last_mut().filter(|s| s.until_us.is_none()) {
+            open.until_us = Some(at_us.max(open.since_us));
+        }
     }
 
     /// A stop or a move is about to take the tracker: no more nudges.
@@ -454,13 +522,11 @@ impl Controller {
             return;
         }
         self.series_dirty = false;
-        let track = self.track.as_ref();
-        self.series = build_series(
-            &self.store,
-            self.time_sync.as_ref(),
-            track.map(|track| &*track.path),
-            track.map(|track| track.since_us),
-        );
+        // Segments that ended before the oldest sample have left the window.
+        if let Some(oldest_us) = self.store.samples().next().map(|t| t.telescope_time_us) {
+            trim_segments(&mut self.segments, oldest_us);
+        }
+        self.series = build_series(&self.store, self.time_sync.as_ref(), &self.segments);
     }
 }
 
