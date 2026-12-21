@@ -1,0 +1,188 @@
+//! End-to-end checks of the ground-core session against `telescope-sim`.
+
+mod common;
+
+use common::{SimProcess, wait_for};
+use ground_core::session::{
+    LinkState, Session, SessionConfig, SessionError, SessionState, TelemetryBind,
+};
+use starfinder_proto::{ClearFault, Mode, RejectReason, Telemetry, request};
+use std::time::Duration;
+
+async fn start() -> (SimProcess, Session) {
+    let (sim, telemetry) = SimProcess::start();
+    let session = Session::connect(SessionConfig {
+        telescope: sim.command,
+        telemetry: TelemetryBind::Socket(telemetry),
+        ..SessionConfig::default()
+    })
+    .await
+    .expect("connect to telescope-sim");
+    (sim, session)
+}
+
+fn latest(state: &SessionState) -> Option<&Telemetry> {
+    state.telemetry.as_ref().map(|t| &t.message)
+}
+
+fn in_mode(mode: Mode) -> impl Fn(&SessionState) -> bool {
+    move |s| latest(s).is_some_and(|t| t.mode() == mode)
+}
+
+/// The latest telemetry once at least one message has arrived.
+async fn first_telemetry(session: &Session) -> Telemetry {
+    let state = wait_for(&mut session.state(), Duration::from_secs(2), |s| {
+        s.telemetry.is_some()
+    })
+    .await;
+    latest(&state).unwrap().clone()
+}
+
+fn angles(t: &Telemetry) -> (f32, f32) {
+    (
+        t.az.as_ref().map_or(f32::NAN, |a| a.angle_deg),
+        t.el.as_ref().map_or(f32::NAN, |a| a.angle_deg),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hello_reports_versions() {
+    let (_sim, session) = start().await;
+    let hello = session.state().borrow().hello.clone();
+    assert_eq!(hello.protocol_version, 1);
+    assert!(!hello.firmware_version.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn telemetry_arrives_in_hold() {
+    let (_sim, session) = start().await;
+    let state = wait_for(&mut session.state(), Duration::from_secs(1), |s| {
+        s.telemetry_count >= 5
+    })
+    .await;
+    assert_eq!(latest(&state).unwrap().mode(), Mode::Hold);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn time_sync_maps_telemetry_to_utc() {
+    let (_sim, session) = start().await;
+    let state = wait_for(&mut session.state(), Duration::from_secs(2), |s| {
+        s.telemetry_count >= 3
+    })
+    .await;
+    let estimate = state.time_sync.expect("a time sync estimate");
+    let telemetry = state.telemetry.unwrap();
+    let utc = estimate.to_utc(telemetry.message.telescope_time_us);
+    let error = match utc.duration_since(telemetry.received) {
+        Ok(ahead) => ahead,
+        Err(behind) => behind.duration(),
+    };
+    assert!(
+        error < Duration::from_millis(50),
+        "telemetry maps {error:?} away from its arrival"
+    );
+    assert!(
+        estimate.rtt < Duration::from_millis(20),
+        "rtt {:?}",
+        estimate.rtt
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn manual_rate_moves_az() {
+    let (_sim, session) = start().await;
+    let (az0, _) = angles(&first_telemetry(&session).await);
+    session.manual_rate(10.0, 0.0).await.unwrap();
+    wait_for(
+        &mut session.state(),
+        Duration::from_secs(1),
+        in_mode(Mode::Manual),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let (az, _) = angles(latest(&session.state().borrow()).unwrap());
+    assert!(az - az0 > 3.0, "az moved from {az0} to {az}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn idle_pings_keep_manual_alive() {
+    let (_sim, session) = start().await;
+    session.manual_rate(5.0, 0.0).await.unwrap();
+    wait_for(
+        &mut session.state(),
+        Duration::from_secs(1),
+        in_mode(Mode::Manual),
+    )
+    .await;
+    // Past the telescope's 3 s link silence timeout, with no calls of our own.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let state = session.state().borrow().clone();
+    assert_eq!(state.link, LinkState::Connected);
+    assert_eq!(latest(&state).unwrap().mode(), Mode::Manual);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn go_to_reaches_target() {
+    let (_sim, session) = start().await;
+    let (az0, el0) = angles(&first_telemetry(&session).await);
+    let (az_target, el_target) = (az0 + 20.0, el0 + 5.0);
+    session.manual_go_to(az_target, el_target).await.unwrap();
+    wait_for(&mut session.state(), Duration::from_secs(10), |s| {
+        latest(s).is_some_and(|t| {
+            let (az, el) = angles(t);
+            (az - az_target).abs() <= 3.0 && (el - el_target).abs() <= 3.0
+        })
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_returns_to_hold() {
+    let (_sim, session) = start().await;
+    session.manual_rate(10.0, 0.0).await.unwrap();
+    wait_for(
+        &mut session.state(),
+        Duration::from_secs(1),
+        in_mode(Mode::Manual),
+    )
+    .await;
+    session.manual_stop().await.unwrap();
+    wait_for(
+        &mut session.state(),
+        Duration::from_secs(1),
+        in_mode(Mode::Hold),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn clear_fault_in_hold_is_rejected() {
+    let (_sim, session) = start().await;
+    let result = session
+        .request(request::Command::ClearFault(ClearFault {}))
+        .await;
+    assert!(
+        matches!(
+            result,
+            Err(SessionError::Rejected {
+                reason: RejectReason::NotInFault,
+                ..
+            })
+        ),
+        "{result:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sim_exit_closes_the_session() {
+    let (mut sim, session) = start().await;
+    sim.kill();
+    wait_for(&mut session.state(), Duration::from_secs(2), |s| {
+        matches!(s.link, LinkState::Closed { .. })
+    })
+    .await;
+    assert!(matches!(
+        session.manual_stop().await,
+        Err(SessionError::Closed { .. })
+    ));
+}
