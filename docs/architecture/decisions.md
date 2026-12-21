@@ -395,3 +395,14 @@ review; change freely.
   committing the generated code (needs a drift check).
 - **Why:** one `apt install` serves both builds and CI, with or without ESP-IDF
   activated; generated code never lives in the repository.
+
+### D36. TrajectoryAbort clears the buffer in every mode — Decided
+
+- **Problem:** points uploaded but never started stay in the buffer, so a later start
+  slews the mount toward an old target.
+- **Chosen:** `TrajectoryAbort` is accepted in every mode. Outside Trajectory it only
+  clears the buffer; mode and outputs are unchanged, and it is idempotent.
+- **Considered:** refusing it on the ground; `StartTrajectory` then `TrajectoryAbort` to
+  clear (moves the mount); a separate clear command.
+- **Why:** the ground station needs a safe way to drop stale points that moves nothing
+  and adds no wire command.

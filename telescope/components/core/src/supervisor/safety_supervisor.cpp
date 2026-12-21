@@ -151,7 +151,8 @@ void SafetySupervisor::applyAutomaticTransitions(uint64_t nowUs, const Superviso
 
 /// @details One case per request; each lists the modes from the transition and gate
 /// tables in docs/architecture/core/safety-supervisor.md. A request not listed for a mode
-/// is refused with `WRONG_MODE`.
+/// is refused with `WRONG_MODE`, except `ABORT_TRAJECTORY`: it is accepted in every mode, and
+/// outside Trajectory it only clears the trajectory buffer.
 RequestResult SafetySupervisor::decide(SupervisorRequest request, const SupervisorInputs& inputs,
                                        const std::optional<FaultReason_t>& fault,
                                        SupervisorOutputs_t& out)
@@ -173,7 +174,8 @@ RequestResult SafetySupervisor::decide(SupervisorRequest request, const Supervis
   case SupervisorRequest::ABORT_TRAJECTORY:
     if (m_mode != Mode::TRAJECTORY)
     {
-      return WRONG_MODE;
+      out.clearTrajectory = true;
+      return {};
     }
     changeMode(Mode::HOLD, out);
     return {};

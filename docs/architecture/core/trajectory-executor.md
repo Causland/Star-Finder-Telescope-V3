@@ -38,8 +38,8 @@ and during the tick):
   This covers a splice that replaces the running segment's end point (D31) and an
   append after the end was reached, where the setpoint holds the last point. There is
   no anchor when the last kept point is at or after `now`, or when nothing is kept.
-- `clear()` when the mode leaves Trajectory (abort, end, fault, link-loss end) and on
-  entering Fault or Updating. Called by the control loop after the supervisor step.
+- `clear()` when the mode leaves Trajectory (abort, end, fault, link-loss end), on
+  entering Fault or Updating, and on an abort in any mode. Called by the control loop after the supervisor step.
 - `setpoint(now) → {az, el} | none`, after dropping past segments:
   - before the first point: the first point's angles (the shaper slews there);
   - between two points: interpolated;
@@ -103,7 +103,7 @@ resets it to 0. All fields are 0 when the buffer is empty.
   resume stale points and a new `id` is always accepted afterwards. Appends are
   accepted in every mode, without a supervisor gate. Points uploaded outside
   Trajectory, including in Fault or Updating after the entry clear, are kept for a
-  later `StartTrajectory`.
+  later `StartTrajectory`, unless an abort clears them.
 - Ending: `endReached` alone does not end the trajectory. The supervisor ends it when
   `endReached` and both az/el shapers report settled, so a go-to (a single point)
   finishes its slew before Hold turns the outputs off; or when the settle timeout

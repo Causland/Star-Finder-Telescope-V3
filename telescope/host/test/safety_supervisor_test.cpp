@@ -226,8 +226,7 @@ struct Row_t
 const std::vector<Row_t> ROWS{
     // Hold
     {Mode::HOLD, SupervisorRequest::START_TRAJECTORY, Mode::TRAJECTORY, {}, false, false},
-    {Mode::HOLD, SupervisorRequest::ABORT_TRAJECTORY, Mode::HOLD, RejectReason::WRONG_MODE, false,
-     false},
+    {Mode::HOLD, SupervisorRequest::ABORT_TRAJECTORY, Mode::HOLD, {}, true, false},
     {Mode::HOLD, SupervisorRequest::ENTER_MANUAL, Mode::MANUAL, {}, false, false},
     {Mode::HOLD, SupervisorRequest::STOP_MANUAL, Mode::HOLD, RejectReason::WRONG_MODE, false,
      false},
@@ -238,8 +237,7 @@ const std::vector<Row_t> ROWS{
     {Mode::HOLD, SupervisorRequest::FOCUS_MOVE, Mode::HOLD, {}, false, false},
     // Manual
     {Mode::MANUAL, SupervisorRequest::START_TRAJECTORY, Mode::TRAJECTORY, {}, false, false},
-    {Mode::MANUAL, SupervisorRequest::ABORT_TRAJECTORY, Mode::MANUAL, RejectReason::WRONG_MODE,
-     false, false},
+    {Mode::MANUAL, SupervisorRequest::ABORT_TRAJECTORY, Mode::MANUAL, {}, true, false},
     {Mode::MANUAL, SupervisorRequest::ENTER_MANUAL, Mode::MANUAL, {}, false, false},
     {Mode::MANUAL, SupervisorRequest::STOP_MANUAL, Mode::HOLD, {}, false, false},
     {Mode::MANUAL, SupervisorRequest::CLEAR_FAULT, Mode::MANUAL, RejectReason::NOT_IN_FAULT, false,
@@ -267,8 +265,7 @@ const std::vector<Row_t> ROWS{
     // Fault
     {Mode::FAULT, SupervisorRequest::START_TRAJECTORY, Mode::FAULT, RejectReason::WRONG_MODE, false,
      false},
-    {Mode::FAULT, SupervisorRequest::ABORT_TRAJECTORY, Mode::FAULT, RejectReason::WRONG_MODE, false,
-     false},
+    {Mode::FAULT, SupervisorRequest::ABORT_TRAJECTORY, Mode::FAULT, {}, true, false},
     {Mode::FAULT, SupervisorRequest::ENTER_MANUAL, Mode::FAULT, RejectReason::WRONG_MODE, false,
      false},
     {Mode::FAULT, SupervisorRequest::STOP_MANUAL, Mode::FAULT, RejectReason::WRONG_MODE, false,
@@ -282,8 +279,7 @@ const std::vector<Row_t> ROWS{
     // Updating
     {Mode::UPDATING, SupervisorRequest::START_TRAJECTORY, Mode::UPDATING, RejectReason::WRONG_MODE,
      false, false},
-    {Mode::UPDATING, SupervisorRequest::ABORT_TRAJECTORY, Mode::UPDATING, RejectReason::WRONG_MODE,
-     false, false},
+    {Mode::UPDATING, SupervisorRequest::ABORT_TRAJECTORY, Mode::UPDATING, {}, true, false},
     {Mode::UPDATING, SupervisorRequest::ENTER_MANUAL, Mode::UPDATING, RejectReason::WRONG_MODE,
      false, false},
     {Mode::UPDATING, SupervisorRequest::STOP_MANUAL, Mode::UPDATING, RejectReason::WRONG_MODE,

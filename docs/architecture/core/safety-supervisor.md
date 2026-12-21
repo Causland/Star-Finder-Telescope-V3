@@ -90,6 +90,7 @@ Sign convention: positive elevation is up (away from the horizon).
 | Trajectory | `endReached` | az and el `settled`, or settle timeout after the last point | Hold | — |
 | Trajectory | `LinkState` not `Connected` | — | Trajectory (continues to buffer end) | — |
 | Hold | `BeginUpdate` | — | Updating | — |
+| Hold, Manual, Fault, Updating | `AbortTrajectory` | — | unchanged (buffer cleared) | — |
 | Manual, Trajectory, Fault | `BeginUpdate` | never | — | `stop motion first` / `clear fault first` |
 | Updating | OTA failed or `LinkState` not `Connected` | — | Hold | — |
 | Hold, Manual, Trajectory | fault condition (below) | — | Fault | — |
@@ -99,7 +100,7 @@ Sign convention: positive elevation is up (away from the horizon).
 A successful OTA ends in a reboot, not a transition. Leaving Trajectory (any cause)
 and entering Fault or Updating clear the trajectory buffer; entering Fault or Updating
 also clears the focus target, so nothing moves again without a new command. Intents not listed for a mode
-(e.g. `AbortTrajectory` in Hold) are rejected with `not in <mode>`. Fault conditions
+(e.g. `StopManual` in Hold) are rejected with `not in <mode>`. Fault conditions
 are not evaluated in Updating (outputs are already off). `ClearFault` in Updating gets
 `not in <mode>`.
 

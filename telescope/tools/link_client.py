@@ -192,8 +192,11 @@ def motion_checks(pb, host, port):
         expect_rejected(pb, r, "REJECT_REASON_ABORT_TRAJECTORY_FIRST", "ManualMove go-to during trajectory")
 
         time.sleep(8)
-        r = link.call(request(pb, trajectory_abort=pb.TrajectoryAbort()))
-        expect_rejected(pb, r, "REJECT_REASON_WRONG_MODE", "TrajectoryAbort after the trajectory ended")
+        expect_accepted(
+            link.call(request(pb, trajectory_abort=pb.TrajectoryAbort())),
+            "TrajectoryAbort after the trajectory ended",
+            pb,
+        )
     finally:
         link.close()
 

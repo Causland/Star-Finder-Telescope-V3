@@ -659,6 +659,34 @@ TEST_F(ControlLoopTest, AbortTrajectoryReturnsToHoldAndClearsTheBuffer)
   EXPECT_EQ(lastPwm(AZ).kind, test::PwmCall_t::Kind::STOP);
 }
 
+TEST_F(ControlLoopTest, AbortInHoldClearsStaleBufferedPoints)
+{
+  append({pt(5'000'000, 1.0)});
+  EXPECT_EQ(tickOne(), std::nullopt);
+  ASSERT_EQ(snapshot().trajectory.buffered, 1U);
+  submit(core::AbortTrajectoryIntent_t{});
+  EXPECT_EQ(tickOne(), std::nullopt);
+  EXPECT_EQ(mode(), Mode::HOLD);
+  EXPECT_EQ(snapshot().trajectory.buffered, 0U);
+  submit(core::StartTrajectoryIntent_t{});
+  EXPECT_EQ(tickOne(), RejectReason::TRAJECTORY_EMPTY);
+}
+
+TEST_F(ControlLoopTest, AbortInManualClearsBufferAndKeepsMoving)
+{
+  submit(core::ManualMoveIntent_t{.target = core::AzElRate_t{.azDps = 10.0, .elDps = 0.0}});
+  ticks(100);
+  append({pt(5'000'000, 1.0)});
+  EXPECT_EQ(tickOne(), std::nullopt);
+  ASSERT_EQ(snapshot().trajectory.buffered, 1U);
+  submit(core::AbortTrajectoryIntent_t{});
+  EXPECT_EQ(tickOne(), std::nullopt);
+  EXPECT_EQ(mode(), Mode::MANUAL);
+  EXPECT_EQ(snapshot().trajectory.buffered, 0U);
+  const std::optional<core::Setpoint_t>& setpoint{snapshot().shaped.at(AZ).setpoint};
+  EXPECT_NEAR(setpoint ? setpoint->velocityDps : NAN, 10.0, 1e-9);
+}
+
 TEST_F(ControlLoopTest, LimitSwitchBlocksItsDirection)
 {
   m_elHigh.setActive(true);
