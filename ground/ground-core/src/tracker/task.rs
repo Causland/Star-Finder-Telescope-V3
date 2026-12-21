@@ -1,16 +1,18 @@
 //! The tracker's uploads and its background task.
 
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
-use starfinder_proto::{RejectReason, TrajectoryAbort, TrajectoryAppend, TrajectoryStart, request};
-use tokio::sync::{mpsc, watch};
+use starfinder_proto::{
+    Mode, RejectReason, TrajectoryAbort, TrajectoryAppend, TrajectoryStart, request,
+};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::MissedTickBehavior;
 
 use super::path::Path;
 use super::plan::{self, Grid, MAX_BATCH_POINTS, TrackerConfig};
 use super::{TrackEnd, TrackError, TrackPhase, TrackerMessage, TrackerStatus, TrackingClaim};
-use crate::session::{Session, SessionError, expect_accepted};
+use crate::session::{LinkState, Session, SessionError, expect_accepted};
 use crate::time_sync::{TimeSyncEstimate, micros};
 
 /// The time sync estimate and the telescope clock now, by it.
@@ -18,6 +20,19 @@ pub(crate) fn telescope_now(session: &Session) -> Result<(TimeSyncEstimate, u64)
     let estimate = session.state().borrow().time_sync;
     let estimate = estimate.ok_or(TrackError::NoTimeSync)?;
     Ok((estimate, estimate.to_telescope_us(SystemTime::now())))
+}
+
+/// After the accepted start, how long telemetry outside Trajectory is taken as sent
+/// before the start took effect, unless Trajectory telemetry came first.
+const START_GRACE: Duration = Duration::from_millis(500);
+
+/// Which points an upload sends.
+#[derive(Clone, Copy, PartialEq)]
+enum Upload {
+    /// From after the last uploaded point: the first upload, or a top-up.
+    Append,
+    /// From now plus the margin, replacing the buffered points from there on.
+    Splice,
 }
 
 /// One track: what is uploaded so far, and its status.
@@ -33,6 +48,13 @@ pub(crate) struct Run {
     end_uploaded: bool,
     status: watch::Sender<TrackerStatus>,
     claim: TrackingClaim,
+    /// When `TrajectoryStart` was accepted.
+    started: Option<Instant>,
+    /// The session's telemetry count when the start was sent: telemetry up to it is
+    /// older than the trajectory.
+    telemetry_before_start: u64,
+    /// Telemetry since the start has shown Trajectory.
+    seen_trajectory: bool,
 }
 
 impl Run {
@@ -63,6 +85,9 @@ impl Run {
             end_uploaded: false,
             status,
             claim,
+            started: None,
+            telemetry_before_start: 0,
+            seen_trajectory: false,
         }
     }
 
@@ -72,28 +97,34 @@ impl Run {
 
     /// Uploads the first points and starts the trajectory.
     pub(crate) async fn start(&mut self) -> Result<(), TrackError> {
-        self.upload().await?;
+        self.upload(Upload::Append).await?;
         if self.last_point_us.is_none() {
             return Err(TrackError::PathEnded);
         }
+        self.telemetry_before_start = self.session.state().borrow().telemetry_count;
         let response = self
             .session
             .request(request::Command::TrajectoryStart(TrajectoryStart {}))
             .await?;
         expect_accepted(response)?;
+        self.started = Some(Instant::now());
         let phase = self.running_phase();
         self.status.send_modify(|s| s.phase = phase);
         Ok(())
     }
 
-    /// Tops up on every `step` until stopped or an upload fails.
+    /// Tops up on every `step`, splices in replaced paths, and watches the session,
+    /// until the track ends.
     pub(crate) async fn run(mut self, mut messages: mpsc::Receiver<TrackerMessage>) {
         let mut tick = tokio::time::interval(self.config.step);
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut state = self.session.state();
         let mut handle_alive = true;
         loop {
-            // A tick's top-up runs to completion before the next message is read, so a
-            // stop never overtakes an append that is already being sent.
+            // Each arm runs to completion before the next is picked, so a stop or a
+            // splice never overtakes an upload that is already being sent, and top-ups
+            // never run inside a splice. Every arm first looks for an end the session
+            // shows, so nothing more is appended once one is seen.
             tokio::select! {
                 message = messages.recv(), if handle_alive => match message {
                     Some(TrackerMessage::Stop(reply)) => {
@@ -106,22 +137,77 @@ impl Run {
                         let _ = reply.send(result);
                         return;
                     }
-                    Some(TrackerMessage::ReplacePath(..)) => {
-                        unreachable!("replace_path is not written yet")
+                    Some(TrackerMessage::ReplacePath(path, reply)) => {
+                        if let Some(end) = self.observed_end() {
+                            self.end(end);
+                            let _ = reply.send(Err(TrackError::NotTracking));
+                            return;
+                        }
+                        if let Err(end) = self.replace_path(path, reply).await {
+                            self.end(end);
+                            return;
+                        }
                     }
                     // The Tracker was dropped: the track goes on.
                     None => handle_alive = false,
                 },
+                changed = state.changed() => {
+                    let end = match changed {
+                        Ok(()) => self.observed_end(),
+                        // The command task is gone, and the link with it.
+                        Err(_) => Some(self.link_closed_end().unwrap_or(TrackEnd::LinkClosed {
+                            reason: "the session ended".into(),
+                        })),
+                    };
+                    if let Some(end) = end {
+                        self.end(end);
+                        return;
+                    }
+                }
                 _ = tick.tick() => {
+                    if let Some(end) = self.observed_end() {
+                        self.end(end);
+                        return;
+                    }
                     if let Err(error) = self.top_up().await {
-                        let reason = error.to_string();
-                        self.status.send_modify(|s| s.last_error = Some(reason.clone()));
-                        self.end(TrackEnd::Failed(reason));
+                        let end = self.failure(&error);
+                        self.end(end);
                         return;
                     }
                 }
             }
         }
+    }
+
+    /// Splices `path` in and answers `reply`. Gives the track's end if the splice failed
+    /// it; a path that could not be sampled is refused and the old one kept.
+    async fn replace_path(
+        &mut self,
+        path: Arc<dyn Path>,
+        reply: oneshot::Sender<Result<(), TrackError>>,
+    ) -> Result<(), TrackEnd> {
+        let previous = std::mem::replace(&mut self.path, path);
+        let uploads = self.status.borrow().uploads;
+        let result = self.upload(Upload::Splice).await;
+        let nothing_sent = self.status.borrow().uploads == uploads;
+        let outcome = match &result {
+            Ok(()) => {
+                let phase = self.running_phase();
+                self.status.send_if_modified(|s| {
+                    let changed = s.phase != phase;
+                    s.phase = phase;
+                    changed
+                });
+                Ok(())
+            }
+            Err(TrackError::PathEnded | TrackError::InvalidPath(_)) if nothing_sent => {
+                self.path = previous;
+                Ok(())
+            }
+            Err(error) => Err(self.failure(error)),
+        };
+        let _ = reply.send(result);
+        outcome
     }
 
     /// Uploads more points once the buffered horizon drops below `refill_below`.
@@ -131,12 +217,16 @@ impl Run {
         };
         let (_, now_us) = telescope_now(&self.session)?;
         let horizon = Duration::from_micros(last_point_us.saturating_sub(now_us));
-        self.status
-            .send_modify(|s| s.buffered_horizon = Some(horizon));
+        // The horizon shrinks on every tick: keep it fresh for readers, but wake
+        // watchers only for uploads and phase changes.
+        self.status.send_if_modified(|s| {
+            s.buffered_horizon = Some(horizon);
+            false
+        });
         if self.end_uploaded || horizon >= self.config.refill_below {
             return Ok(());
         }
-        self.upload().await?;
+        self.upload(Upload::Append).await?;
         let phase = self.running_phase();
         self.status.send_if_modified(|s| {
             let changed = s.phase != phase;
@@ -148,22 +238,22 @@ impl Run {
 
     /// Uploads up to `lead` ahead, retrying once from twice the margin if the telescope
     /// finds a point already past.
-    async fn upload(&mut self) -> Result<(), TrackError> {
-        match self.upload_from_margins(1).await {
+    async fn upload(&mut self, kind: Upload) -> Result<(), TrackError> {
+        match self.upload_from_margins(kind, 1).await {
             Err(error) if is_point_in_past(&error) => {
                 self.status.send_modify(|s| {
                     s.retries += 1;
                     s.last_error = Some(error.to_string());
                 });
-                self.upload_from_margins(2).await
+                self.upload_from_margins(kind, 2).await
             }
             result => result,
         }
     }
 
-    /// Uploads the path from the next grid time after the last uploaded point, but at
-    /// least `margins` margins past now, to `lead` past now, in batches.
-    async fn upload_from_margins(&mut self, margins: u32) -> Result<(), TrackError> {
+    /// Uploads the path from the next grid time at least `margins` margins past now (for
+    /// an append, also after the last uploaded point) to `lead` past now, in batches.
+    async fn upload_from_margins(&mut self, kind: Upload, margins: u32) -> Result<(), TrackError> {
         let (estimate, now_us) = telescope_now(&self.session)?;
         let margin = plan::margin(&self.config, &estimate) * margins;
         let earliest_us = now_us.saturating_add(micros(margin));
@@ -172,12 +262,15 @@ impl Run {
             // `validate` makes the step at least 1 µs.
             step_us: micros(self.config.step),
         });
-        let from_us = match self.last_point_us {
-            Some(last) => earliest_us.max(last.saturating_add(1)),
-            None => earliest_us,
+        let from_us = match (kind, self.last_point_us) {
+            (Upload::Append, Some(last)) => earliest_us.max(last.saturating_add(1)),
+            _ => earliest_us,
         };
         let until_us = now_us.saturating_add(micros(self.config.lead));
         let points = plan::sample(&*self.path, &estimate, grid, from_us, until_us)?;
+        if kind == Upload::Splice && points.is_empty() {
+            return Err(TrackError::PathEnded);
+        }
         for batch in points.chunks(MAX_BATCH_POINTS) {
             let response = self
                 .session
@@ -208,6 +301,58 @@ impl Run {
             .request(request::Command::TrajectoryAbort(TrajectoryAbort {}))
             .await?;
         Ok(expect_accepted(response)?)
+    }
+
+    /// An end the session shows: the link closed, or the telescope left Trajectory.
+    /// Telemetry from before the start is not looked at, and telemetry outside
+    /// Trajectory only once Trajectory was seen or the start grace is over.
+    fn observed_end(&mut self) -> Option<TrackEnd> {
+        if let Some(end) = self.link_closed_end() {
+            return Some(end);
+        }
+        let state = self.session.state();
+        let state = state.borrow();
+        if state.telemetry_count <= self.telemetry_before_start {
+            return None;
+        }
+        let telemetry = &state.telemetry.as_ref()?.message;
+        let mode = telemetry.mode();
+        if mode == Mode::Trajectory {
+            self.seen_trajectory = true;
+            return None;
+        }
+        let in_grace = self.started.is_none_or(|at| at.elapsed() < START_GRACE);
+        if in_grace && !self.seen_trajectory {
+            return None;
+        }
+        let path_end_us = self
+            .path
+            .end()
+            .zip(state.time_sync)
+            .map(|(end, estimate)| estimate.to_telescope_us(end));
+        Some(plan::classify_end(
+            mode,
+            path_end_us,
+            telemetry.telescope_time_us,
+        ))
+    }
+
+    fn link_closed_end(&self) -> Option<TrackEnd> {
+        match &self.session.state().borrow().link {
+            LinkState::Closed { reason } => Some(TrackEnd::LinkClosed {
+                reason: reason.clone(),
+            }),
+            LinkState::Connected => None,
+        }
+    }
+
+    /// Records `error` and says how it ends the track: an upload that failed because
+    /// the link closed ends it as `LinkClosed`.
+    fn failure(&self, error: &TrackError) -> TrackEnd {
+        let reason = error.to_string();
+        self.status
+            .send_modify(|s| s.last_error = Some(reason.clone()));
+        self.link_closed_end().unwrap_or(TrackEnd::Failed(reason))
     }
 
     fn running_phase(&self) -> TrackPhase {

@@ -6,7 +6,7 @@ pub mod plan;
 mod task;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use starfinder_proto::{Mode, TrajectoryAbort, request};
@@ -75,7 +75,8 @@ pub struct TrackerStatus {
     pub points_uploaded: u64,
     /// Telescope time of the last uploaded point.
     pub last_point_us: Option<u64>,
-    /// How far the last uploaded point was ahead of the telescope clock when last checked.
+    /// How far the last uploaded point was ahead of the telescope clock when last checked
+    /// (every `step`; only uploads and phase changes wake watchers).
     pub buffered_horizon: Option<Duration>,
     /// Uploads repeated after a `POINT_IN_PAST` rejection.
     pub retries: u32,
@@ -84,7 +85,6 @@ pub struct TrackerStatus {
 
 /// Sent by `Tracker` to its task.
 pub(crate) enum TrackerMessage {
-    #[expect(dead_code, reason = "sent by replace_path, which is not written yet")]
     ReplacePath(Arc<dyn Path>, oneshot::Sender<Result<(), TrackError>>),
     Stop(oneshot::Sender<Result<(), TrackError>>),
 }
@@ -117,6 +117,22 @@ impl Tracker {
         }
     }
 
+    /// Switches the track to `path` without stopping: samples it from the telescope's
+    /// now plus the margin, on the track's grid, to `lead` ahead, and uploads that under
+    /// the same id, replacing the buffered points from there on. Returns once the splice
+    /// was accepted; then top-ups follow `path`. A path that has ended by the splice
+    /// point is refused with `PathEnded` and the old one kept. After the track ended:
+    /// `NotTracking`.
+    pub async fn replace_path(&self, path: Arc<dyn Path>) -> Result<(), TrackError> {
+        let (reply, result) = oneshot::channel();
+        self.messages
+            .send(TrackerMessage::ReplacePath(path, reply))
+            .await
+            .map_err(|_| TrackError::NotTracking)?;
+        // A dropped reply means the track ended before seeing the splice.
+        result.await.unwrap_or(Err(TrackError::NotTracking))
+    }
+
     /// Stops topping up, then aborts the trajectory (`TrajectoryAbort`), and waits for the
     /// task to end the track as `Stopped`. A track that has already ended is left as it
     /// ended, and nothing is sent.
@@ -140,23 +156,22 @@ static NEXT_TRAJECTORY_ID: AtomicU32 = AtomicU32::new(1);
 
 /// Holds the session's tracking flag; dropping it clears the flag.
 pub(crate) struct TrackingClaim {
-    session: Session,
+    flag: Arc<AtomicBool>,
 }
 
 impl TrackingClaim {
     fn new(session: &Session) -> Result<Self, TrackError> {
-        if session.tracking().swap(true, Ordering::AcqRel) {
+        let flag = session.tracking().clone();
+        if flag.swap(true, Ordering::AcqRel) {
             return Err(TrackError::AlreadyTracking);
         }
-        Ok(TrackingClaim {
-            session: session.clone(),
-        })
+        Ok(TrackingClaim { flag })
     }
 }
 
 impl Drop for TrackingClaim {
     fn drop(&mut self) {
-        self.session.tracking().store(false, Ordering::Release);
+        self.flag.store(false, Ordering::Release);
     }
 }
 
@@ -165,6 +180,11 @@ impl Session {
     /// first `config.lead` of points, starts the trajectory, and leaves a task topping up
     /// the buffer. Returns once the start was accepted; errors up to then are returned
     /// here and leave no task behind.
+    ///
+    /// The task holds a clone of the session, so the session stays open while the track
+    /// runs, even with every other handle dropped. Cancelling this future after the
+    /// clear-first abort may leave points buffered on the telescope, or a started
+    /// trajectory that nothing tops up; the next `track` clears the buffer first.
     pub async fn track(
         &self,
         path: Arc<dyn Path>,
@@ -222,6 +242,8 @@ mod tests {
     struct Received {
         command: request::Command,
         clock_us: u64,
+        /// Another request had already arrived when this one was read.
+        overlapped: bool,
     }
 
     type Log = Arc<Mutex<Vec<Received>>>;
@@ -245,6 +267,10 @@ mod tests {
         tokio::spawn(async move {
             let mut appends = 0;
             while let Some(command) = fake.try_next_command().await {
+                let mut byte = [0];
+                let overlapped = timeout(Duration::from_millis(1), fake.stream.peek(&mut byte))
+                    .await
+                    .is_ok_and(|read| read.is_ok_and(|n| n > 0));
                 let rejection = match command {
                     request::Command::TrajectoryAppend(_) => {
                         appends += 1;
@@ -255,6 +281,7 @@ mod tests {
                 written.lock().unwrap().push(Received {
                     command,
                     clock_us: fake.clock_us,
+                    overlapped,
                 });
                 match rejection {
                     Some(reason) => fake.reject(reason).await,
@@ -281,6 +308,10 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    fn overlapped(log: &Log) -> bool {
+        log.lock().unwrap().iter().any(|r| r.overlapped)
     }
 
     async fn wait_log(log: &Log, within: Duration, mut f: impl FnMut(&[Received]) -> bool) {
@@ -546,6 +577,264 @@ mod tests {
         assert_eq!(status.phase, TrackPhase::Ended(end));
         assert!(status.last_error.is_some());
         assert!(!session.tracking().load(Ordering::Acquire));
+    }
+
+    /// Sends telemetry in `mode` and waits until the session holds it.
+    async fn telemetry_in(session: &Session, mode: Mode, telescope_time_us: u64) {
+        send_telemetry(
+            session,
+            Telemetry {
+                telescope_time_us,
+                mode: mode as i32,
+                ..Default::default()
+            },
+        )
+        .await;
+        wait_state(session, Duration::from_secs(1), |s| {
+            s.telemetry
+                .as_ref()
+                .is_some_and(|t| t.message.telescope_time_us == telescope_time_us)
+        })
+        .await;
+    }
+
+    /// The telescope clock now, by the session's time sync estimate.
+    fn telemetry_time(session: &Session) -> u64 {
+        let estimate = session.state().borrow().time_sync.unwrap();
+        estimate.to_telescope_us(SystemTime::now())
+    }
+
+    /// Ends `tracker` by telemetry: Trajectory, then Hold.
+    async fn end_by_hold(session: &Session, tracker: &Tracker) -> TrackEnd {
+        let t = telemetry_time(session);
+        telemetry_in(session, Mode::Trajectory, t).await;
+        telemetry_in(session, Mode::Hold, t + 100_000).await;
+        timeout(Duration::from_secs(2), tracker.finished())
+            .await
+            .expect("the track did not end")
+    }
+
+    fn reversed_sweep() -> Arc<dyn Path> {
+        Arc::new(Sweep {
+            start_utc: SystemTime::now(),
+            start: AxisTarget {
+                az_deg: 0.0,
+                el_deg: 45.0,
+            },
+            az_rate_dps: -2.0,
+            el_rate_dps: 0.0,
+            end: None,
+        })
+    }
+
+    fn times(append: &TrajectoryAppend) -> Vec<u64> {
+        append.points.iter().map(|p| p.t_us).collect()
+    }
+
+    #[tokio::test]
+    async fn replace_path_splices_from_margin_on_the_grid() {
+        let (session, fake) = connected().await;
+        let log = serve(fake, 0);
+        let config = config();
+        let tracker = session.track(sweep(), config.clone()).await.unwrap();
+        let first = appends(&log);
+        let origin = first[0].points[0].t_us;
+        let previous_last = tracker.status().borrow().last_point_us.unwrap();
+        let before = log.lock().unwrap().len();
+
+        tracker.replace_path(reversed_sweep()).await.unwrap();
+
+        let received = log.lock().unwrap().clone();
+        let splice = received[before..]
+            .iter()
+            .find_map(|r| match &r.command {
+                request::Command::TrajectoryAppend(append) => Some((append.clone(), r.clock_us)),
+                _ => None,
+            })
+            .expect("no splice was sent");
+        let (splice, clock_us) = splice;
+        assert_eq!(splice.trajectory_id, first[0].trajectory_id);
+        let t = times(&splice);
+        assert!(t.windows(2).all(|w| w[0] < w[1]), "{t:?}");
+        let step_us = config.step.as_micros() as u64;
+        assert_eq!((t[0] - origin) % step_us, 0, "off the grid: {t:?}");
+        assert!(t[0] >= clock_us + 200_000, "{} < {clock_us} + margin", t[0]);
+        assert!(t[0] < previous_last, "not inside the buffered window");
+        // The points follow the new path: azimuth falls.
+        assert!(splice.points.windows(2).all(|w| w[1].az_deg < w[0].az_deg));
+        assert_eq!(tracker.status().borrow().phase, TrackPhase::Tracking);
+    }
+
+    #[tokio::test]
+    async fn rapid_replace_paths_are_serialised() {
+        let (session, fake) = connected().await;
+        let log = serve(fake, 0);
+        let config = config();
+        let tracker = session.track(sweep(), config.clone()).await.unwrap();
+        let before = appends(&log).len();
+
+        let results = tokio::join!(
+            tracker.replace_path(reversed_sweep()),
+            tracker.replace_path(sweep()),
+            tracker.replace_path(reversed_sweep()),
+            tracker.replace_path(sweep()),
+            tracker.replace_path(reversed_sweep()),
+        );
+        for result in [results.0, results.1, results.2, results.3, results.4] {
+            result.unwrap();
+        }
+
+        // Each splice is one upload of whole batches: a batch that starts inside the
+        // buffer, then batches that each go on one step after the one before. No other
+        // request runs between them.
+        let step_us = config.step.as_micros() as u64;
+        let batches = appends(&log);
+        let mut splices = 0;
+        for pair in batches[before - 1..].windows(2) {
+            let (previous, next) = (times(&pair[0]), times(&pair[1]));
+            assert!(next.windows(2).all(|w| w[0] < w[1]), "{next:?}");
+            let previous_last = *previous.last().unwrap();
+            if next[0] <= previous_last {
+                splices += 1;
+            } else {
+                assert_eq!(next[0], previous_last + step_us, "a batch was cut in");
+            }
+        }
+        assert_eq!(splices, 5);
+        assert!(!overlapped(&log));
+    }
+
+    #[tokio::test]
+    async fn telescope_leaving_trajectory_ends_the_track() {
+        let (session, fake) = connected().await;
+        let log = serve(fake, 0);
+        // Top up on nearly every tick, so a missed end would show as appends.
+        let config = TrackerConfig {
+            lead: Duration::from_secs(1),
+            refill_below: Duration::from_millis(950),
+            ..config()
+        };
+        let tracker = session.track(sweep(), config).await.unwrap();
+        let end = end_by_hold(&session, &tracker).await;
+        assert_eq!(end, TrackEnd::TelescopeEnded { mode: Mode::Hold });
+        assert!(!session.tracking().load(Ordering::Acquire));
+
+        let sent = log.lock().unwrap().len();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let after = commands(&log);
+        assert!(
+            !after[sent..]
+                .iter()
+                .any(|c| is_start(c) || matches!(c, request::Command::TrajectoryAppend(_))),
+            "{after:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn non_trajectory_mode_inside_the_grace_is_ignored() {
+        let (session, fake) = connected().await;
+        let _log = serve(fake, 0);
+        let tracker = session.track(sweep(), config()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let t = telemetry_time(&session);
+        telemetry_in(&session, Mode::Hold, t).await;
+        telemetry_in(&session, Mode::Trajectory, t + 100_000).await;
+        // Well past the grace, with Trajectory the latest telemetry.
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert_eq!(tracker.status().borrow().phase, TrackPhase::Tracking);
+    }
+
+    #[tokio::test]
+    async fn telemetry_from_before_the_start_is_ignored() {
+        let (session, fake) = connected().await;
+        let _log = serve(fake, 0);
+        telemetry_in(&session, Mode::Hold, telemetry_time(&session)).await;
+        let tracker = session.track(sweep(), config()).await.unwrap();
+        // Past the grace, with no telemetry since the start.
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        assert_eq!(tracker.status().borrow().phase, TrackPhase::Tracking);
+    }
+
+    #[tokio::test]
+    async fn link_close_ends_the_track() {
+        let (session, mut fake) = connected().await;
+        // Accepts everything up to the start, then drops the connection.
+        tokio::spawn(async move {
+            loop {
+                let command = fake.next_command().await;
+                fake.accept().await;
+                if is_start(&command) {
+                    break;
+                }
+            }
+        });
+        let tracker = session.track(sweep(), config()).await.unwrap();
+        let end = timeout(Duration::from_secs(2), tracker.finished())
+            .await
+            .expect("the track did not end");
+        assert!(matches!(end, TrackEnd::LinkClosed { .. }), "{end:?}");
+        assert!(!session.tracking().load(Ordering::Acquire));
+    }
+
+    #[tokio::test]
+    async fn finite_path_completes_on_hold_after_its_end() {
+        let (session, fake) = connected().await;
+        let log = serve(fake, 0);
+        let end = SystemTime::now() + Duration::from_secs(1);
+        let path = Arc::new(Sweep {
+            start_utc: SystemTime::now(),
+            start: AxisTarget {
+                az_deg: 0.0,
+                el_deg: 45.0,
+            },
+            az_rate_dps: 1.0,
+            el_rate_dps: 0.0,
+            end: Some(end),
+        });
+        let tracker = session.track(path, config()).await.unwrap();
+        assert_eq!(tracker.status().borrow().phase, TrackPhase::Finishing);
+        let estimate = session.state().borrow().time_sync.unwrap();
+        let end_us = estimate.to_telescope_us(end);
+        let last = appends(&log).last().unwrap().points.last().unwrap().t_us;
+        assert_eq!(last, end_us);
+
+        let t = telemetry_time(&session);
+        telemetry_in(&session, Mode::Trajectory, t).await;
+        telemetry_in(&session, Mode::Hold, end_us.max(t) + 1_000).await;
+        let ended = timeout(Duration::from_secs(2), tracker.finished())
+            .await
+            .expect("the track did not end");
+        assert_eq!(ended, TrackEnd::Completed);
+    }
+
+    #[tokio::test]
+    async fn stop_after_the_track_ended_is_ok() {
+        let (session, fake) = connected().await;
+        let log = serve(fake, 0);
+        let tracker = session.track(sweep(), config()).await.unwrap();
+        let status = tracker.status();
+        let end = end_by_hold(&session, &tracker).await;
+        assert_eq!(end, TrackEnd::TelescopeEnded { mode: Mode::Hold });
+        let sent = log.lock().unwrap().len();
+
+        tracker.stop().await.unwrap();
+
+        assert_eq!(
+            status.borrow().phase,
+            TrackPhase::Ended(TrackEnd::TelescopeEnded { mode: Mode::Hold })
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(log.lock().unwrap().len(), sent, "{:?}", commands(&log));
+    }
+
+    #[tokio::test]
+    async fn replace_path_after_end_is_not_tracking() {
+        let (session, fake) = connected().await;
+        let _log = serve(fake, 0);
+        let tracker = session.track(sweep(), config()).await.unwrap();
+        end_by_hold(&session, &tracker).await;
+        let result = tracker.replace_path(reversed_sweep()).await;
+        assert!(matches!(result, Err(TrackError::NotTracking)), "{result:?}");
     }
 
     #[tokio::test]

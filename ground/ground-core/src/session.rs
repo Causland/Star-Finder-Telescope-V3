@@ -119,13 +119,14 @@ pub enum SessionError {
     Closed { reason: String },
 }
 
-/// Shared by every clone; dropping the last clone stops the session.
+/// Shared by every clone; dropping the last clone stops the session. A running track
+/// holds a clone until it ends.
 struct Shared {
     shutdown: Arc<Notify>,
     /// Its sender lives as long as the command task: closed means fully stopped.
     finished: watch::Receiver<()>,
     /// Set while a tracker runs on this session: one at a time.
-    tracking: AtomicBool,
+    tracking: Arc<AtomicBool>,
 }
 
 /// A connected telescope. Cheap to clone; every clone sends through the same link,
@@ -205,7 +206,7 @@ impl Session {
             shared: Arc::new(Shared {
                 shutdown,
                 finished,
-                tracking: AtomicBool::new(false),
+                tracking: Arc::new(AtomicBool::new(false)),
             }),
         })
     }
@@ -273,7 +274,8 @@ impl Session {
     /// Closes the link for every clone and waits for the command task to finish; the
     /// telemetry socket is free when this returns. Dropping the last clone also closes the
     /// session, but without waiting: to reconnect on the same telemetry port, `close()`
-    /// first.
+    /// first. A running track holds a clone (see `Session::track`), so the session stays
+    /// open until the track ends.
     pub async fn close(self) {
         self.shared.shutdown.notify_one();
         let mut finished = self.shared.finished.clone();
@@ -282,7 +284,7 @@ impl Session {
     }
 
     /// Set while a tracker runs on this session.
-    pub(crate) fn tracking(&self) -> &AtomicBool {
+    pub(crate) fn tracking(&self) -> &Arc<AtomicBool> {
         &self.shared.tracking
     }
 
