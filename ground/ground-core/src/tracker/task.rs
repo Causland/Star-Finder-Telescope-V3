@@ -22,6 +22,22 @@ pub(crate) fn telescope_now(session: &Session) -> Result<(TimeSyncEstimate, u64)
     Ok((estimate, estimate.to_telescope_us(SystemTime::now())))
 }
 
+/// Sends `TrajectoryAbort` unless the link is already closed. A link that closes before
+/// the abort is answered counts as closed: either way the telescope runs out its buffer.
+pub(crate) async fn abort_unless_closed(session: &Session) -> Result<(), TrackError> {
+    if matches!(session.state().borrow().link, LinkState::Closed { .. }) {
+        return Ok(());
+    }
+    match session
+        .request(request::Command::TrajectoryAbort(TrajectoryAbort {}))
+        .await
+    {
+        Ok(response) => Ok(expect_accepted(response)?),
+        Err(SessionError::Closed { .. }) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// After the accepted start, how long telemetry outside Trajectory is taken as sent
 /// before the start took effect, unless Trajectory telemetry came first.
 const START_GRACE: Duration = Duration::from_millis(500);
@@ -124,33 +140,11 @@ impl Run {
             // Each arm runs to completion before the next is picked, so a stop or a
             // splice never overtakes an upload that is already being sent, and top-ups
             // never run inside a splice. Every arm first looks for an end the session
-            // shows, so nothing more is appended once one is seen.
+            // shows, so nothing more is appended once one is seen. Session changes are
+            // looked at first, so an end the telescope shows wins over a stop that came
+            // with it.
             tokio::select! {
-                message = messages.recv(), if handle_alive => match message {
-                    Some(TrackerMessage::Stop(reply)) => {
-                        let result = self.abort().await;
-                        if let Err(error) = &result {
-                            self.status
-                                .send_modify(|s| s.last_error = Some(error.to_string()));
-                        }
-                        self.end(TrackEnd::Stopped);
-                        let _ = reply.send(result);
-                        return;
-                    }
-                    Some(TrackerMessage::ReplacePath(path, reply)) => {
-                        if let Some(end) = self.observed_end() {
-                            self.end(end);
-                            let _ = reply.send(Err(TrackError::NotTracking));
-                            return;
-                        }
-                        if let Err(end) = self.replace_path(path, reply).await {
-                            self.end(end);
-                            return;
-                        }
-                    }
-                    // The Tracker was dropped: the track goes on.
-                    None => handle_alive = false,
-                },
+                biased;
                 changed = state.changed() => {
                     let end = match changed {
                         Ok(()) => self.observed_end(),
@@ -160,18 +154,46 @@ impl Run {
                         })),
                     };
                     if let Some(end) = end {
-                        self.end(end);
+                        self.end(end).await;
                         return;
                     }
                 }
+                message = messages.recv(), if handle_alive => match message {
+                    Some(TrackerMessage::Stop(reply)) => {
+                        // An end the session already shows is why the track ended, not
+                        // the stop; the abort is sent all the same.
+                        let end = self.observed_end().unwrap_or(TrackEnd::Stopped);
+                        let result = abort_unless_closed(&self.session).await;
+                        if let Err(error) = &result {
+                            self.status
+                                .send_modify(|s| s.last_error = Some(error.to_string()));
+                        }
+                        self.end(end).await;
+                        let _ = reply.send(result);
+                        return;
+                    }
+                    Some(TrackerMessage::ReplacePath(path, reply)) => {
+                        if let Some(end) = self.observed_end() {
+                            self.end(end).await;
+                            let _ = reply.send(Err(TrackError::NotTracking));
+                            return;
+                        }
+                        if let Err(end) = self.replace_path(path, reply).await {
+                            self.end(end).await;
+                            return;
+                        }
+                    }
+                    // The Tracker was dropped: the track goes on.
+                    None => handle_alive = false,
+                },
                 _ = tick.tick() => {
                     if let Some(end) = self.observed_end() {
-                        self.end(end);
+                        self.end(end).await;
                         return;
                     }
                     if let Err(error) = self.top_up().await {
                         let end = self.failure(&error);
-                        self.end(end);
+                        self.end(end).await;
                         return;
                     }
                 }
@@ -295,12 +317,13 @@ impl Run {
         Ok(())
     }
 
-    async fn abort(&self) -> Result<(), TrackError> {
-        let response = self
-            .session
-            .request(request::Command::TrajectoryAbort(TrajectoryAbort {}))
-            .await?;
-        Ok(expect_accepted(response)?)
+    /// Aborts the trajectory unless the link is closed, so accepted points do not run
+    /// with nothing topping them up. A failed abort is only recorded in `last_error`.
+    pub(crate) async fn abort_best_effort(&self) {
+        if let Err(error) = abort_unless_closed(&self.session).await {
+            self.status
+                .send_modify(|s| s.last_error = Some(format!("abort failed: {error}")));
+        }
     }
 
     /// An end the session shows: the link closed, or the telescope left Trajectory.
@@ -363,8 +386,12 @@ impl Run {
         }
     }
 
-    /// Frees the session for another track, then publishes the end.
-    fn end(self, end: TrackEnd) {
+    /// Frees the session for another track, then publishes the end. A failed track
+    /// first aborts the trajectory, best effort.
+    async fn end(self, end: TrackEnd) {
+        if matches!(end, TrackEnd::Failed(_)) {
+            self.abort_best_effort().await;
+        }
         let Run { status, claim, .. } = self;
         drop(claim);
         status.send_modify(|s| s.phase = TrackPhase::Ended(end));

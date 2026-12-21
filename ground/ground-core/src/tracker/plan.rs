@@ -46,6 +46,19 @@ pub fn validate(config: &TrackerConfig) -> Result<(), TrackError> {
             "refill_below must be less than lead".into(),
         ));
     }
+    // The first point sits at least `min_margin` ahead, and the first upload must hold one.
+    if config.lead <= config.min_margin {
+        return Err(TrackError::Config(
+            "lead must be more than min_margin".into(),
+        ));
+    }
+    // A top-up is checked every `step` and lands `min_margin` ahead at the earliest, so a
+    // lower refill mark can let the buffer run out between checks.
+    if config.refill_below < config.step + config.min_margin {
+        return Err(TrackError::Config(
+            "refill_below must be at least step plus min_margin".into(),
+        ));
+    }
     let lead_points = config.lead.as_nanos().div_ceil(config.step.as_nanos()) + 1;
     if lead_points + MAX_BATCH_POINTS as u128 > BUFFER_CAPACITY as u128 {
         return Err(TrackError::Config(format!(
@@ -218,6 +231,55 @@ mod tests {
     }
 
     #[test]
+    fn config_rejects_lead_not_past_the_margin() {
+        let config = TrackerConfig {
+            step: Duration::from_millis(10),
+            lead: Duration::from_millis(200),
+            refill_below: Duration::from_millis(100),
+            min_margin: Duration::from_millis(200),
+        };
+        assert!(matches!(validate(&config), Err(TrackError::Config(_))));
+    }
+
+    #[test]
+    fn config_rejects_refill_under_a_step_plus_the_margin() {
+        let config = TrackerConfig {
+            step: Duration::from_millis(500),
+            lead: Duration::from_secs(1),
+            refill_below: Duration::from_millis(699),
+            min_margin: Duration::from_millis(200),
+        };
+        assert!(matches!(validate(&config), Err(TrackError::Config(_))));
+        let config = TrackerConfig {
+            refill_below: Duration::from_millis(700),
+            ..config
+        };
+        assert!(validate(&config).is_ok());
+    }
+
+    #[test]
+    fn test_configs_are_valid() {
+        let unit = TrackerConfig {
+            step: Duration::from_millis(100),
+            lead: Duration::from_secs(6),
+            refill_below: Duration::from_secs(3),
+            min_margin: Duration::from_millis(200),
+        };
+        let sim = TrackerConfig {
+            step: Duration::from_millis(500),
+            ..unit.clone()
+        };
+        let short = TrackerConfig {
+            lead: Duration::from_secs(1),
+            refill_below: Duration::from_millis(500),
+            ..unit.clone()
+        };
+        for config in [unit, sim, short] {
+            assert!(validate(&config).is_ok(), "{config:?}");
+        }
+    }
+
+    #[test]
     fn config_rejects_lead_that_overflows_the_buffer() {
         assert!(matches!(
             validate(&config_with_lead(224)),
@@ -336,6 +398,14 @@ mod tests {
         assert_eq!(
             classify_end(Mode::Hold, Some(5_000_000), 4_000_000),
             TrackEnd::TelescopeEnded { mode: Mode::Hold }
+        );
+    }
+
+    #[test]
+    fn classify_end_on_a_fault_after_the_path_end_is_the_telescope_ending() {
+        assert_eq!(
+            classify_end(Mode::Fault, Some(5_000_000), 6_000_000),
+            TrackEnd::TelescopeEnded { mode: Mode::Fault }
         );
     }
 

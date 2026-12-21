@@ -92,7 +92,9 @@ message TrajectoryStart
 {
 }
 
-// Stops the trajectory and clears its buffer (Trajectory → Hold).
+// Accepted in every mode. In Trajectory: stops the trajectory and clears its buffer
+// (Trajectory → Hold). In any other mode: only clears the buffer (mode and outputs
+// unchanged).
 message TrajectoryAbort
 {
 }

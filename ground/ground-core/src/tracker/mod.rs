@@ -15,7 +15,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use self::path::Path;
 use self::plan::TrackerConfig;
 use self::task::Run;
-use crate::session::{Session, SessionError, expect_accepted};
+use crate::session::{Session, SessionError, WeakSession, expect_accepted};
 use crate::time_sync::micros;
 
 #[derive(Debug, thiserror::Error)]
@@ -49,7 +49,9 @@ pub enum TrackEnd {
     TelescopeEnded { mode: Mode },
     /// The session to the telescope closed.
     LinkClosed { reason: String },
-    /// The tracker gave up.
+    /// The tracker gave up. With the link still up, it sends `TrajectoryAbort` (best
+    /// effort) before publishing this, so the telescope does not run out a buffer that
+    /// nothing tops up; a failed abort shows only in `last_error`.
     Failed(String),
 }
 
@@ -76,7 +78,8 @@ pub struct TrackerStatus {
     /// Telescope time of the last uploaded point.
     pub last_point_us: Option<u64>,
     /// How far the last uploaded point was ahead of the telescope clock when last checked
-    /// (every `step`; only uploads and phase changes wake watchers).
+    /// (every `step`). Checks alone do not wake watchers; uploads, retries, errors and
+    /// phase changes do.
     pub buffered_horizon: Option<Duration>,
     /// Uploads repeated after a `POINT_IN_PAST` rejection.
     pub retries: u32,
@@ -93,9 +96,11 @@ pub(crate) enum TrackerMessage {
 ///
 /// Dropping the `Tracker` does not stop the track: its task keeps topping up the
 /// telescope's buffer until the track ends on its own. `stop()` is the way to stop it.
+/// The `Tracker` does not hold the session open by itself.
 pub struct Tracker {
     messages: mpsc::Sender<TrackerMessage>,
     status: watch::Receiver<TrackerStatus>,
+    session: WeakSession,
 }
 
 impl Tracker {
@@ -134,20 +139,36 @@ impl Tracker {
     }
 
     /// Stops topping up, then aborts the trajectory (`TrajectoryAbort`), and waits for the
-    /// task to end the track as `Stopped`. A track that has already ended is left as it
-    /// ended, and nothing is sent.
+    /// task to end the track as `Stopped`, or as the end the session already showed (the
+    /// telescope leaving Trajectory, the link closing). A track that has already ended
+    /// keeps its end, but the abort is still sent: the telescope may still be running
+    /// buffered points (after `Failed`, say), and outside Trajectory the abort only
+    /// clears the buffer. Nothing is sent once the link is closed: the telescope runs
+    /// out its buffer, and this returns `Ok`. Nor is anything sent if another track has
+    /// started on the session since this one ended.
     pub async fn stop(self) -> Result<(), TrackError> {
         let (reply, result) = oneshot::channel();
         if self
             .messages
             .send(TrackerMessage::Stop(reply))
             .await
-            .is_err()
+            .is_ok()
         {
-            return Ok(());
+            // A dropped reply means the track ended on its own before seeing the stop.
+            if let Ok(result) = result.await {
+                return result;
+            }
         }
-        // A dropped reply means the track ended on its own before seeing the stop.
-        result.await.unwrap_or(Ok(()))
+        // The track has ended. No session means no link, so nothing to send.
+        let Some(session) = self.session.upgrade() else {
+            return Ok(());
+        };
+        // Held while aborting, so no new track starts under the abort; taken means a
+        // new track runs, and its trajectory is not this one's to abort.
+        let Ok(_claim) = TrackingClaim::new(&session) else {
+            return Ok(());
+        };
+        task::abort_unless_closed(&session).await
     }
 }
 
@@ -182,7 +203,13 @@ impl Session {
     /// here and leave no task behind.
     ///
     /// The task holds a clone of the session, so the session stays open while the track
-    /// runs, even with every other handle dropped. Cancelling this future after the
+    /// runs, even with every other handle dropped: to disconnect, `close()` the session
+    /// (the track then ends as `LinkClosed`). An infinite path tracked with every handle
+    /// dropped keeps the link and the motion going until the track ends on its own (the telescope
+    /// leaving Trajectory, the link failing) or the process exits.
+    ///
+    /// If uploading the first points or starting fails, a `TrajectoryAbort` is sent (best
+    /// effort) so no accepted points stay buffered. Cancelling this future after the
     /// clear-first abort may leave points buffered on the telescope, or a started
     /// trajectory that nothing tops up; the next `track` clears the buffer first.
     pub async fn track(
@@ -217,11 +244,18 @@ impl Session {
 
         let id = NEXT_TRAJECTORY_ID.fetch_add(1, Ordering::Relaxed);
         let mut run = Run::new(self.clone(), path, config, id, claim);
-        run.start().await?;
+        if let Err(error) = run.start().await {
+            run.abort_best_effort().await;
+            return Err(error);
+        }
         let status = run.subscribe();
         let (messages, receiver) = mpsc::channel(4);
         tokio::spawn(run.run(receiver));
-        Ok(Tracker { messages, status })
+        Ok(Tracker {
+            messages,
+            status,
+            session: self.downgrade(),
+        })
     }
 }
 
@@ -421,7 +455,10 @@ mod tests {
         let log = serve(fake, 2);
         let result = session.track(sweep(), config()).await;
         assert!(rejected_point_in_past(&result), "{:?}", result.err());
-        assert!(!commands(&log).iter().any(is_start));
+        let sent = commands(&log);
+        assert!(!sent.iter().any(is_start));
+        // Batches accepted before the rejection are aborted.
+        assert!(is_abort(sent.last().unwrap()), "{sent:?}");
         assert!(!session.tracking().load(Ordering::Acquire));
     }
 
@@ -557,7 +594,7 @@ mod tests {
     async fn rejected_top_up_fails_the_track() {
         let (session, fake) = connected().await;
         // The first upload is one batch; every later append is a top-up.
-        let _log = serve_with(fake, |append| {
+        let log = serve_with(fake, |append| {
             (append >= 1).then_some(RejectReason::BufferFull)
         });
         let config = TrackerConfig {
@@ -577,6 +614,13 @@ mod tests {
         assert_eq!(status.phase, TrackPhase::Ended(end));
         assert!(status.last_error.is_some());
         assert!(!session.tracking().load(Ordering::Acquire));
+        // The trajectory is aborted after the rejection, before the end is published.
+        let sent = commands(&log);
+        let rejected = sent
+            .iter()
+            .rposition(|c| matches!(c, request::Command::TrajectoryAppend(_)))
+            .unwrap();
+        assert!(sent[rejected..].iter().any(is_abort), "{sent:?}");
     }
 
     /// Sends telemetry in `mode` and waits until the session holds it.
@@ -769,11 +813,15 @@ mod tests {
             }
         });
         let tracker = session.track(sweep(), config()).await.unwrap();
+        let status = tracker.status();
         let end = timeout(Duration::from_secs(2), tracker.finished())
             .await
             .expect("the track did not end");
         assert!(matches!(end, TrackEnd::LinkClosed { .. }), "{end:?}");
         assert!(!session.tracking().load(Ordering::Acquire));
+        // With the link gone there is nothing to abort: the stop is a no-op.
+        tracker.stop().await.unwrap();
+        assert_eq!(status.borrow().phase, TrackPhase::Ended(end));
     }
 
     #[tokio::test]
@@ -819,12 +867,72 @@ mod tests {
 
         tracker.stop().await.unwrap();
 
+        // The end stays as it was, and the buffer is still cleared.
         assert_eq!(
             status.borrow().phase,
             TrackPhase::Ended(TrackEnd::TelescopeEnded { mode: Mode::Hold })
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
-        assert_eq!(log.lock().unwrap().len(), sent, "{:?}", commands(&log));
+        let after = commands(&log);
+        assert_eq!(after.len(), sent + 1, "{after:?}");
+        assert!(is_abort(&after[sent]), "{after:?}");
+    }
+
+    #[tokio::test]
+    async fn stop_with_a_telescope_end_reports_that_end() {
+        let (session, fake) = connected().await;
+        let log = serve(fake, 0);
+        let tracker = session.track(sweep(), config()).await.unwrap();
+        let status = tracker.status();
+        // Past the start grace, so Hold ends the track wherever it is looked at.
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        let t = telemetry_time(&session);
+        telemetry_in(&session, Mode::Trajectory, t).await;
+        let start = commands(&log).iter().position(is_start).unwrap();
+
+        // Hold arrives with the stop: the task may see either first.
+        send_telemetry(
+            &session,
+            Telemetry {
+                telescope_time_us: t + 100_000,
+                mode: Mode::Hold as i32,
+                ..Default::default()
+            },
+        )
+        .await;
+        wait_state(&session, Duration::from_secs(1), |s| {
+            s.telemetry
+                .as_ref()
+                .is_some_and(|t| t.message.mode() == Mode::Hold)
+        })
+        .await;
+        tracker.stop().await.unwrap();
+
+        assert_eq!(
+            status.borrow().phase,
+            TrackPhase::Ended(TrackEnd::TelescopeEnded { mode: Mode::Hold })
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let sent = commands(&log);
+        let aborts = sent[start..].iter().filter(|c| is_abort(c)).count();
+        assert_eq!(aborts, 1, "{sent:?}");
+    }
+
+    #[tokio::test]
+    async fn stop_after_the_end_leaves_a_newer_track_alone() {
+        let (session, fake) = connected().await;
+        let log = serve(fake, 0);
+        let old = session.track(sweep(), config()).await.unwrap();
+        end_by_hold(&session, &old).await;
+        let new = session.track(sweep(), config()).await.unwrap();
+        let sent = log.lock().unwrap().len();
+
+        old.stop().await.unwrap();
+
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let after = commands(&log);
+        assert!(!after[sent..].iter().any(is_abort), "{after:?}");
+        assert_eq!(new.status().borrow().phase, TrackPhase::Tracking);
     }
 
     #[tokio::test]

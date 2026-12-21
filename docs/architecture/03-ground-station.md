@@ -71,17 +71,30 @@ the first slice of `ground-core`, tested against `telescope-sim`:
   `min_margin`), starts the trajectory, and then tops the buffer up to `lead` whenever
   less than `refill_below` is left. Defaults: `step` 1 s, `lead` 60 s, `refill_below`
   30 s, `min_margin` 200 ms. An upload rejected with `POINT_IN_PAST` is retried once,
-  from twice the margin. `replace_path` splices a new path into the buffer without stopping;
+  from twice the margin. The config must have `lead` above `min_margin` and
+  `refill_below` at least `step` plus `min_margin` (below `lead`, and within the
+  buffer). `replace_path` splices a new path into the buffer without stopping;
   `stop()` stops topping up, then aborts. Progress (phase, uploads, retries, buffered
   horizon, last error) is published on a `watch` channel, and `finished()` says why the
-  track ended: `Completed` (a finite path's end passed and the telescope left
-  Trajectory), `Stopped`, `TelescopeEnded { mode }` (the telescope left Trajectory on
-  its own, for instance after an abort from elsewhere or a fault; the tracker never
-  restarts it), `LinkClosed`, or `Failed`. Leaving Trajectory counts only from
-  telemetry received after the start, once telemetry has shown Trajectory or 500 ms
-  have passed. One track per session at a time, and none while the telescope already
-  runs a trajectory. A running track holds a clone of the session, so the session stays
-  open until the track ends, even with every other handle dropped.
+  track ended: `Completed` (a finite path's end passed and the telescope went to Hold),
+  `Stopped`, `TelescopeEnded { mode }` (the telescope left Trajectory on its own, for
+  instance after an abort from elsewhere or a fault, including a fault after a finite
+  path's end; the tracker never restarts it), `LinkClosed`, or `Failed`. Leaving
+  Trajectory counts only from telemetry received after the start, once telemetry has
+  shown Trajectory or 500 ms have passed. An end the telescope shows wins over a stop
+  that comes with it. `stop()` sends `TrajectoryAbort` whenever the link is up, even
+  after the track ended (the end then stays as it was): the telescope may still run
+  buffered points, and outside Trajectory the abort only clears the buffer. It skips
+  the abort only when the link is closed (the telescope runs out its buffer) or another
+  track has started since. On `Failed`, and when `track` fails after the clear-first
+  abort, the tracker also sends a best-effort `TrajectoryAbort` while the link is up,
+  so accepted points never run with nothing topping them up; a failed abort shows only
+  in `last_error`. One track per session at a time, and none while the telescope
+  already runs a trajectory. A running track holds a clone of the session, so the
+  session stays open until the track ends, even with every other handle dropped.
+  Disconnecting means `close()`, not dropping handles: `close()` ends a running track
+  as `LinkClosed`, while an infinite track with every handle dropped keeps the link and
+  the motion going until the process exits.
 
 Not built yet: logs and live-view receivers, telemetry history, reconnect, and every
 module from the mount model on (the tracker follows paths it is given).

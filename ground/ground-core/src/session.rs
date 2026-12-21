@@ -10,8 +10,8 @@ use starfinder_proto::{
     manual_move, request, response,
 };
 use std::net::SocketAddr;
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime};
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::{Notify, mpsc, oneshot, watch};
@@ -137,6 +137,27 @@ pub struct Session {
     state: watch::Receiver<SessionState>,
     telemetry_addr: SocketAddr,
     shared: Arc<Shared>,
+}
+
+/// A `Session` that does not keep it open; `upgrade` gives the session while some
+/// clone still holds it.
+#[derive(Clone)]
+pub(crate) struct WeakSession {
+    commands: mpsc::WeakSender<Envelope>,
+    state: watch::Receiver<SessionState>,
+    telemetry_addr: SocketAddr,
+    shared: Weak<Shared>,
+}
+
+impl WeakSession {
+    pub(crate) fn upgrade(&self) -> Option<Session> {
+        Some(Session {
+            commands: self.commands.upgrade()?,
+            state: self.state.clone(),
+            telemetry_addr: self.telemetry_addr,
+            shared: self.shared.upgrade()?,
+        })
+    }
 }
 
 const COMMAND_QUEUE: usize = 32;
@@ -274,13 +295,23 @@ impl Session {
     /// Closes the link for every clone and waits for the command task to finish; the
     /// telemetry socket is free when this returns. Dropping the last clone also closes the
     /// session, but without waiting: to reconnect on the same telemetry port, `close()`
-    /// first. A running track holds a clone (see `Session::track`), so the session stays
-    /// open until the track ends.
+    /// first. A running track holds a clone (see `Session::track`), so dropping every
+    /// other handle does not close the session while it runs; `close()` does, at once,
+    /// and the track ends as `LinkClosed`.
     pub async fn close(self) {
         self.shared.shutdown.notify_one();
         let mut finished = self.shared.finished.clone();
         // No value is ever sent: this returns once the command task drops the sender.
         while finished.changed().await.is_ok() {}
+    }
+
+    pub(crate) fn downgrade(&self) -> WeakSession {
+        WeakSession {
+            commands: self.commands.downgrade(),
+            state: self.state.clone(),
+            telemetry_addr: self.telemetry_addr,
+            shared: Arc::downgrade(&self.shared),
+        }
     }
 
     /// Set while a tracker runs on this session.
