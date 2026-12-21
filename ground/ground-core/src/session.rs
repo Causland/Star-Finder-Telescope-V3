@@ -10,11 +10,10 @@ use starfinder_proto::{
     manual_move, request, response,
 };
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::{Notify, mpsc, oneshot, watch};
-use tokio::task::JoinHandle;
 
 /// Where telemetry is received.
 #[derive(Debug)]
@@ -116,7 +115,8 @@ pub enum SessionError {
 /// Shared by every clone; dropping the last clone stops the session.
 struct Shared {
     shutdown: Arc<Notify>,
-    command_task: Mutex<Option<JoinHandle<()>>>,
+    /// Its sender lives as long as the command task: closed means fully stopped.
+    finished: watch::Receiver<()>,
 }
 
 /// A connected telescope. Cheap to clone; every clone sends through the same link,
@@ -187,15 +187,13 @@ impl Session {
 
         let (commands, receiver) = mpsc::channel(COMMAND_QUEUE);
         let shutdown = Arc::new(Notify::new());
-        let command_task = tokio::spawn(task.run(receiver, shutdown.clone()));
+        let (finished_tx, finished) = watch::channel(());
+        tokio::spawn(task.run(receiver, shutdown.clone(), finished_tx));
         Ok(Session {
             commands,
             state: state_rx,
             telemetry_addr,
-            shared: Arc::new(Shared {
-                shutdown,
-                command_task: Mutex::new(Some(command_task)),
-            }),
+            shared: Arc::new(Shared { shutdown, finished }),
         })
     }
 
@@ -259,10 +257,9 @@ impl Session {
     /// first.
     pub async fn close(self) {
         self.shared.shutdown.notify_one();
-        let handle = self.shared.command_task.lock().unwrap().take();
-        if let Some(handle) = handle {
-            let _ = handle.await;
-        }
+        let mut finished = self.shared.finished.clone();
+        // No value is ever sent: this returns once the command task drops the sender.
+        while finished.changed().await.is_ok() {}
     }
 
     fn closed_error(&self) -> Option<SessionError> {
@@ -555,6 +552,30 @@ mod tests {
         let (session, mut fake) = connected().await;
         fake.accept().await;
         wait_closed(&session, Duration::from_millis(50)).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn every_close_waits_for_the_session_to_end() {
+        let (session, _fake) = connected().await;
+        let addr = session.telemetry_addr();
+        // A request the fake never answers keeps the command task busy for request_timeout.
+        let pending = {
+            let session = session.clone();
+            tokio::spawn(async move {
+                session
+                    .request(request::Command::ClearFault(ClearFault {}))
+                    .await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let first = tokio::spawn(session.clone().close());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        session.close().await;
+        tokio::net::UdpSocket::bind(addr)
+            .await
+            .expect("a second close() returned while the session was still running");
+        first.await.unwrap();
+        let _ = pending.await.unwrap();
     }
 
     #[tokio::test]

@@ -95,6 +95,8 @@ impl CommandTask {
         mut self,
         mut commands: mpsc::Receiver<Envelope>,
         shutdown: Arc<Notify>,
+        // Dropped when this returns, after all cleanup: `close()` waits for that.
+        _finished: watch::Sender<()>,
     ) {
         let reason = loop {
             let idle_deadline = tokio::time::Instant::from_std(self.last_exchange + self.idle_ping);
