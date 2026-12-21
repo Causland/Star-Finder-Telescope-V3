@@ -10,6 +10,7 @@ add_library(platform_sim STATIC
   src/clock.cpp
   src/file_settings_store.cpp
   src/hardware.cpp
+  src/key_value_file.cpp
   src/mount.cpp
   src/runtime.cpp)
 target_include_directories(platform_sim PUBLIC include)

@@ -2,6 +2,7 @@
 add_executable(sim_tests
   bounded_queue_test.cpp
   file_settings_store_test.cpp
+  key_value_file_test.cpp
   mount_test.cpp)
 target_link_libraries(sim_tests PRIVATE platform_sim GTest::gmock_main)
 target_compile_options(sim_tests PRIVATE -Wall -Wextra -Werror)
