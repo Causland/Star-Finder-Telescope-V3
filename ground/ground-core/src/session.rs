@@ -73,10 +73,14 @@ pub struct SessionState {
     pub telemetry: Option<ReceivedTelemetry>,
     pub telemetry_count: u64,
     pub telemetry_decode_errors: u64,
+    /// Failed receives on the telemetry socket; telemetry goes stale while they last.
+    pub telemetry_receive_errors: u64,
+    /// Datagrams dropped for being older than the telemetry already held (reordered).
+    pub telemetry_out_of_order: u64,
 }
 
 impl SessionState {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         SessionState {
             link: LinkState::Connected,
             hello: HelloInfo::default(),
@@ -85,6 +89,8 @@ impl SessionState {
             telemetry: None,
             telemetry_count: 0,
             telemetry_decode_errors: 0,
+            telemetry_receive_errors: 0,
+            telemetry_out_of_order: 0,
         }
     }
 }

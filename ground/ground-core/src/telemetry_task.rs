@@ -16,8 +16,13 @@ pub(crate) fn accepts(source: SocketAddr, telescope_ip: IpAddr) -> bool {
     source.ip() == telescope_ip
 }
 
-/// Receives telemetry until aborted. Undecodable datagrams are counted and dropped; the
-/// task never ends the session.
+/// A datagram this much older than the telemetry held is taken as a telescope reboot
+/// (accepted); anything closer is a reordered datagram (dropped). Reordering on the
+/// telescope's Wi-Fi is milliseconds, and a reboot also drops the TCP link.
+const REORDER_WINDOW_US: u64 = 1_000_000;
+
+/// Receives telemetry until aborted. Undecodable datagrams and receive errors are counted;
+/// the task never ends the session.
 pub(crate) fn spawn(
     socket: UdpSocket,
     telescope_ip: IpAddr,
@@ -26,32 +31,101 @@ pub(crate) fn spawn(
     tokio::spawn(async move {
         let mut buffer = vec![0u8; DATAGRAM_BYTES];
         loop {
-            let (length, source) = match socket.recv_from(&mut buffer).await {
-                Ok(received) => received,
-                Err(_) => {
-                    // Transient (e.g. an ICMP error report); do not spin on it.
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                    continue;
-                }
+            let result = socket.recv_from(&mut buffer).await;
+            let failed = result.is_err();
+            let datagram = match result {
+                Ok((length, source)) if accepts(source, telescope_ip) => Ok(&buffer[..length]),
+                Ok(_) => continue,
+                Err(error) => Err(error),
             };
-            if !accepts(source, telescope_ip) {
-                continue;
-            }
             let received = SystemTime::now();
-            match Telemetry::decode(&buffer[..length]) {
-                Ok(message) => state.send_modify(|state| {
-                    state.telemetry = Some(ReceivedTelemetry { message, received });
-                    state.telemetry_count += 1;
-                }),
-                Err(_) => state.send_modify(|state| state.telemetry_decode_errors += 1),
+            state.send_if_modified(|state| apply(state, datagram, received));
+            if failed {
+                // Often transient (e.g. an ICMP error report); do not spin on it.
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
         }
     })
 }
 
+/// Applies one receive outcome to the state; returns whether the state changed.
+pub(crate) fn apply(
+    state: &mut SessionState,
+    datagram: std::io::Result<&[u8]>,
+    received: SystemTime,
+) -> bool {
+    let bytes = match datagram {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            state.telemetry_receive_errors += 1;
+            return true;
+        }
+    };
+    let Ok(message) = Telemetry::decode(bytes) else {
+        state.telemetry_decode_errors += 1;
+        return true;
+    };
+    if let Some(latest) = &state.telemetry {
+        let held = latest.message.telescope_time_us;
+        let behind = held.saturating_sub(message.telescope_time_us);
+        if behind > 0 && behind < REORDER_WINDOW_US {
+            state.telemetry_out_of_order += 1;
+            return true;
+        }
+    }
+    state.telemetry = Some(ReceivedTelemetry { message, received });
+    state.telemetry_count += 1;
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::session::SessionState;
+    use starfinder_proto::Mode;
+
+    fn encoded(time_us: u64) -> Vec<u8> {
+        Telemetry {
+            telescope_time_us: time_us,
+            mode: Mode::Hold as i32,
+            ..Default::default()
+        }
+        .encode_to_vec()
+    }
+
+    fn latest_time(state: &SessionState) -> u64 {
+        state.telemetry.as_ref().unwrap().message.telescope_time_us
+    }
+
+    #[test]
+    fn receive_error_is_counted() {
+        let mut state = SessionState::new();
+        let error = std::io::Error::from(std::io::ErrorKind::ConnectionRefused);
+        assert!(apply(&mut state, Err(error), SystemTime::now()));
+        assert_eq!(state.telemetry_receive_errors, 1);
+        assert_eq!(state.telemetry_count, 0);
+    }
+
+    #[test]
+    fn late_datagram_does_not_replace_newer_telemetry() {
+        let mut state = SessionState::new();
+        apply(&mut state, Ok(&encoded(2_000_000)), SystemTime::now());
+        apply(&mut state, Ok(&encoded(1_990_000)), SystemTime::now());
+        assert_eq!(latest_time(&state), 2_000_000);
+        assert_eq!(state.telemetry_count, 1);
+        assert_eq!(state.telemetry_out_of_order, 1);
+    }
+
+    #[test]
+    fn large_backwards_jump_is_taken_as_a_reboot() {
+        let mut state = SessionState::new();
+        apply(&mut state, Ok(&encoded(5_000_000)), SystemTime::now());
+        apply(&mut state, Ok(&encoded(1_000)), SystemTime::now());
+        assert_eq!(latest_time(&state), 1_000);
+        assert_eq!(state.telemetry_count, 2);
+        assert_eq!(state.telemetry_out_of_order, 0);
+    }
 
     #[test]
     fn telemetry_from_other_host_is_ignored() {
