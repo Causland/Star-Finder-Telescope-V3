@@ -26,7 +26,8 @@ telescope/
   bench/servo/          Standalone ESP-IDF app: one servo on the real drivers + core::Axis
   bench/control/        Standalone ESP-IDF app: core::ControlLoop on the real drivers
   bench/common/         Code the bench apps share: servo config and drivers, console, CSV output
-  tools/                format.sh, clang-tidy.sh, cppcheck.sh, clang_compile_db.py
+  tools/                format.sh, clang-tidy.sh, cppcheck.sh, clang_compile_db.py,
+                        link_client.py (test client), sim_checks.py (simulator end-to-end checks)
   Doxyfile              API docs
   build/                All generated output (ignored by git)
     esp32/              idf.py build, generated sdkconfig, clangd/compile_commands.json
@@ -133,11 +134,50 @@ It keeps the saved config in a file (`telescope-sim-settings.bin` in the working
 `--settings FILE`), so a restart is a reboot that keeps it.
 
 ```bash
-build/host/sim/telescope-sim [--settings FILE] [--port TCP_PORT] [--telemetry-port UDP_PORT]
+build/host/sim/telescope-sim [--settings FILE] [--port TCP_PORT] [--telemetry-port UDP_PORT] \
+                             [--truth-port UDP_PORT]
 python3 tools/link_client.py --host 127.0.0.1 --motion --telemetry 5
 ```
 
-Stop it with Ctrl-C. Telemetry reaches a client on the same machine, WSL included.
+Stop it with Ctrl-C. Telemetry reaches a client on the same machine, WSL included. `--port 0`
+lets the OS pick a free command port; the simulator prints `listening on port N` once it
+listens, `config: SOURCE` for the config it booted with, and `mode NAME` on each mode change.
+
+**Truth channel.** The simulator also sends the simulated mount's ground truth, which the
+firmware never sees, so tests can measure real pointing error rather than what the telescope
+believes. It sends one UDP datagram 50 times a second to `127.0.0.1` on port 8002
+(`--truth-port`; `0` turns it off), holding one line of JSON:
+
+```json
+{"t_us":1500000,
+ "az":{"axis_deg":12.5,"shaft_deg":12.5,"shaft_speed_dps":0,"pulse_us":null},
+ "el":{"axis_deg":45,"shaft_deg":0,"shaft_speed_dps":0,"pulse_us":null},
+ "focus":{"axis_deg":0,"shaft_deg":0,"shaft_speed_dps":0,"pulse_us":null}}
+```
+
+(sent on one line). `t_us` is telescope time in µs, the clock in telemetry and responses. Per
+axis: `axis_deg` is the true axis angle, `shaft_deg` the servo shaft angle since startup
+(multi-turn), `shaft_speed_dps` the shaft speed in °/s, and `pulse_us` the pulse width driving
+the servo, or `null` while it is unpowered. The telescope measures each axis from where it was
+at boot, so its angles differ from `axis_deg` by the start pose (the tube starts at 45°
+elevation). True sky pointing will be added once the simulator models the base orientation.
+
+**End-to-end checks.** `tools/sim_checks.py` starts `telescope-sim` itself for each check, in a
+fresh temporary directory with its own settings file, on free ports, and drives it through
+`link_client.py`: config round trip across a restart, booting on defaults from a missing or
+corrupt settings file, out-of-bounds `ConfigSet`, manual go-to measured on the truth channel,
+and link drop and silence during a manual move and during a trajectory. It prints `ok:`,
+`FAIL:`, or `skip:` (checks waiting on simulator features) lines and exits 1 if any check
+fails. It needs the same Python packages as the test client.
+
+```bash
+python3 tools/sim_checks.py                      # all checks, against build/host/sim/telescope-sim
+python3 tools/sim_checks.py --only manual-go-to  # one check
+python3 tools/sim_checks.py --sim path/to/telescope-sim
+```
+
+`ctest` runs it as the `sim_checks` test when CMake finds Python 3 with `google.protobuf` and
+`protoc` or `grpc_tools` at configure time; otherwise CMake prints that it is skipped.
 
 ## Configuration
 
