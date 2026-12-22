@@ -5,8 +5,9 @@ use ground_ui::controller::{
     ConnectionView, ControllerConfig, ControllerHandle, Dir, Intent, Snapshot,
 };
 use starfinder_proto::Mode;
-use std::sync::Arc;
+use std::net::{SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::time::{Instant, sleep, timeout};
 
@@ -14,6 +15,8 @@ use tokio::time::{Instant, sleep, timeout};
 struct App {
     controller: Arc<ControllerHandle>,
     alive: Arc<AtomicBool>,
+    /// The command address of the simulator `start_sim` started.
+    sim: Mutex<Option<SocketAddr>>,
 }
 
 impl App {
@@ -35,7 +38,11 @@ impl App {
                 sleep(Duration::from_millis(30)).await;
             }
         });
-        App { controller, alive }
+        App {
+            controller,
+            alive,
+            sim: Mutex::new(None),
+        }
     }
 
     fn send(&self, intent: Intent) {
@@ -73,8 +80,23 @@ impl App {
             snapshot.connection
         );
         assert!(snapshot.sim_running);
+        if let ConnectionView::Connected { telescope } = snapshot.connection {
+            *self.sim.lock().unwrap() = Some(telescope);
+        }
         self.wait(Duration::from_secs(3), |s| mode(s) == Some(Mode::Hold))
             .await
+    }
+
+    /// Fails unless the simulator `start_sim` started is gone: nothing takes connections
+    /// at its command address any more.
+    fn assert_sim_gone(&self) {
+        if let Some(telescope) = *self.sim.lock().unwrap() {
+            let connected = TcpStream::connect_timeout(&telescope, Duration::from_millis(500));
+            assert!(
+                connected.is_err(),
+                "the simulator still listens on {telescope}"
+            );
+        }
     }
 
     /// Ends the app: the simulator must be gone afterwards.
@@ -86,6 +108,7 @@ impl App {
             .expect("exit did not finish")
             .unwrap();
         self.alive.store(false, Ordering::Relaxed);
+        self.assert_sim_gone();
     }
 }
 
@@ -105,6 +128,19 @@ async fn start_sim_connects_and_shows_telemetry() {
     let app = App::new();
     let snapshot = app.start_sim().await;
     assert!(snapshot.counters.telemetry_count > 0);
+    app.exit().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn disconnect_ends_the_simulator() {
+    let app = App::new();
+    app.start_sim().await;
+    app.send(Intent::Disconnect);
+    app.wait(Duration::from_secs(5), |s| {
+        s.connection == ConnectionView::Disconnected && !s.sim_running
+    })
+    .await;
+    app.assert_sim_gone();
     app.exit().await;
 }
 
@@ -172,9 +208,17 @@ async fn sweep_plot_path_matches_setpoint() {
     let first = az.path.iter().find(|p| p[1].is_finite()).unwrap()[0];
 
     let mut checked = 0;
-    for (path, setpoint) in az.path.iter().zip(&az.setpoint) {
-        assert_eq!(path[0], setpoint[0], "series are sampled together");
-        if path[0] < first + 2.0 || !path[1].is_finite() || !setpoint[1].is_finite() {
+    for path in &az.path {
+        if path[0] < first + 2.0 || !path[1].is_finite() {
+            continue;
+        }
+        // Paired by time: every path point has the setpoint of the same sample.
+        let setpoint = az
+            .setpoint
+            .iter()
+            .find(|setpoint| setpoint[0] == path[0])
+            .unwrap_or_else(|| panic!("no setpoint at x = {}", path[0]));
+        if !setpoint[1].is_finite() {
             continue;
         }
         let error = setpoint[1] - path[1];

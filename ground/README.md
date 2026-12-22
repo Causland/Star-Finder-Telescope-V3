@@ -28,10 +28,11 @@ cargo run -p ground-ui
 ```
 
 The header takes the telescope's address and the telemetry port; **Start simulator** starts
-`telescope-sim` on free ports and fills them in, so the app can be tried without hardware.
+`telescope-sim` on free ports and connects to it (the address fields are left as they were),
+so the app can be tried without hardware.
 The simulator is found at `TELESCOPE_SIM`, else `telescope/build/host/sim/telescope-sim`;
-build it with the command above. Space stops motion from any page; arrow keys jog on the
-Motion page. A held jog also stops by itself if the UI sends no heartbeat for 250 ms.
+build it with the command above. Space stops motion from any page unless a text field has
+focus; Esc stops it always. Arrow keys jog on the Motion page. A held jog also stops by itself if the UI sends no heartbeat for 250 ms.
 
 ## Checks
 

@@ -5,7 +5,9 @@
 //! previous one has ended, so commands reach the session in the order they were given. A
 //! new stop cancels the task before it (a move or a stop still being retried); a new move
 //! cancels a stop still being retried (the move replaces it) but lets an earlier move
-//! finish. Cancelling never interrupts the wait for the task before, which keeps the order
+//! finish. Only a rate jog may replace a stop the telescope has not accepted yet; a step,
+//! go-to or track start is refused until it has, and one that fails after a manual move
+//! stops the mount. Cancelling never interrupts the wait for the task before, which keeps the order
 //! through a chain of cancelled tasks.
 
 use super::connection::trajectory_abort;
@@ -170,7 +172,8 @@ impl Controller {
 
     /// Sends a manual move after whatever must happen before it: stopping this app's track,
     /// or aborting a trajectory it did not start. A move replaces a stop still being
-    /// retried.
+    /// retried (only a rate jog meets an unconfirmed one: `stop_pending_for` refuses the
+    /// rest).
     fn send_move(&mut self, kind: MoveKind, r#move: Move) {
         let Some(session) = self.session.clone() else {
             return;
@@ -262,7 +265,14 @@ impl Controller {
                             self.stop();
                         }
                     }
-                    MoveKind::Step | MoveKind::GoTo => self.jog.forget_target(),
+                    MoveKind::Step | MoveKind::GoTo => {
+                        self.jog.forget_target();
+                        // It may have replaced a stop before that was sent: a rate jog
+                        // of this app may still drive the mount.
+                        if was_moving {
+                            self.stop();
+                        }
+                    }
                 }
             }
         }
@@ -327,8 +337,22 @@ impl Controller {
         held
     }
 
+    /// A step, go-to or track start is refused while a stop is still being retried: it
+    /// would replace the stop, and if the telescope rejected it nothing would stop a jog.
+    pub(super) fn stop_pending_for(&mut self, what: &str) -> bool {
+        let pending = self.stop_unconfirmed.is_some();
+        if pending {
+            self.log(
+                LogKind::Warning,
+                format!("stop not confirmed yet — {what} refused"),
+            );
+        }
+        pending
+    }
+
     pub(super) fn step(&mut self, dir: Dir) {
-        if !self.connected_for("step") || self.jog_held_for("step") {
+        if !self.connected_for("step") || self.jog_held_for("step") || self.stop_pending_for("step")
+        {
             return;
         }
         match self.jog.step(dir, self.telemetry.as_ref()) {
@@ -342,7 +366,10 @@ impl Controller {
             self.log(LogKind::Warning, "go-to: not a number");
             return;
         }
-        if self.connected_for("go-to") && !self.jog_held_for("go-to") {
+        if self.connected_for("go-to")
+            && !self.jog_held_for("go-to")
+            && !self.stop_pending_for("go-to")
+        {
             self.jog.go_to(az_deg, el_deg);
             self.send_move(MoveKind::GoTo, Move::GoTo(az_deg, el_deg));
         }

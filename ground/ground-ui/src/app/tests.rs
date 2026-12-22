@@ -2,16 +2,23 @@
 //! the intents it returns are collected.
 
 use super::log::LogState;
-use super::{HeaderState, MotionState, header, log, motion, overview, stop_wins, telemetry};
-use crate::controller::{ConnectionView, Counters, Dir, Intent, LogEntry, LogKind, Snapshot};
+use super::{
+    EXIT_MARGIN, GroundApp, HeaderState, MotionState, header, log, motion, overview, stop_wins,
+    telemetry,
+};
+use crate::controller::{
+    ConnectionView, ControllerHandle, Counters, Dir, Intent, JogMode, LogEntry, LogKind, Snapshot,
+};
 use eframe::egui;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use starfinder_proto::{
     AxisState, FaultReason, GpsFix, ImuState, LinkStats, Mode, SystemState, Telemetry,
     TrajectoryState, Vec3, fault_reason,
 };
+use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
+use tokio::sync::{mpsc, watch};
 
 /// What a test harness keeps between frames: the page's own state and every intent it
 /// returned so far.
@@ -207,6 +214,259 @@ fn space_stops_without_pressing_the_focused_button() {
 }
 
 #[test]
+fn escape_stops_while_typing_and_space_does_not() {
+    let mut harness = window_harness(Snapshot::default());
+    harness.run();
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::TextInput, "telescope")
+        .focus();
+    harness.run();
+    assert!(harness.ctx.text_edit_focused());
+    let stops = |harness: &Harness<'_, Collected<(HeaderState, MotionState)>>| {
+        let intents = &harness.state().intents;
+        intents
+            .iter()
+            .filter(|intent| matches!(intent, Intent::Stop))
+            .count()
+    };
+    harness.key_press(egui::Key::Space);
+    harness.run();
+    assert_eq!(stops(&harness), 0, "{:?}", harness.state().intents);
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert_eq!(stops(&harness), 1, "{:?}", harness.state().intents);
+}
+
+fn disabled(harness: &Harness<'_, Collected<MotionState>>, label: &str) -> bool {
+    harness.get_by_label(label).accesskit_node().is_disabled()
+}
+
+#[test]
+fn moves_are_greyed_while_a_stop_is_unconfirmed() {
+    let mut harness = motion_harness(Snapshot::default());
+    harness.run();
+    assert!(!disabled(&harness, "Go"));
+    assert!(!disabled(&harness, "Start sweep"));
+
+    let snapshot = Snapshot {
+        stop_unconfirmed: Some("rejected: Busy".into()),
+        ..Snapshot::default()
+    };
+    let mut harness = motion_harness(snapshot);
+    harness.run();
+    assert!(disabled(&harness, "Go"));
+    assert!(disabled(&harness, "Start sweep"));
+    harness.get_by_label("Step").click();
+    harness.run();
+    assert!(disabled(&harness, "az +"));
+    harness.key_press(egui::Key::ArrowUp);
+    harness.run();
+    let intents = &harness.state().intents;
+    assert!(
+        !intents.iter().any(|intent| matches!(
+            intent,
+            Intent::Step(_) | Intent::GoTo { .. } | Intent::TrackSweep { .. }
+        )),
+        "{intents:?}"
+    );
+}
+
+#[test]
+fn go_to_azimuth_is_wrapped() {
+    for (entered, sent) in [(370.0, 10.0), (-30.0, 330.0), (360.0, 0.0)] {
+        let mut harness = motion_harness(Snapshot::default());
+        harness.state_mut().state.goto_az = entered;
+        harness.run();
+        harness.get_by_label("Go").click();
+        harness.run();
+        let az: Vec<f64> = harness
+            .state()
+            .intents
+            .iter()
+            .filter_map(|intent| match intent {
+                Intent::GoTo { az_deg, .. } => Some(*az_deg),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(az, [sent], "entered {entered}");
+    }
+}
+
+/// The whole window over a handle with no controller behind it.
+struct Window {
+    harness: Harness<'static, GroundApp>,
+    intents: mpsc::UnboundedReceiver<Intent>,
+    _snapshots: watch::Sender<Arc<Snapshot>>,
+}
+
+impl Window {
+    fn new(exit_stop_wait: Duration) -> Window {
+        let (handle, intents, snapshots) = ControllerHandle::detached();
+        let harness = Harness::builder()
+            .with_size([1200.0, 900.0])
+            .build_eframe(move |cc| GroundApp::new(cc, handle, exit_stop_wait));
+        Window {
+            harness,
+            intents,
+            _snapshots: snapshots,
+        }
+    }
+
+    /// The intents sent since the last call.
+    fn sent(&mut self) -> Vec<Intent> {
+        std::iter::from_fn(|| self.intents.try_recv().ok()).collect()
+    }
+
+    fn set_focused(&mut self, focused: bool) {
+        self.harness
+            .input_mut()
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .focused = Some(focused);
+    }
+}
+
+fn count(intents: &[Intent], f: impl Fn(&Intent) -> bool) -> usize {
+    intents.iter().filter(|intent| f(intent)).count()
+}
+
+#[test]
+fn window_sends_focus_lost_once_on_losing_focus() {
+    let mut window = Window::new(Duration::from_secs(1));
+    window.harness.step();
+    window.harness.step();
+    let sent = window.sent();
+    assert_eq!(
+        count(&sent, |i| matches!(i, Intent::FocusLost)),
+        0,
+        "{sent:?}"
+    );
+    window.set_focused(false);
+    window.harness.step();
+    window.harness.step();
+    let sent = window.sent();
+    assert_eq!(
+        count(&sent, |i| matches!(i, Intent::FocusLost)),
+        1,
+        "{sent:?}"
+    );
+    // Focus back, then lost again: told again.
+    window.set_focused(true);
+    window.harness.step();
+    window.set_focused(false);
+    window.harness.step();
+    let sent = window.sent();
+    assert_eq!(
+        count(&sent, |i| matches!(i, Intent::FocusLost)),
+        1,
+        "{sent:?}"
+    );
+}
+
+#[test]
+fn window_sends_page_changed_on_a_tab_click() {
+    let mut window = Window::new(Duration::from_secs(1));
+    window.harness.step();
+    window.harness.get_by_label("Motion").click();
+    window.harness.step();
+    let sent = window.sent();
+    assert_eq!(
+        count(&sent, |i| matches!(i, Intent::PageChanged)),
+        1,
+        "{sent:?}"
+    );
+    // The tab already shown changes nothing.
+    window.harness.get_by_label("Motion").click();
+    window.harness.step();
+    let sent = window.sent();
+    assert_eq!(
+        count(&sent, |i| matches!(i, Intent::PageChanged)),
+        0,
+        "{sent:?}"
+    );
+}
+
+#[test]
+fn window_sends_a_heartbeat_every_frame_while_a_jog_is_held() {
+    let mut window = Window::new(Duration::from_secs(1));
+    window.harness.step();
+    window.harness.get_by_label("Motion").click();
+    window.harness.step();
+    window.sent();
+    window.harness.key_down(egui::Key::ArrowUp);
+    window.harness.step();
+    let sent = window.sent();
+    assert_eq!(
+        count(&sent, |i| matches!(i, Intent::JogPressed(Dir::ElPlus))),
+        1,
+        "{sent:?}"
+    );
+    assert_eq!(
+        count(&sent, |i| matches!(i, Intent::Heartbeat)),
+        1,
+        "{sent:?}"
+    );
+    for _ in 0..3 {
+        window.harness.step();
+        let sent = window.sent();
+        assert_eq!(
+            count(&sent, |i| matches!(i, Intent::Heartbeat)),
+            1,
+            "{sent:?}"
+        );
+    }
+    window.harness.key_up(egui::Key::ArrowUp);
+    window.harness.step();
+    window.harness.step();
+    let sent = window.sent();
+    assert_eq!(
+        count(&sent, |i| matches!(i, Intent::JogReleased(Dir::ElPlus))),
+        1,
+        "{sent:?}"
+    );
+    window.harness.step();
+    let sent = window.sent();
+    assert_eq!(
+        count(&sent, |i| matches!(i, Intent::Heartbeat)),
+        0,
+        "{sent:?}"
+    );
+}
+
+#[test]
+fn window_waits_on_exit_a_margin_past_the_controllers_stop_wait() {
+    let wait = Duration::from_millis(400);
+    let mut window = Window::new(wait);
+    window.harness.step();
+    window
+        .harness
+        .input_mut()
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .events
+        .push(egui::ViewportEvent::Close);
+    let before = std::time::Instant::now();
+    window.harness.step();
+    let sent = window.sent();
+    assert_eq!(
+        count(&sent, |i| matches!(i, Intent::Exit(_))),
+        1,
+        "{sent:?}"
+    );
+    let exiting = window.harness.state().exiting.as_ref().expect("exiting");
+    let left = exiting.deadline - before;
+    // Set during the frame, so at most a frame's time later than `before`.
+    assert!(left >= wait + EXIT_MARGIN, "{left:?}");
+    assert!(
+        left <= wait + EXIT_MARGIN + Duration::from_millis(500),
+        "{left:?}"
+    );
+    assert!(!window.harness.state().may_close);
+}
+
+#[test]
 fn jogging_with_arrow_keys_does_not_move_widget_focus() {
     let mut harness = motion_harness(Snapshot::default());
     harness.run();
@@ -223,6 +483,7 @@ fn jogging_with_arrow_keys_does_not_move_widget_focus() {
 fn stop_drops_moves_of_the_same_frame() {
     let intents = stop_wins(vec![
         Intent::JogReleased(Dir::AzPlus),
+        Intent::SetRate(5.0),
         Intent::Stop,
         Intent::GoTo {
             az_deg: 1.0,
@@ -230,15 +491,32 @@ fn stop_drops_moves_of_the_same_frame() {
         },
         Intent::Step(Dir::ElPlus),
         Intent::JogPressed(Dir::ElMinus),
+        Intent::TrackSweep {
+            az_rate_dps: 1.0,
+            el_rate_dps: 0.0,
+            duration: None,
+        },
+        Intent::Nudge {
+            daz_deg: 0.5,
+            del_deg: 0.0,
+        },
+        Intent::SetStep(2.0),
+        Intent::JogMode(JogMode::Step),
         Intent::FocusLost,
+        Intent::PageChanged,
     ]);
+    // What changes the UI's state still goes, so the controller agrees with it.
     assert!(
         matches!(
             intents.as_slice(),
             [
                 Intent::JogReleased(Dir::AzPlus),
+                Intent::SetRate(5.0),
                 Intent::Stop,
-                Intent::FocusLost
+                Intent::SetStep(2.0),
+                Intent::JogMode(JogMode::Step),
+                Intent::FocusLost,
+                Intent::PageChanged,
             ]
         ),
         "{intents:?}"

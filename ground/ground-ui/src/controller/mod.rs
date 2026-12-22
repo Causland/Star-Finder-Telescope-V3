@@ -207,6 +207,26 @@ impl ControllerHandle {
     }
 }
 
+#[cfg(test)]
+impl ControllerHandle {
+    /// A handle with no controller behind it, for testing the window: the intents it is
+    /// sent, and the sender of the snapshots it shows.
+    pub(crate) fn detached() -> (
+        ControllerHandle,
+        mpsc::UnboundedReceiver<Intent>,
+        watch::Sender<Arc<Snapshot>>,
+    ) {
+        let (intents, intents_rx) = mpsc::unbounded_channel();
+        let (snapshot_tx, snapshot) = watch::channel(Arc::default());
+        let handle = ControllerHandle {
+            intents,
+            snapshot,
+            repaint: Arc::default(),
+        };
+        (handle, intents_rx, snapshot_tx)
+    }
+}
+
 type ConnectResult = (SocketAddr, Result<Session, SessionError>);
 
 /// The controller task's state.
@@ -333,7 +353,7 @@ impl Controller {
                 Some((generation, event)) = self.events_rx.recv() => match event {
                     MotionEvent::Stop(event) => self.stop_event(generation, event),
                     MotionEvent::Move(event) => self.move_event(generation, event),
-                    MotionEvent::Track(event) => self.track_event(event),
+                    MotionEvent::Track(event) => self.track_event(generation, event),
                 },
                 alive = track::status_changed(&mut self.track), if self.track_started() => {
                     self.track_status_changed(alive);

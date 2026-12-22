@@ -114,16 +114,19 @@ snapshot and page state in, intents out.
   filtered by kind (info, command, rejected, warning).
 - **Live values** are shown only while connected; after a disconnect the snapshot keeps the
   last telemetry and the pages dim it.
-- **Stop**: Space is Stop on every page. The key is consumed, so it never presses a focused
-  button, and a frame with a Stop sends nothing that moves. A Stop that is not accepted is
-  retried until it is, and the header shows STOP NOT CONFIRMED meanwhile. Losing window
-  focus, changing page and closing the window also stop motion; closing waits for the stop
-  to be accepted (up to 1 s).
+- **Stop**: Space is Stop on every page, except while a text field has focus; Esc is Stop
+  always, also while typing. Both keys are consumed, so they never press a focused button,
+  and a frame with a Stop sends nothing that starts motion. A Stop that is not accepted is
+  retried until it is, and the header shows STOP NOT CONFIRMED meanwhile; step, go-to and
+  track sweep are refused (and greyed out) until it is accepted. A step, go-to or track
+  start that fails right after a rate jog sends a stop. Losing window focus and changing
+  page release a held jog (a go-to or a running track goes on); closing the window stops
+  motion and waits for the stop to be accepted (up to 1 s).
 - **Jog watchdog**: a rate jog stays alive only while the UI sends a heartbeat each frame.
   If none arrives for 250 ms (the UI hung, or the window is gone), the controller stops
   the jog itself.
-- **Start simulator** starts `telescope-sim` on free ports and fills in the addresses. It
-  finds the binary at `TELESCOPE_SIM`, else `telescope/build/host/sim/telescope-sim`, and
+- **Start simulator** starts `telescope-sim` on free ports and connects to it; the address
+  fields are left as they were. It finds the binary at `TELESCOPE_SIM`, else `telescope/build/host/sim/telescope-sim`, and
   names the build command when it is missing.
 
 Known limits: telemetry bursts can be coalesced by the session's `watch` channel, which

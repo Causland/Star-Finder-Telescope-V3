@@ -8,7 +8,9 @@ fn main() -> eframe::Result {
         .enable_all()
         .build()
         .expect("tokio runtime");
-    let handle = ControllerHandle::spawn(runtime.handle(), ControllerConfig::default());
+    let config = ControllerConfig::default();
+    let exit_stop_wait = config.exit_stop_wait;
+    let handle = ControllerHandle::spawn(runtime.handle(), config);
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1400.0, 900.0])
@@ -18,6 +20,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Star Finder",
         options,
-        Box::new(move |cc| Ok(Box::new(GroundApp::new(cc, handle)))),
+        Box::new(move |cc| Ok(Box::new(GroundApp::new(cc, handle, exit_stop_wait)))),
     )
 }

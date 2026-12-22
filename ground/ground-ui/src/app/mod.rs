@@ -14,9 +14,7 @@ mod tests;
 pub use self::header::HeaderState;
 pub use self::log::LogState;
 pub use self::motion::MotionState;
-use crate::controller::{
-    ConnectionView, ControllerConfig, ControllerHandle, Intent, LogEntry, LogKind, Snapshot,
-};
+use crate::controller::{ConnectionView, ControllerHandle, Intent, LogEntry, LogKind, Snapshot};
 use eframe::egui::{self, Color32, RichText};
 use ground_core::tracker::{TrackEnd, TrackPhase, TrackerStatus};
 use starfinder_proto::{Mode, Telemetry, fault_reason};
@@ -50,6 +48,10 @@ impl Page {
     }
 }
 
+/// How much longer than the controller's `exit_stop_wait` the window waits on `Exit`: the
+/// controller gives up on the stop first and closes the session, then the window closes.
+const EXIT_MARGIN: Duration = Duration::from_millis(250);
+
 /// The window was asked to close: the controller is stopping the telescope.
 struct Exiting {
     done: oneshot::Receiver<()>,
@@ -64,6 +66,7 @@ pub struct GroundApp {
     motion: MotionState,
     log: LogState,
     focused: bool,
+    /// The controller's `exit_stop_wait`, as passed to `ControllerHandle::spawn`.
     exit_stop_wait: Duration,
     exiting: Option<Exiting>,
     /// The stop on exit is done (or timed out): let the window close.
@@ -71,7 +74,12 @@ pub struct GroundApp {
 }
 
 impl GroundApp {
-    pub fn new(cc: &eframe::CreationContext, handle: ControllerHandle) -> Self {
+    /// `exit_stop_wait` is the one in the config `handle` was spawned with.
+    pub fn new(
+        cc: &eframe::CreationContext,
+        handle: ControllerHandle,
+        exit_stop_wait: Duration,
+    ) -> Self {
         let ctx = cc.egui_ctx.clone();
         handle.set_repaint(Arc::new(move || ctx.request_repaint()));
         let mut header = HeaderState::default();
@@ -91,14 +99,14 @@ impl GroundApp {
             motion: MotionState::default(),
             log: LogState::default(),
             focused: true,
-            exit_stop_wait: ControllerConfig::default().exit_stop_wait,
+            exit_stop_wait,
             exiting: None,
             may_close: false,
         }
     }
 
-    /// Holds the window open until the controller has stopped the telescope, or
-    /// `exit_stop_wait` has passed.
+    /// Holds the window open until the controller has stopped the telescope and closed the
+    /// session, or `exit_stop_wait` and a margin have passed.
     fn handle_close(&mut self, ctx: &egui::Context) {
         if self.may_close {
             return;
@@ -108,7 +116,7 @@ impl GroundApp {
             self.handle.send(Intent::Exit(tx));
             self.exiting = Some(Exiting {
                 done: rx,
-                deadline: Instant::now() + self.exit_stop_wait,
+                deadline: Instant::now() + self.exit_stop_wait + EXIT_MARGIN,
             });
         }
         let Some(exiting) = &mut self.exiting else {
@@ -316,7 +324,7 @@ fn log_color(kind: LogKind) -> Color32 {
     }
 }
 
-/// One log line: local wall-clock time of day (UTC), then the text.
+/// One log line: the wall-clock time of day in UTC, then the text.
 fn log_line(ui: &mut egui::Ui, entry: &LogEntry) {
     let secs = entry
         .at
@@ -334,8 +342,10 @@ fn log_line(ui: &mut egui::Ui, entry: &LogEntry) {
     });
 }
 
-/// In a frame with a Stop, only the Stop and what releases a jog go out: a move from the
-/// same frame (a focused button pressed by the Stop key, say) must not follow the stop.
+/// In a frame with a Stop, nothing that starts motion goes out: a move from the same frame
+/// (a focused button pressed by the Stop key, say) must not follow the stop. Everything
+/// else (releases, rate, step size, mode) still goes, so the controller keeps what the UI
+/// shows.
 fn stop_wins(intents: Vec<Intent>) -> Vec<Intent> {
     if !intents.iter().any(|intent| matches!(intent, Intent::Stop)) {
         return intents;
@@ -343,9 +353,13 @@ fn stop_wins(intents: Vec<Intent>) -> Vec<Intent> {
     intents
         .into_iter()
         .filter(|intent| {
-            matches!(
+            !matches!(
                 intent,
-                Intent::Stop | Intent::JogReleased(_) | Intent::FocusLost | Intent::PageChanged
+                Intent::JogPressed(_)
+                    | Intent::Step(_)
+                    | Intent::GoTo { .. }
+                    | Intent::TrackSweep { .. }
+                    | Intent::Nudge { .. }
             )
         })
         .collect()

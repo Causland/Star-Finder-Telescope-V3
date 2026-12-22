@@ -26,7 +26,8 @@ pub struct MotionState {
     /// buttons are ignored until every pointer button is up, as the button may still
     /// read as held.
     buttons_latched: bool,
-    goto_az: f64,
+    /// Kept in [0, 360).
+    pub(super) goto_az: f64,
     goto_el: f64,
     sweep_az_dps: f64,
     sweep_el_dps: f64,
@@ -78,21 +79,27 @@ const STEP_PRESETS: [f64; 4] = [0.1, 1.0, 5.0, 10.0];
 
 pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut MotionState) -> Vec<Intent> {
     let mut intents = Vec::new();
-    // Step, go-to and sweep are refused by the controller while a rate jog is held.
+    // Step, go-to and sweep are refused by the controller while a rate jog is held, or a
+    // stop is not confirmed yet (STOP NOT CONFIRMED).
     let jog_held = !snapshot.jog.held.is_empty() || state.holding();
+    let moves_blocked = jog_held || snapshot.stop_unconfirmed.is_some();
     if state.buttons_latched && !ui.input(|i| i.pointer.any_down()) {
         state.buttons_latched = false;
     }
     // A held mouse button does not jog while the window is unfocused or latched.
     let buttons_live = !state.buttons_latched && ui.input(|i| i.viewport().focused) != Some(false);
-    arrow_keys(ui, state, jog_held, &mut intents);
+    arrow_keys(ui, state, moves_blocked, &mut intents);
 
     egui::Panel::left("motion-controls")
         .resizable(false)
         .exact_size(330.0)
         .show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
-                controls(ui, snapshot, state, jog_held, buttons_live, &mut intents);
+                let held = Held {
+                    jog: jog_held,
+                    moves_blocked,
+                };
+                controls(ui, snapshot, state, held, buttons_live, &mut intents);
             });
         });
     egui::CentralPanel::default().show(ui, |ui| {
@@ -143,8 +150,17 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut MotionState) -> 
     intents
 }
 
-/// Arrow key presses (not repeats) and releases this frame.
-fn arrow_keys(ui: &egui::Ui, state: &mut MotionState, jog_held: bool, out: &mut Vec<Intent>) {
+/// What keeps controls greyed out.
+#[derive(Clone, Copy)]
+struct Held {
+    /// A rate jog is held: no nudge.
+    jog: bool,
+    /// A rate jog is held or a stop is not confirmed: no step, go-to or sweep.
+    moves_blocked: bool,
+}
+
+/// Arrow key presses (not repeats) and releases this frame; no step while `moves_blocked`.
+fn arrow_keys(ui: &egui::Ui, state: &mut MotionState, moves_blocked: bool, out: &mut Vec<Intent>) {
     let typing = ui.ctx().text_edit_focused();
     let events = ui.input(|i| i.events.clone());
     let jog_keys = events.iter().any(|event| {
@@ -194,7 +210,7 @@ fn arrow_keys(ui: &egui::Ui, state: &mut MotionState, jog_held: bool, out: &mut 
                     }
                 }
                 JogMode::Step => {
-                    if !jog_held {
+                    if !moves_blocked {
                         out.push(Intent::Step(dir));
                     }
                 }
@@ -226,7 +242,7 @@ fn controls(
     ui: &mut egui::Ui,
     snapshot: &Snapshot,
     state: &mut MotionState,
-    jog_held: bool,
+    held: Held,
     buttons_live: bool,
     intents: &mut Vec<Intent>,
 ) {
@@ -263,7 +279,9 @@ fn controls(
             for row in cells {
                 for cell in row {
                     match cell {
-                        Some(dir) => jog_button(ui, dir, state, jog_held, buttons_live, intents),
+                        Some(dir) => {
+                            jog_button(ui, dir, state, held.moves_blocked, buttons_live, intents)
+                        }
                         None => {
                             ui.label("");
                         }
@@ -329,6 +347,7 @@ fn controls(
                 .speed(0.1)
                 .suffix(" °"),
         );
+        state.goto_az = wrap_az(state.goto_az);
         ui.label("el");
         ui.add(
             egui::DragValue::new(&mut state.goto_el)
@@ -336,9 +355,12 @@ fn controls(
                 .speed(0.1)
                 .suffix(" °"),
         );
-        if ui.add_enabled(!jog_held, egui::Button::new("Go")).clicked() {
+        if ui
+            .add_enabled(!held.moves_blocked, egui::Button::new("Go"))
+            .clicked()
+        {
             intents.push(Intent::GoTo {
-                az_deg: state.goto_az,
+                az_deg: wrap_az(state.goto_az),
                 el_deg: state.goto_el,
             });
         }
@@ -375,7 +397,7 @@ fn controls(
         ui.checkbox(&mut state.sweep_until_stopped, "until stopped");
     });
     if ui
-        .add_enabled(!jog_held, egui::Button::new("Start sweep"))
+        .add_enabled(!held.moves_blocked, egui::Button::new("Start sweep"))
         .clicked()
     {
         intents.push(Intent::TrackSweep {
@@ -389,7 +411,7 @@ fn controls(
     ui.separator();
     ui.heading("Nudge");
     ui.label(RichText::new("offset the running track's path").weak());
-    let can_nudge = track_running(snapshot) && !jog_held;
+    let can_nudge = track_running(snapshot) && !held.jog;
     ui.horizontal(|ui| {
         ui.add(
             egui::DragValue::new(&mut state.nudge_deg)
@@ -417,12 +439,12 @@ fn controls(
     });
 }
 
-/// One arrow button: held in Rate mode, clicked in Step mode.
+/// One arrow button: held in Rate mode, clicked in Step mode (not while `moves_blocked`).
 fn jog_button(
     ui: &mut egui::Ui,
     dir: Dir,
     state: &mut MotionState,
-    jog_held: bool,
+    moves_blocked: bool,
     buttons_live: bool,
     intents: &mut Vec<Intent>,
 ) {
@@ -437,11 +459,18 @@ fn jog_button(
             }
         }
         JogMode::Step => {
-            if ui.add_enabled(!jog_held, button).clicked() {
+            if ui.add_enabled(!moves_blocked, button).clicked() {
                 intents.push(Intent::Step(dir));
             }
         }
     }
+}
+
+/// An azimuth wrapped into [0, 360).
+fn wrap_az(az_deg: f64) -> f64 {
+    let wrapped = az_deg.rem_euclid(360.0);
+    // A tiny negative angle rounds up to 360.
+    if wrapped >= 360.0 { 0.0 } else { wrapped }
 }
 
 /// Measured and commanded position, and the next step's origin.

@@ -34,9 +34,12 @@ const STOP_RED: Color32 = Color32::from_rgb(200, 30, 30);
 
 pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut HeaderState) -> Vec<Intent> {
     let mut intents = Vec::new();
-    // Space stops, unless it is typed into a text field. It is consumed (repeats too), so
-    // it never also clicks the widget that has keyboard focus.
-    if !ui.ctx().text_edit_focused() && take_space(ui) {
+    // Space stops, unless it is typed into a text field; Esc always stops, also while
+    // typing. Both are consumed (repeats too), so they never also act on the widget that
+    // has keyboard focus.
+    let space = !ui.ctx().text_edit_focused() && take_key(ui, egui::Key::Space);
+    let escape = take_key(ui, egui::Key::Escape);
+    if space || escape {
         intents.push(Intent::Stop);
     }
     let busy = matches!(
@@ -89,12 +92,12 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut HeaderState) -> 
                 .min_size(egui::vec2(70.0, 28.0));
             if ui
                 .add(stop)
-                .on_hover_text("Stop all motion (Space)")
+                .on_hover_text("Stop all motion (Space, or Esc while typing)")
                 .clicked()
             {
                 intents.push(Intent::Stop);
             }
-            ui.label(RichText::new("Space = Stop").weak());
+            ui.label(RichText::new("Space / Esc = Stop").weak());
             if let Some(error) = &snapshot.stop_unconfirmed {
                 ui.label(
                     RichText::new("STOP NOT CONFIRMED")
@@ -144,18 +147,18 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut HeaderState) -> 
     intents
 }
 
-/// Consumes this frame's Space presses; true if one of them was a fresh press (not a
+/// Consumes this frame's presses of `key`; true if one of them was a fresh press (not a
 /// repeat).
-fn take_space(ui: &egui::Ui) -> bool {
+fn take_key(ui: &egui::Ui, key: egui::Key) -> bool {
     ui.ctx().input_mut(|i| {
         let fresh = i.events.iter().any(|event| {
             matches!(
                 event,
-                egui::Event::Key { key: egui::Key::Space, pressed: true, repeat: false, modifiers, .. }
-                    if modifiers.matches_logically(egui::Modifiers::NONE)
+                egui::Event::Key { key: k, pressed: true, repeat: false, modifiers, .. }
+                    if *k == key && modifiers.matches_logically(egui::Modifiers::NONE)
             )
         });
-        let consumed = i.consume_key(egui::Modifiers::NONE, egui::Key::Space);
+        let consumed = i.consume_key(egui::Modifiers::NONE, key);
         fresh && consumed
     })
 }

@@ -14,7 +14,7 @@ tempfile.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
-egui_kittest.workspace = true
+egui_kittest = { workspace = true, features = ["eframe"] }
 ground-core = { path = "../ground-core", features = ["test-support"] }
 
 [lints]

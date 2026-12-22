@@ -7,16 +7,30 @@ use tokio::time::timeout;
 
 const WAIT: Duration = Duration::from_secs(2);
 
+/// The watchdog timeout is well above the 20 ms heartbeats, so a busy test machine does not
+/// fire it; `watchdog_config` is for the tests of the watchdog itself.
 fn config() -> ControllerConfig {
     ControllerConfig {
-        heartbeat_timeout: Duration::from_millis(100),
+        heartbeat_timeout: Duration::from_millis(300),
         stop_retry_backoff: Duration::from_millis(20),
         ..ControllerConfig::default()
     }
 }
 
+/// A 100 ms watchdog, for timing it.
+fn watchdog_config() -> ControllerConfig {
+    ControllerConfig {
+        heartbeat_timeout: Duration::from_millis(100),
+        ..config()
+    }
+}
+
 fn spawn() -> ControllerHandle {
-    ControllerHandle::spawn(&tokio::runtime::Handle::current(), config())
+    spawn_with(config())
+}
+
+fn spawn_with(config: ControllerConfig) -> ControllerHandle {
+    ControllerHandle::spawn(&tokio::runtime::Handle::current(), config)
 }
 
 /// A UDP port that was free a moment ago, for the controller to bind telemetry on.
@@ -59,7 +73,11 @@ async fn connect(controller: &ControllerHandle, listener: &TcpListener, port: u1
 }
 
 async fn connected() -> (ControllerHandle, Fake, u16) {
-    let controller = spawn();
+    connected_with(config()).await
+}
+
+async fn connected_with(config: ControllerConfig) -> (ControllerHandle, Fake, u16) {
+    let controller = spawn_with(config);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = free_udp_port();
     let fake = connect(&controller, &listener, port).await;
@@ -382,14 +400,18 @@ mod jog {
 
     /// Connected, with telemetry in `mode` (setpoint az 10, el 20) received.
     async fn ready(mode: Mode) -> (ControllerHandle, Fake, u16) {
-        let (controller, fake, port) = connected().await;
+        ready_with(mode, config()).await
+    }
+
+    async fn ready_with(mode: Mode, config: ControllerConfig) -> (ControllerHandle, Fake, u16) {
+        let (controller, fake, port) = connected_with(config).await;
         send_telemetry_to(port, telemetry(mode, 1_000_000, Some((10.0, 20.0)))).await;
         wait_snapshot(&controller, |s| s.telemetry.is_some()).await;
         (controller, fake, port)
     }
 
     /// Presses AzPlus and accepts its rate.
-    async fn hold_az_plus(controller: &ControllerHandle, fake: &mut Fake) {
+    pub(super) async fn hold_az_plus(controller: &ControllerHandle, fake: &mut Fake) {
         controller.send(Intent::JogPressed(Dir::AzPlus));
         assert_eq!(rate(&next(fake).await), Some((2.0, 0.0)));
         fake.accept().await;
@@ -458,7 +480,7 @@ mod jog {
 
     #[tokio::test]
     async fn heartbeat_gap_stops_the_jog() {
-        let (controller, mut fake, _) = ready(Mode::Hold).await;
+        let (controller, mut fake, _) = ready_with(Mode::Hold, watchdog_config()).await;
         let alive = alive(&controller);
         hold_az_plus(&controller, &mut fake).await;
         // Heartbeats keep the jog going well past the timeout.
@@ -485,7 +507,7 @@ mod jog {
 
     #[tokio::test]
     async fn no_watchdog_stop_without_a_held_jog() {
-        let (_controller, mut fake, _) = ready(Mode::Hold).await;
+        let (_controller, mut fake, _) = ready_with(Mode::Hold, watchdog_config()).await;
         fake.expect_no_command(Duration::from_millis(300)).await;
     }
 
@@ -699,6 +721,95 @@ mod jog {
         fake.expect_no_command(Duration::from_millis(100)).await;
     }
 
+    /// Holds az +, releases it and has the telescope reject the stop as Busy: the stop is
+    /// being retried and STOP NOT CONFIRMED shows.
+    pub(super) async fn jog_then_unconfirmed_stop(controller: &ControllerHandle, fake: &mut Fake) {
+        hold_az_plus(controller, fake).await;
+        controller.send(Intent::JogReleased(Dir::AzPlus));
+        assert!(is_manual_stop(&next(fake).await));
+        fake.reject(RejectReason::Busy).await;
+        wait_snapshot(controller, |s| s.stop_unconfirmed.is_some()).await;
+    }
+
+    /// `intent` (a `what`) is refused while the stop is unconfirmed: only the stop goes on
+    /// being sent, and STOP NOT CONFIRMED shows until the telescope accepts it.
+    pub(super) async fn refused_until_the_stop_is_confirmed(
+        controller: &ControllerHandle,
+        fake: &mut Fake,
+        intent: Intent,
+        what: &str,
+    ) {
+        controller.send(intent);
+        let refusal = format!("stop not confirmed yet — {what} refused");
+        let snapshot = wait_snapshot(controller, |s| logged_text(s, &refusal)).await;
+        assert!(snapshot.stop_unconfirmed.is_some());
+        for _ in 0..2 {
+            let command = next(fake).await;
+            assert!(is_manual_stop(&command), "{command:?}");
+            fake.reject(RejectReason::Busy).await;
+        }
+        assert!(controller.snapshot().borrow().stop_unconfirmed.is_some());
+        let command = next(fake).await;
+        assert!(is_manual_stop(&command), "{command:?}");
+        fake.accept().await;
+        wait_snapshot(controller, |s| s.stop_unconfirmed.is_none()).await;
+        fake.expect_no_command(Duration::from_millis(150)).await;
+    }
+
+    #[tokio::test]
+    async fn go_to_is_refused_while_a_stop_is_unconfirmed() {
+        let (controller, mut fake, _) = ready(Mode::Manual).await;
+        let _alive = alive(&controller);
+        jog_then_unconfirmed_stop(&controller, &mut fake).await;
+        let go_to = Intent::GoTo {
+            az_deg: 50.0,
+            el_deg: 30.0,
+        };
+        refused_until_the_stop_is_confirmed(&controller, &mut fake, go_to, "go-to").await;
+        assert_eq!(controller.snapshot().borrow().jog.step_target, None);
+    }
+
+    #[tokio::test]
+    async fn step_is_refused_while_a_stop_is_unconfirmed() {
+        let (controller, mut fake, _) = ready(Mode::Manual).await;
+        let _alive = alive(&controller);
+        jog_then_unconfirmed_stop(&controller, &mut fake).await;
+        controller.send(Intent::JogMode(JogMode::Step));
+        let step = Intent::Step(Dir::AzPlus);
+        refused_until_the_stop_is_confirmed(&controller, &mut fake, step, "step").await;
+        assert_eq!(controller.snapshot().borrow().jog.step_target, None);
+    }
+
+    #[tokio::test]
+    async fn a_failed_go_to_after_a_manual_move_stops() {
+        let (controller, mut fake, _) = ready(Mode::Manual).await;
+        controller.send(Intent::GoTo {
+            az_deg: 11.0,
+            el_deg: 20.0,
+        });
+        assert_eq!(go_to(&next(&mut fake).await), Some((11.0, 20.0)));
+        fake.accept().await;
+        // The mount may still be on its way: a rejected go-to must not leave it moving.
+        controller.send(Intent::GoTo {
+            az_deg: 12.0,
+            el_deg: 20.0,
+        });
+        assert_eq!(go_to(&next(&mut fake).await), Some((12.0, 20.0)));
+        fake.reject(RejectReason::Busy).await;
+        let command = next(&mut fake).await;
+        assert!(is_manual_stop(&command), "{command:?}");
+        fake.reject(RejectReason::Busy).await;
+        // Retried until accepted.
+        let command = next(&mut fake).await;
+        assert!(is_manual_stop(&command), "{command:?}");
+        fake.accept().await;
+        wait_snapshot(&controller, |s| {
+            s.stop_unconfirmed.is_none() && logged_text(s, "stop accepted")
+        })
+        .await;
+        fake.expect_no_command(Duration::from_millis(150)).await;
+    }
+
     #[tokio::test]
     async fn move_in_fault_is_sent_and_rejection_shown() {
         let (controller, mut fake, _) = ready(Mode::Fault).await;
@@ -719,7 +830,10 @@ mod jog {
 }
 
 mod track {
-    use super::jog::{alive, is_manual_stop, logged_text, rate};
+    use super::jog::{
+        alive, hold_az_plus, is_manual_stop, jog_then_unconfirmed_stop, logged_text, rate,
+        refused_until_the_stop_is_confirmed,
+    };
     use super::*;
     use ground_core::tracker::{TrackEnd, TrackPhase};
     use starfinder_proto::{AxisState, ManualMove, TrajectoryPoint, manual_move};
@@ -932,6 +1046,54 @@ mod track {
         assert_eq!(snapshot.last_track_end, None);
     }
 
+    fn sweep() -> Intent {
+        Intent::TrackSweep {
+            az_rate_dps: 1.0,
+            el_rate_dps: 0.0,
+            duration: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn track_sweep_is_refused_while_a_stop_is_unconfirmed() {
+        let (controller, mut fake, _) = ready().await;
+        let _alive = alive(&controller);
+        jog_then_unconfirmed_stop(&controller, &mut fake).await;
+        refused_until_the_stop_is_confirmed(&controller, &mut fake, sweep(), "track").await;
+        assert_eq!(controller.snapshot().borrow().track, None);
+    }
+
+    #[tokio::test]
+    async fn a_failed_track_start_after_a_rate_jog_stops() {
+        let (controller, mut fake, _) = ready().await;
+        let _alive = alive(&controller);
+        hold_az_plus(&controller, &mut fake).await;
+        // Released and a sweep asked for in one go: the sweep replaces the stop, which may
+        // never have been sent.
+        controller.send(Intent::JogReleased(Dir::AzPlus));
+        controller.send(sweep());
+        let mut command = next(&mut fake).await;
+        if is_manual_stop(&command) {
+            fake.accept().await;
+            command = next(&mut fake).await;
+        }
+        // The start's clearing abort is refused: the jog may still drive the mount.
+        assert!(is_abort(&command), "{command:?}");
+        fake.reject(RejectReason::Busy).await;
+        // A stop follows: manual, or an abort if the stop before was accepted after all.
+        let command = next(&mut fake).await;
+        assert!(
+            is_manual_stop(&command) || is_abort(&command),
+            "{command:?}"
+        );
+        fake.accept().await;
+        wait_snapshot(&controller, |s| {
+            s.track.is_none() && logged_text(s, "track not started")
+        })
+        .await;
+        fake.expect_no_command(Duration::from_millis(150)).await;
+    }
+
     #[tokio::test]
     async fn step_target_resets_after_the_apps_track_ends() {
         use starfinder_proto::manual_move::Move;
@@ -1134,6 +1296,34 @@ mod track {
             let offset = new[3 + i] - continued;
             assert!((offset - 0.5).abs() < 1e-3, "offset {offset}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_nudge_without_a_clear_answer_is_taken_as_applied() {
+        use starfinder_proto::{HelloReply, response};
+        let (controller, mut fake, _) = ready().await;
+        start_sweep(&controller, &mut fake).await;
+        controller.send(Intent::Nudge {
+            daz_deg: 0.5,
+            del_deg: 0.0,
+        });
+        let command = next(&mut fake).await;
+        assert!(appended(&command).is_some(), "{command:?}");
+        // An answer the session cannot read: the splice may have been applied.
+        fake.reply(response::Result::Hello(HelloReply::default()))
+            .await;
+        let snapshot = wait_snapshot(&controller, |s| {
+            logged_text(s, "nudge may have been applied")
+        })
+        .await;
+        let entry = snapshot
+            .log
+            .iter()
+            .find(|e| e.text.contains("nudge may have been applied"))
+            .unwrap();
+        assert_eq!(entry.kind, LogKind::Warning);
+        assert!(entry.text.contains("offset az +0.500"), "{}", entry.text);
+        assert!(!logged_text(&snapshot, "not accepted"));
     }
 
     #[tokio::test]

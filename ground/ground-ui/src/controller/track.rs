@@ -56,6 +56,9 @@ pub(super) struct Track {
     since_us: u64,
     /// A stop or a move is ending the track: no more nudges.
     stopping: bool,
+    /// A manual move of this app may have been in effect when the start was asked for: a
+    /// start that fails (or is cancelled other than by a stop) stops the mount.
+    was_moving: bool,
 }
 
 impl Track {
@@ -97,11 +100,14 @@ pub(super) enum TrackEvent {
     /// The start was cancelled (by a stop, or the session closing) before it finished.
     Cancelled { id: u64 },
     /// The tracker follows `base` plus `offset` from about telescope time `at_us` (when
-    /// the splice was accepted; `None` without time sync).
+    /// the splice was accepted; `None` without time sync). `uncertain` holds the error of a
+    /// splice that got no clear answer (a timeout, say): it may have been applied, so it is
+    /// taken as applied rather than silently undone.
     NudgeAccepted {
         id: u64,
         offset: AxisTarget,
         at_us: Option<u64>,
+        uncertain: Option<String>,
     },
     /// The nudge by (`daz_deg`, `del_deg`) was not taken: the offset stays as it was.
     NudgeFailed {
@@ -115,6 +121,12 @@ pub(super) enum TrackEvent {
 /// The telescope refused the request.
 pub(super) fn rejected(error: &TrackError) -> bool {
     matches!(error, TrackError::Session(SessionError::Rejected { .. }))
+}
+
+/// The request may have reached the telescope and been carried out: a session error that
+/// is not an explicit rejection (a timeout, a garbled answer, the link closing).
+fn maybe_applied(error: &TrackError) -> bool {
+    matches!(error, TrackError::Session(error) if !matches!(error, SessionError::Rejected { .. }))
 }
 
 type Events = mpsc::UnboundedSender<(u64, MotionEvent)>;
@@ -184,7 +196,10 @@ impl Controller {
             self.log(LogKind::Warning, "track: not a number");
             return;
         }
-        if !self.connected_for("track") || self.jog_held_for("track") {
+        if !self.connected_for("track")
+            || self.jog_held_for("track")
+            || self.stop_pending_for("track")
+        {
             return;
         }
         if self.track.is_some() {
@@ -230,6 +245,7 @@ impl Controller {
             })),
             since_us: estimate.to_telescope_us(now),
             stopping: false,
+            was_moving: self.manual_moved,
         });
         self.series_dirty = true;
         let lasting = match duration {
@@ -244,12 +260,6 @@ impl Controller {
                 start.az_deg, start.el_deg
             ),
         );
-        if self.stop_unconfirmed.take().is_some() {
-            self.log(
-                LogKind::Info,
-                "the unconfirmed stop is replaced by this track",
-            );
-        }
         let slot = self.tracker.clone();
         let events = self.events.clone();
         self.spawn_motion(false, move |generation| {
@@ -318,12 +328,23 @@ impl Controller {
                 az_deg: before.az_deg + daz_deg,
                 el_deg: before.el_deg + del_deg,
             };
-            let event = match tracker.replace_path(Arc::new(Offset(base, offset))).await {
-                Ok(()) => {
+            let result = tracker.replace_path(Arc::new(Offset(base, offset))).await;
+            let event = match result {
+                Ok(()) => Ok(None),
+                Err(error) if maybe_applied(&error) => Ok(Some(error.to_string())),
+                Err(error) => Err(error),
+            };
+            let event = match event {
+                Ok(uncertain) => {
                     *accepted.lock().unwrap() = offset;
                     let estimate = session.state().borrow().time_sync;
                     let at_us = estimate.map(|e| e.to_telescope_us(SystemTime::now()));
-                    TrackEvent::NudgeAccepted { id, offset, at_us }
+                    TrackEvent::NudgeAccepted {
+                        id,
+                        offset,
+                        at_us,
+                        uncertain,
+                    }
                 }
                 Err(error) => TrackEvent::NudgeFailed {
                     daz_deg,
@@ -336,7 +357,8 @@ impl Controller {
         });
     }
 
-    pub(super) fn track_event(&mut self, event: TrackEvent) {
+    /// `generation` is the motion task's that sent `event`.
+    pub(super) fn track_event(&mut self, generation: u64, event: TrackEvent) {
         let current = |track: &Option<Track>, id: u64| {
             track
                 .as_ref()
@@ -372,24 +394,42 @@ impl Controller {
                 rejected,
             } => {
                 if current(&self.track, id) {
-                    self.track = None;
-                    self.series_dirty = true;
                     let kind = if rejected {
                         LogKind::Rejected
                     } else {
                         LogKind::Warning
                     };
                     self.log(kind, format!("track not started: {error}"));
+                    self.track_start_ended(generation);
                 }
             }
             TrackEvent::Cancelled { id } => {
                 if current(&self.track, id) {
-                    self.track = None;
-                    self.series_dirty = true;
                     self.log(LogKind::Info, "track start cancelled");
+                    self.track_start_ended(generation);
                 }
             }
-            TrackEvent::NudgeAccepted { id, offset, at_us } => {
+            TrackEvent::NudgeAccepted {
+                id,
+                offset,
+                at_us,
+                uncertain,
+            } => {
+                let (az, el) = (offset.az_deg, offset.el_deg);
+                // Logged even if the track has ended meanwhile, as a failed splice ends it.
+                match uncertain {
+                    None => self.log(
+                        LogKind::Info,
+                        format!("nudge accepted: offset az {az:+.3} el {el:+.3} °"),
+                    ),
+                    Some(error) => self.log(
+                        LogKind::Warning,
+                        format!(
+                            "nudge may have been applied ({error}): taken as offset az \
+                             {az:+.3} el {el:+.3} °"
+                        ),
+                    ),
+                }
                 let Some(track) = self.track.as_ref().filter(|track| track.id == id) else {
                     return;
                 };
@@ -402,13 +442,6 @@ impl Controller {
                     until_us: None,
                 });
                 self.series_dirty = true;
-                self.log(
-                    LogKind::Info,
-                    format!(
-                        "nudge accepted: offset az {:+.3} el {:+.3} °",
-                        offset.az_deg, offset.el_deg
-                    ),
-                );
             }
             TrackEvent::NudgeFailed {
                 daz_deg,
@@ -426,6 +459,17 @@ impl Controller {
                     format!("nudge az {daz_deg:+.3} el {del_deg:+.3} ° not accepted: {error}"),
                 );
             }
+        }
+    }
+
+    /// The track start failed or was cancelled: the track goes. If the start was the latest
+    /// motion command (not cancelled by a stop or the session closing) and replaced a manual
+    /// move of this app, that move may still drive the mount: stop it.
+    fn track_start_ended(&mut self, generation: u64) {
+        let was_moving = self.track.take().is_some_and(|track| track.was_moving);
+        self.series_dirty = true;
+        if was_moving && generation == self.motion_generation {
+            self.stop();
         }
     }
 
