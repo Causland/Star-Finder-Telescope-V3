@@ -6,7 +6,7 @@ From "Moon" to servo PWM:
 
 ```text
 target name
-   │  Ephemeris (Skyfield)           ground
+   │  Ephemeris (pure Rust, D37)     ground
    ▼
 sky az/el at UTC instants, for GPS location
    │  Mount model                    ground
@@ -51,7 +51,7 @@ boundary, and is expected to change.
 - Accelerometer → mount tilt, and the elevation axis's true angle (gravity
   direction relative to the tube).
 - Magnetometer → heading of the azimuth axis zero, corrected by magnetic
-  declination for the GPS location (Skyfield/WMM data or a bundled table).
+  declination for the GPS location (the World Magnetic Model, compiled in).
 - Combined with the axis angles at the moment of the reading, this gives an offset
   (and tilt) for each axis.
 
@@ -85,6 +85,68 @@ Practices that keep the magnetometer usable:
   assembly with the IMU, so a slow 360° azimuth spin lets the ground station fit and
   remove their constant offset. Unlimited azimuth (D16) makes this a routine step.
 
+**Signs (D38).** A positive azimuth axis angle turns the tube clockwise seen from
+above, like sky azimuth (clockwise from true north); a positive elevation axis angle
+raises the tube. These are the simulator's frames; real hardware is made to match with
+each axis's `reversed` config.
+
+**Built (pointing slice, simulator only).** `ground-core::pointing` and the Pointing page
+of `ground-ui`:
+
+- **Orient** (`orient`): refused without a GPS fix, unless the telescope is in Hold (or
+  Manual with every output off), or while a track runs. It spins the azimuth axis
+  360° + 30° at 10 °/s, recording the magnetometer on every telemetry sample, and fits
+  the hard-iron bias to the circle the samples trace. It then stops, waits for Hold with
+  the az, el and focus outputs off, waits 2 s, and averages 20 successive readings that
+  agree within 0.01 g and 1.5 µT per component; a reading that disagrees, or outputs
+  coming on, starts the wait again. Whole procedure: 180 s at most. Stop, a fault, a
+  lost turn count or another client's move aborts it; every exit stops the mount, and
+  the orientation before it is kept.
+- **Model:** the base's heading, pitch and roll and the elevation axis offset, solved
+  exactly (no small-angle terms) from the fit and the quiet reading. Declination comes
+  from WMM2025 (degree 12, coefficients compiled in). The bias component along the
+  azimuth axis cannot be seen from one spin and is taken as 0; with the simulator's
+  bias and a 1.8° base tilt that leaves about 0.12° of heading error.
+- **Sky path** (`SkyPath`): the body's apparent place → model → axis angles, plus the
+  sync and the nudge. At the start the azimuth axis angle takes the turn nearest the
+  current one (a slew of at most half a turn); after that it is unwrapped along the
+  path, so it never reverses at north.
+- **Checks before a go-to** (`check_plan`, `plan_end`): the target must be at or above
+  the reachable elevation (`horizon_limit_deg` from `ConfigGet` + 2°), stay there at
+  least 5 minutes, and need no axis rate or acceleration above `max_rate_dps` /
+  `max_accel_dps2` over the next 10 minutes (1 s central differences, from 60 s on:
+  the slew is the telescope's). A refusal is shown as is. The path ends when the target
+  drops below the reachable elevation.
+- **Sync:** while following a body, the measured axis angles of the last second, once
+  every sample is within the axes' hold band (`hold_band_deg`, read at Orient) plus 0.2°
+  of its setpoint (0.6° in the geared scenario below), minus the model's at the window's
+  middle. The running path is replaced by
+  the synced one without stopping; the offset applies to every later go-to.
+- **Stale orientation:** a new session, a telescope reboot (time sync sees the clock go
+  back) or an `epoch` change on either axis discards the orientation and the sync and
+  stops a track that follows a body; Go and Sync stay disabled until Orient runs again.
+  Re-orienting clears the sync.
+
+**Acceptance in the simulator.** `ground-core/tests/pointing_sim.rs` runs Orient, go-to,
+sync and tracking against `telescope-sim` with a geared scenario: gear ratio 6:1 on az
+and el in both the sim's mount and the firmware config (an assumption: the real gear
+train is not built yet), a 0.4° hold band, a base pitched 1.5° and rolled −1° with a
+heading of 37°, the default hard-iron bias and noise, and the sim's declination set to
+the WMM value for its place and date (the test checks the pipeline, not the model's
+agreement with an arbitrary field). Measured:
+
+| Check | Criterion | Measured |
+| --- | --- | --- |
+| Planned pointing after Orient | 2° | 0.05–0.12° |
+| Planned pointing on a second target after a sync | 0.5° | 0.02–0.21° |
+| Truth while tracking 120 s | 0.5° + following band | ≤ 0.42° (band ≤ 0.45°) |
+
+"Planned pointing" is where the tube would point with the axes on their setpoints.
+While tracking, the setpoint moves slowly, so the firmware's hold band applies: an axis
+holds anywhere within 0.4° of it. A nudge smaller than the hold band therefore does
+nothing until nudges add up past the band, and then the axis jumps
+(`Axis::updateHold`).
+
 **Future replacements (not in V3):** two-star alignment; plate solving camera
 frames against a star catalog for automatic alignment and drift correction.
 Either drops in behind the same boundary.
@@ -101,22 +163,22 @@ clock.
   send and receive times on the laptop, the ground station estimates the offset
   NTP-style (midpoint of the round trip). On a direct Wi-Fi link this is good to a
   few milliseconds; repeated pings refine it and track drift.
-- Planning happens in UTC (Skyfield), then each instant is converted to telescope
-  clock before upload.
+- Planning happens in UTC (the ephemeris), then each instant is converted to
+  telescope clock before upload.
 - A telescope reboot resets its clock. The ground station detects the jump (clock
   went backwards or `Hello` reports a new boot) and re-syncs before uploading.
 
 **Where UTC comes from:** the laptop's system clock. If the laptop has been offline
 for a long time it may be off by seconds; when the GPS has a fix, the ground station
-compares GPS UTC (from telemetry) with laptop UTC, warns on a large difference, and
-can use GPS UTC instead.
+compares GPS UTC (from telemetry, advanced by the fix's age) with laptop UTC and the
+header warns when they differ by more than 2 s. It does not switch to GPS UTC.
 
 **Why this is precise enough:** sidereal motion is ~15 arcsec per second of time. A
 100 ms error is ~1.5 arcsec, far below the error of IMU orientation and servo
 gearing.
 
-The GPS fix matters for **position** (observer lat/lon/alt for Skyfield). Its time is
-a cross-check.
+The GPS fix matters for **position** (observer lat/lon/alt for the ephemeris). Its time
+is a cross-check.
 
 ## Trajectories
 

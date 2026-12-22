@@ -6,8 +6,9 @@ The laptop side of Star Finder: a Cargo workspace in Rust. See
 | Crate | Contents |
 | --- | --- |
 | [`proto/`](proto/) | `starfinder-proto`: Rust types generated from [`../proto`](../proto) at build time |
-| [`ground-core/`](ground-core/) | The session with the telescope: command link, idle pings, time sync, telemetry; `Session::track` follows a path with a rolling trajectory |
-| [`ground-ui/`](ground-ui/) | `ground-ui`: the egui app (Overview, Motion, Telemetry, Log) over a controller that owns the session |
+| [`ephemeris/`](ephemeris/) | Apparent az/el of the Moon and the bright planets, pure Rust (Meeus series), within 1′ of Skyfield over 2000–2100 |
+| [`ground-core/`](ground-core/) | The session with the telescope: command link, idle pings, time sync, telemetry; `Session::track` follows a path with a rolling trajectory; `pointing`: Orient, the IMU mount model, sky paths, plan checks and the sync |
+| [`ground-ui/`](ground-ui/) | `ground-ui`: the egui app (Overview, Pointing, Motion, Telemetry, Log) over a controller that owns the session |
 
 ## Prerequisites
 
@@ -34,6 +35,11 @@ The simulator is found at `TELESCOPE_SIM`, else `telescope/build/host/sim/telesc
 build it with the command above. Space stops motion from any page unless a text field has
 focus; Esc stops it always. Arrow keys jog on the Motion page. A held jog also stops by itself if the UI sends no heartbeat for 250 ms.
 
+To point at a body: on the Pointing page, **Orient** (a full azimuth turn and a quiet IMU
+reading, about a minute; needs a GPS fix), then **Go** on a target. Centre it with the
+Motion page's nudges, then **Sync on** it: later targets start from the corrected model.
+A telescope reboot or a lost axis turn count discards the orientation; Orient again.
+
 ## Checks
 
 Run from `ground/`; CI runs the same three:
@@ -44,8 +50,12 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-`cargo test` includes `ground-core/tests/sim.rs` and `ground-core/tests/tracker_sim.rs`,
-which start `telescope-sim` for each test. The simulator is found at
+`cargo test` includes `ground-core/tests/sim.rs`, `ground-core/tests/tracker_sim.rs`,
+`ground-core/tests/pointing_sim.rs` and `ground-ui/tests/controller_sim.rs`, which start
+`telescope-sim` for each test. `pointing_sim.rs` runs a geared scenario (gear ratio 6:1
+on az and el, an assumption until the gear train is built; a 0.4° hold band; a tilted
+base) and checks Orient, go-to, sync and tracking against the simulator's truth; it takes
+a few minutes. The simulator is found at
 `telescope/build/host/sim/telescope-sim`, or at the path in `TELESCOPE_SIM`. Without it
 those tests fail with the build command; they never skip.
 

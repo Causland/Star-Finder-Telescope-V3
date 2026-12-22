@@ -32,6 +32,7 @@ review; change freely.
 - **Why:** mature, accurate, offline-capable library; data volumes are tiny so
   in-process is simplest; the boundary keeps a pure-Rust path open.
 - **Cost:** must bundle a Python runtime, `skyfield`, `numpy`, and data files.
+- **Amended by D37:** V3 uses a pure-Rust ephemeris; Skyfield is deferred.
 
 ### D4. Rough IMU orientation as the initial mount model — Decided
 
@@ -406,3 +407,30 @@ review; change freely.
   clear (moves the mount); a separate clear command.
 - **Why:** the ground station needs a safe way to drop stale points that moves nothing
   and adds no wire command.
+
+### D37. Pure-Rust ephemeris for V3, Skyfield deferred — Decided
+
+- **Chosen:** the `ephemeris` crate computes topocentric apparent az/el in Rust from
+  Meeus's *Astronomical Algorithms*: the truncated ELP-2000/82 lunar series, truncated
+  VSOP87D for the planets, ΔT, nutation, aberration, parallax and Saemundsson's
+  refraction. Targets: Moon, Mercury, Venus, Mars, Jupiter, Saturn. No Python and no
+  data files, at build or run time. Amends D3.
+- **Considered:** Skyfield through PyO3 (D3): every build machine and CI would need
+  Python, `skyfield`, `numpy` and a JPL file, and embedding Python is the hardest
+  part of packaging. A Skyfield sidecar (rejected in D3).
+- **Why:** these targets need about an arcminute, and the mount model is good to
+  degrees, the sync to about 0.5°, so Skyfield's accuracy would go unused. The crate
+  is checked against Skyfield (DE440s) within 1′ over 2000–2100, from a reference
+  table generated once and committed (`ephemeris/tools/make_reference.py`, not run in
+  CI). Skyfield (stars, satellites) can return behind the same `Ephemeris` trait.
+
+### D38. Azimuth axis positive turns the tube clockwise from above — Proposed
+
+- **Chosen:** a positive azimuth axis angle turns the tube clockwise seen from above,
+  the same sense as sky azimuth (clockwise from true north); elevation positive raises
+  the tube. These are the simulator's frames (`telescope/host/sim/include/sim/imu.hpp`),
+  and the mount model uses them.
+- **Considered:** counter-clockwise positive; leaving the sign to each mount.
+- **Why:** the docs left the sign open, and the pointing slice needs one. Matching
+  sky azimuth keeps the model simple. On real hardware the axis is made to match with
+  the firmware's per-axis `reversed` config.

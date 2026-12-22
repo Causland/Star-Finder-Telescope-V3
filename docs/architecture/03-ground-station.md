@@ -1,9 +1,8 @@
 # 03 — Ground Station
 
 A native desktop application for the laptop at the telescope. Rust, with an
-[egui](https://github.com/emilk/egui) (eframe) UI. Sky positions come from
-[Skyfield](https://rhodesmill.org/skyfield/) embedded through
-[PyO3](https://pyo3.rs). Runs fully offline.
+[egui](https://github.com/emilk/egui) (eframe) UI. Sky positions come from a pure-Rust
+ephemeris (Meeus series, D37). Runs fully offline.
 
 ![Ground station structure](diagrams/ground-station.svg)
 
@@ -11,9 +10,9 @@ A native desktop application for the laptop at the telescope. Rust, with an
 
 - **One native binary, one primary language.** Replaces V2's Dash + Quart + websocket
   bridge. egui redraws every frame, which suits live telemetry plots and camera frames.
-- **Skyfield for astronomy.** Mature, accurate, offline once its data files are
-  bundled. Embedded in-process, not a sidecar. Only the `ephemeris` crate knows Python
-  exists, so a pure-Rust replacement remains possible.
+- **A pure-Rust ephemeris.** The Moon and the bright planets to about an arcminute,
+  with no Python and no data files (D37, amending D3). Everything goes through the
+  `Ephemeris` trait, so Skyfield can return later for stars or satellites.
 - **Headless core.** All logic lives in `ground-core`; the UI is a thin shell. This is
   what makes end-to-end testing against the simulator possible.
 
@@ -22,7 +21,7 @@ A native desktop application for the laptop at the telescope. Rust, with an
 | Crate | Contents |
 | --- | --- |
 | `proto` (generated) | Package `starfinder-proto`: Rust types generated from `proto/*.proto` with `prost` (compiled by `protox`, so no `protoc` is needed) |
-| `ephemeris` | The `Ephemeris` boundary and its Skyfield/PyO3 implementation |
+| `ephemeris` | The `Ephemeris` boundary and its Meeus implementation (`Meeus`); when a body sinks below an elevation (`events::next_below`) |
 | `ground-core` | Session, link, time sync, mount model, planner, telemetry store, camera, focus, config, OTA, logs. No UI dependencies. |
 | `ground-ui` | egui application: panels, plots, camera view, controls. Depends on `ground-core`. Produces the executable. |
 
@@ -103,12 +102,26 @@ the egui thread only renders a `Snapshot` (published on a `watch` channel) and s
 snapshot and page state in, intents out.
 
 - **Window**: a header on every page (connection fields and Connect/Disconnect, Start
-  simulator, mode, a Stop button) above a tab bar: Overview, Motion, Telemetry, Log.
+  simulator, mode, orientation state, a GPS-vs-laptop UTC warning, a Stop button) above a
+  tab bar: Overview, Pointing, Motion, Telemetry, Log.
 - **Overview**: status, small az/el plots, the track and the last log lines.
 - **Motion**: rate or step jogs (a Rate/Step toggle), go-to, a test sweep and a nudge, with
   az/el plots of path, setpoint, measured angle and error. Arrow keys jog while the Motion
-  page is shown: up and down for el, right for az +, left for az −. The az sign
-  convention is still open, so the buttons are labelled `az +` and `az −`.
+  page is shown: up and down for el, right for az +, left for az −. Az + turns the tube
+  clockwise seen from above (D38).
+- **Pointing**: the orientation (heading, tilt, bias fit residual, when) and **Orient**;
+  the targets (Moon, Mercury, Venus, Mars, Jupiter, Saturn) with their az/el from the GPS
+  fix, refreshed every second, and a **Go** for each, greyed below the reachable
+  elevation; the sync offsets with **Sync on *body*** and **Clear sync**. Go goes to the
+  body and follows it until it sets, as a track: the Motion page's plots and nudges work
+  on it as on a sweep. Sync replaces the running path with the synced one; the nudges
+  are then in the sync and start again from zero. A button the controller would refuse
+  is greyed and its hover says why. Orient is refused without a fix, while a jog is held,
+  a stop is unconfirmed or a track runs; Go without an orientation, while a track runs
+  (Stop first), or when the plan check refuses (its text shown as is) or the body sets
+  within 5 minutes; Sync unless the axes have settled. While Orient runs every move is
+  refused, and Stop cancels it (the mount is stopped). Orient's limits come from a
+  `ConfigGet` at its start and are kept until the next Orient.
 - **Telemetry**: every field of the latest telemetry (uptime, mode, fault, axes, trajectory, GPS,
   IMU, system, link stats), the time sync estimate and the session counters. **Log**: the controller's log, newest first,
   filtered by kind (info, command, rejected, warning).
@@ -129,12 +142,20 @@ snapshot and page state in, intents out.
   fields are left as they were. It finds the binary at `TELESCOPE_SIM`, else `telescope/build/host/sim/telescope-sim`, and
   names the build command when it is missing.
 
+- **Pointing** (`ground-core::pointing`, design and figures in
+  [05](05-pointing-and-time.md#mount-model)): `orient` (spin, hard-iron fit, quiet
+  reading, solve the base's orientation), `declination_deg` (WMM2025), `SkyPath` (a body
+  in axis angles, with the sync and the nudge), `check_plan` / `plan_end` (reachable
+  elevation, axis rates and accelerations from `ConfigGet`), `settled_axes` and
+  `sync_offset`. Tested against a geared `telescope-sim` in
+  `ground-core/tests/pointing_sim.rs`.
+
 Known limits: telemetry bursts can be coalesced by the session's `watch` channel, which
 leaves holes in the plotted history; a nudge's boundary is plotted at the time the
 nudge was accepted, not when the path splice takes effect.
 
-Not built yet: telescope log forwarding and live-view receivers, reconnect, and every module from the mount
-model on (the tracker follows paths it is given).
+Not built yet: telescope log forwarding and live-view receivers, reconnect, camera,
+focus, config, OTA and logs.
 
 ## Duties that follow from the firmware design
 
@@ -168,41 +189,34 @@ few duties on the ground station:
 ## Ephemeris boundary
 
 ```text
-trait Ephemeris {
-    fn targets(&self) -> ...;                              // what can be tracked
-    fn track(&self, target, observer: Location,
-             utc_start, utc_end, step) -> Vec<(Utc, Az, El)>;
+trait Ephemeris: Send + Sync {
+    fn topocentric(&self, body: Body, utc: SystemTime, observer: &Observer) -> Horizontal;
+    fn apparent(&self, body: Body, utc: SystemTime, observer: &Observer) -> Horizontal;
 }
 ```
 
-Shape only; exact signatures are an implementation decision. Inputs are a target, an
-observer location (from GPS), and a UTC time range; output is topocentric az/el
-samples. Nothing about the telescope or mount crosses this boundary.
+`topocentric` is the airless place, `apparent` adds refraction; azimuth is clockwise from
+true north. A body is one of Moon, Mercury, Venus, Mars, Jupiter, Saturn; the observer is
+the GPS location. Nothing about the telescope or mount crosses this boundary.
 
-Skyfield implementation:
+The `Meeus` implementation (D37): truncated ELP-2000/82 for the Moon, truncated VSOP87D
+for the planets, ΔT, nutation, aberration, topocentric parallax and Saemundsson's
+refraction, with UTC taken as UT1. It is within 1′ of Skyfield (DE440s) over
+2000–2100, checked against a committed reference table (`ephemeris/tests/reference.rs`;
+the table is made once by `ephemeris/tools/make_reference.py`, not in CI).
 
-- Embeds a Python interpreter via PyO3; calls a small bundled Python module.
-- Returns samples as NumPy arrays read zero-copy through the `numpy` crate.
-- Covers Sun, Moon, planets (JPL `de421.bsp`), catalog stars (Hipparcos), and
-  optionally satellites (TLE files, if loaded while online).
+A Skyfield implementation (PyO3, JPL ephemeris files, Hipparcos stars, satellites from
+TLEs) can come later behind the same trait.
 
 ## Packaging (offline)
 
-The installed app ships:
+The installed app is the Rust executable alone: the ephemeris and the magnetic model
+are compiled in. No network access is needed at runtime beyond the telescope's access
+point.
 
-- The Rust executable.
-- A self-contained Python runtime (e.g. `python-build-standalone`) with pinned
-  `skyfield` + `numpy`.
-- Skyfield data: `de421.bsp` (~17 MB), Hipparcos catalog, leap-second/Earth
-  orientation files.
-
-No network access is needed at runtime beyond the telescope's access point. Skyfield
-must be set up so it never tries to download (e.g. its built-in timescale data rather
-than fetching leap-second or Earth-orientation files).
-
-**Risk:** embedding Python (linking `libpython`, `PYTHONHOME`, relocatable paths) is
-the fiddliest part of packaging. Prototype the packaged binary running Skyfield
-offline early, not at the end.
+If Skyfield returns (D3), the app would also ship a self-contained Python runtime with
+pinned `skyfield` and `numpy` and its data files, set up never to download; embedding
+Python is then the fiddliest part of packaging.
 
 ## UI (outline)
 
