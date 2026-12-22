@@ -6,7 +6,7 @@
 //! even when a text field took focus while it was held.
 
 use super::{live, plots, track_grid, track_running, value};
-use crate::controller::{Dir, Intent, JogMode, JogView, Snapshot};
+use crate::controller::{Dir, Intent, JogMode, JogView, OrientationView, Snapshot};
 use eframe::egui::{self, RichText};
 use std::time::Duration;
 
@@ -79,10 +79,20 @@ const STEP_PRESETS: [f64; 4] = [0.1, 1.0, 5.0, 10.0];
 
 pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut MotionState) -> Vec<Intent> {
     let mut intents = Vec::new();
-    // Step, go-to and sweep are refused by the controller while a rate jog is held, or a
-    // stop is not confirmed yet (STOP NOT CONFIRMED).
+    // Step, go-to and sweep are refused by the controller while a rate jog is held, a
+    // stop is not confirmed yet (STOP NOT CONFIRMED) or Orient runs; a rate jog while
+    // Orient runs.
     let jog_held = !snapshot.jog.held.is_empty() || state.holding();
-    let moves_blocked = jog_held || snapshot.stop_unconfirmed.is_some();
+    let orienting = matches!(snapshot.pointing.orientation, OrientationView::Orienting(_))
+        .then_some("Orient is running");
+    let moves = if jog_held {
+        Some("release the jog first")
+    } else if snapshot.stop_unconfirmed.is_some() {
+        Some("stop not confirmed yet")
+    } else {
+        orienting
+    };
+    let moves_blocked = moves.is_some();
     if state.buttons_latched && !ui.input(|i| i.pointer.any_down()) {
         state.buttons_latched = false;
     }
@@ -97,7 +107,8 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut MotionState) -> 
             egui::ScrollArea::vertical().show(ui, |ui| {
                 let held = Held {
                     jog: jog_held,
-                    moves_blocked,
+                    moves,
+                    orienting,
                 };
                 controls(ui, snapshot, state, held, buttons_live, &mut intents);
             });
@@ -155,8 +166,20 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut MotionState) -> 
 struct Held {
     /// A rate jog is held: no nudge.
     jog: bool,
-    /// A rate jog is held or a stop is not confirmed: no step, go-to or sweep.
-    moves_blocked: bool,
+    /// Why no step, go-to or sweep, if so: a rate jog held, a stop not confirmed or Orient
+    /// running.
+    moves: Option<&'static str>,
+    /// Orient is running: no rate jog either.
+    orienting: Option<&'static str>,
+}
+
+/// A button, greyed with `blocked` as its hover when that is set.
+fn button(ui: &mut egui::Ui, button: egui::Button, blocked: Option<&str>) -> egui::Response {
+    let response = ui.add_enabled(blocked.is_none(), button);
+    match blocked {
+        Some(reason) => response.on_disabled_hover_text(reason),
+        None => response,
+    }
 }
 
 /// Arrow key presses (not repeats) and releases this frame; no step while `moves_blocked`.
@@ -279,9 +302,7 @@ fn controls(
             for row in cells {
                 for cell in row {
                     match cell {
-                        Some(dir) => {
-                            jog_button(ui, dir, state, held.moves_blocked, buttons_live, intents)
-                        }
+                        Some(dir) => jog_button(ui, dir, state, held, buttons_live, intents),
                         None => {
                             ui.label("");
                         }
@@ -355,10 +376,7 @@ fn controls(
                 .speed(0.1)
                 .suffix(" °"),
         );
-        if ui
-            .add_enabled(!held.moves_blocked, egui::Button::new("Go"))
-            .clicked()
-        {
+        if button(ui, egui::Button::new("Go"), held.moves).clicked() {
             intents.push(Intent::GoTo {
                 az_deg: wrap_az(state.goto_az),
                 el_deg: state.goto_el,
@@ -396,10 +414,7 @@ fn controls(
         );
         ui.checkbox(&mut state.sweep_until_stopped, "until stopped");
     });
-    if ui
-        .add_enabled(!held.moves_blocked, egui::Button::new("Start sweep"))
-        .clicked()
-    {
+    if button(ui, egui::Button::new("Start sweep"), held.moves).clicked() {
         intents.push(Intent::TrackSweep {
             az_rate_dps: state.sweep_az_dps,
             el_rate_dps: state.sweep_el_dps,
@@ -439,12 +454,13 @@ fn controls(
     });
 }
 
-/// One arrow button: held in Rate mode, clicked in Step mode (not while `moves_blocked`).
+/// One arrow button: held in Rate mode (not while Orient runs), clicked in Step mode (not
+/// while `held.moves`).
 fn jog_button(
     ui: &mut egui::Ui,
     dir: Dir,
     state: &mut MotionState,
-    moves_blocked: bool,
+    held: Held,
     buttons_live: bool,
     intents: &mut Vec<Intent>,
 ) {
@@ -453,13 +469,13 @@ fn jog_button(
         .selected(state.sent.contains(&dir));
     match state.mode {
         JogMode::Rate => {
-            let response = ui.add(button);
+            let response = self::button(ui, button, held.orienting);
             if buttons_live && response.is_pointer_button_down_on() {
                 state.buttons.push(dir);
             }
         }
         JogMode::Step => {
-            if ui.add_enabled(!moves_blocked, button).clicked() {
+            if self::button(ui, button, held.moves).clicked() {
                 intents.push(Intent::Step(dir));
             }
         }

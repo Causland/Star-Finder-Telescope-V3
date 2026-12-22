@@ -274,6 +274,35 @@ fn moves_are_greyed_while_a_stop_is_unconfirmed() {
 }
 
 #[test]
+fn moves_are_greyed_while_orient_runs() {
+    use ground_core::pointing::OrientPhase;
+    let mut snapshot = Snapshot::default();
+    snapshot.pointing.orientation =
+        OrientationView::Orienting(OrientPhase::Spinning { turned_deg: 90.0 });
+    let mut harness = motion_harness(snapshot);
+    harness.run();
+    assert!(disabled(&harness, "Go"));
+    assert!(disabled(&harness, "Start sweep"));
+    assert!(disabled(&harness, "az +"));
+    harness.get_by_label("Go").hover();
+    harness.run();
+    assert!(harness.query_by_label("Orient is running").is_some());
+    harness.get_by_label("Step").click();
+    harness.run();
+    assert!(disabled(&harness, "az +"));
+    harness.key_press(egui::Key::ArrowUp);
+    harness.run();
+    let intents = &harness.state().intents;
+    assert!(
+        !intents.iter().any(|intent| matches!(
+            intent,
+            Intent::Step(_) | Intent::GoTo { .. } | Intent::TrackSweep { .. }
+        )),
+        "{intents:?}"
+    );
+}
+
+#[test]
 fn go_to_azimuth_is_wrapped() {
     for (entered, sent) in [(370.0, 10.0), (-30.0, 330.0), (360.0, 0.0)] {
         let mut harness = motion_harness(Snapshot::default());

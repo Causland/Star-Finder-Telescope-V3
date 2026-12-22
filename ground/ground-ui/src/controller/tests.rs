@@ -1356,8 +1356,8 @@ mod track {
 }
 
 mod pointing {
-    use super::jog::{is_manual_stop, logged_text};
-    use super::track::{accept_splice, accept_track_start, telescope_now};
+    use super::jog::{alive, hold_az_plus, is_manual_stop, logged_text};
+    use super::track::{accept_splice, accept_track_start, appended, telescope_now};
     use super::*;
     use ephemeris::{Body, Ephemeris, Meeus, Observer};
     use ground_core::pointing::model::{HardIronFit, Orientation};
@@ -1670,20 +1670,24 @@ mod pointing {
         }
     }
 
+    /// Sends Trajectory telemetry settled on az 100.25 el 40.5, wherever the body is.
+    async fn settle(controller: &ControllerHandle, port: u16, observer: Observer) {
+        for _ in 0..6 {
+            let mut sample = fixed(telescope_now(controller), observer);
+            sample.mode = Mode::Trajectory as i32;
+            sample.az.as_mut().unwrap().setpoint_deg = Some(100.3);
+            sample.el.as_mut().unwrap().setpoint_deg = Some(40.4);
+            send(controller, port, sample).await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     #[tokio::test]
     async fn sync_on_settled_axes_replaces_the_path() {
         let site = site();
         let (controller, mut fake, port) = oriented_ready(site.observer, None).await;
         go_to_body(&controller, &mut fake, site.body).await;
-        // Settled on az 100.25 el 40.5, wherever the body is.
-        for _ in 0..6 {
-            let mut sample = fixed(telescope_now(&controller), site.observer);
-            sample.mode = Mode::Trajectory as i32;
-            sample.az.as_mut().unwrap().setpoint_deg = Some(100.3);
-            sample.el.as_mut().unwrap().setpoint_deg = Some(40.4);
-            send(&controller, port, sample).await;
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        settle(&controller, port, site.observer).await;
         controller.send(Intent::Sync);
         let splice = accept_splice(&mut fake).await;
         let snapshot = wait_snapshot(&controller, |s| s.pointing.sync.is_some()).await;
@@ -1776,5 +1780,68 @@ mod pointing {
         .await;
         assert!(!is_oriented(&snapshot), "{:?}", snapshot.pointing);
         assert_eq!(snapshot.pointing.sync, None);
+    }
+
+    #[tokio::test]
+    async fn clear_sync_wins_over_a_sync_still_being_applied() {
+        let site = site();
+        let (controller, mut fake, port) = oriented_ready(site.observer, None).await;
+        go_to_body(&controller, &mut fake, site.body).await;
+        settle(&controller, port, site.observer).await;
+        controller.send(Intent::Sync);
+        // The synced path's first append, not answered yet.
+        let command = next(&mut fake).await;
+        assert!(appended(&command).is_some(), "{command:?}");
+        controller.send(Intent::ClearSync);
+        wait_snapshot(&controller, |s| logged_text(s, "sync cleared")).await;
+        // The sync's splice, then the clear's.
+        fake.accept().await;
+        accept_splice(&mut fake).await;
+        let snapshot =
+            wait_snapshot(&controller, |s| logged_text(s, "following with no sync")).await;
+        assert_eq!(snapshot.pointing.sync, None);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(controller.snapshot().borrow().pointing.sync, None);
+    }
+
+    #[tokio::test]
+    async fn sync_refused_when_not_connected() {
+        let controller = spawn();
+        controller.send(Intent::Sync);
+        let snapshot = wait_snapshot(&controller, |s| logged_text(s, "sync: not connected")).await;
+        assert_eq!(snapshot.pointing.sync, None);
+    }
+
+    #[tokio::test]
+    async fn sync_refused_while_a_jog_is_held() {
+        let site = site();
+        let (controller, mut fake, _) = oriented_ready(site.observer, None).await;
+        let _alive = alive(&controller);
+        hold_az_plus(&controller, &mut fake).await;
+        controller.send(Intent::Sync);
+        let snapshot = wait_snapshot(&controller, |s| {
+            logged_text(s, "sync: release the jog first")
+        })
+        .await;
+        assert_eq!(snapshot.pointing.sync, None);
+        fake.expect_no_command(Duration::from_millis(100)).await;
+    }
+
+    #[test]
+    fn a_body_track_reaching_its_end_says_the_body_dropped_below_reach() {
+        use super::super::track::track_end_text;
+        use ground_core::tracker::TrackEnd;
+        assert_eq!(
+            track_end_text(&TrackEnd::Completed, Some(Body::Jupiter)),
+            "Jupiter dropped below the reachable elevation — track ended"
+        );
+        assert_eq!(
+            track_end_text(&TrackEnd::Completed, None),
+            "track ended: Completed"
+        );
+        assert_eq!(
+            track_end_text(&TrackEnd::Stopped, Some(Body::Jupiter)),
+            "track ended: Stopped"
+        );
     }
 }

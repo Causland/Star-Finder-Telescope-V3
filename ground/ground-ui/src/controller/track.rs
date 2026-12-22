@@ -26,6 +26,18 @@ pub(super) fn take(slot: &TrackerSlot) -> Option<Tracker> {
     slot.lock().unwrap().take()
 }
 
+/// What the log says when a track ends: a track that follows `body` completes only where its
+/// path ends, when the body drops below the reachable elevation.
+pub(super) fn track_end_text(end: &TrackEnd, body: Option<Body>) -> String {
+    match (end, body) {
+        (TrackEnd::Completed, Some(body)) => format!(
+            "{} dropped below the reachable elevation — track ended",
+            body.name()
+        ),
+        _ => format!("track ended: {end:?}"),
+    }
+}
+
 /// A path shifted by a constant offset; ends with it.
 pub(crate) struct Offset(pub Arc<dyn Path>, pub AxisTarget);
 
@@ -537,7 +549,8 @@ impl Controller {
             TrackEnd::Completed | TrackEnd::Stopped => LogKind::Info,
             _ => LogKind::Warning,
         };
-        self.log(kind, format!("track ended: {end:?}"));
+        let body = self.track.as_ref().and_then(|track| track.body);
+        self.log(kind, track_end_text(&end, body));
         let now_us = self.telescope_now_us();
         self.close_segment(now_us);
         self.last_track_end = Some(end);

@@ -190,6 +190,8 @@ fn move_blocked(snapshot: &Snapshot) -> Option<String> {
         .or_else(|| track_running(snapshot).then(|| "a track is running — Stop it first".into()))
 }
 
+/// "no GPS fix" when the latest telemetry has no fix (or there is none): Orient and Go need
+/// the location.
 fn no_fix(snapshot: &Snapshot) -> Option<String> {
     let fix = snapshot.telemetry.as_ref().is_some_and(|t| t.gps.is_some());
     (!fix).then(|| "no GPS fix".into())

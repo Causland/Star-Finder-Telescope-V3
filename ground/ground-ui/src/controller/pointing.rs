@@ -96,6 +96,11 @@ pub(super) struct Pointing {
     orienting: Option<Orienting>,
     orient_ids: u64,
     sync: Option<AxisOffset>,
+    /// Counts every Sync, Clear sync and change of orientation. A path replaced under an
+    /// older count does not set the sync: a later Clear sync, Sync or Orient wins.
+    sync_seq: u64,
+    /// The count of the Sync whose path is being replaced, if any.
+    sync_in_flight: Option<u64>,
     targets: Vec<TargetRow>,
     utc_warning: Option<String>,
     /// The session's count of telescope reboots seen so far.
@@ -117,6 +122,8 @@ impl Default for Pointing {
             orienting: None,
             orient_ids: 0,
             sync: None,
+            sync_seq: 0,
+            sync_in_flight: None,
             targets: Vec::new(),
             utc_warning: None,
             clock_resets: 0,
@@ -172,15 +179,18 @@ pub(super) enum PointingEvent {
         id: u64,
     },
     /// Track `id` follows `path` (with `sync`, and the nudges as before or reset) from about
-    /// telescope time `at_us`. `uncertain` as for a nudge.
+    /// telescope time `at_us`. `uncertain` as for a nudge. `seq` is the pointing's
+    /// `sync_seq` when the replacement was asked for.
     Rebased {
         id: u64,
+        seq: u64,
         sync: Option<AxisOffset>,
         path: EventPath,
         at_us: Option<u64>,
         uncertain: Option<String>,
     },
     RebaseFailed {
+        seq: u64,
         what: &'static str,
         error: String,
         rejected: bool,
@@ -279,8 +289,11 @@ impl Controller {
     pub(super) fn pointing_new_session(&mut self) {
         let had = self.pointing.oriented.is_some() || self.pointing.sync.is_some();
         let eph = self.pointing.eph.clone();
+        // Counting on, so that nothing asked for in the session before sets the sync.
+        let sync_seq = self.pointing.sync_seq + 1;
         self.pointing = super::Pointing {
             eph,
+            sync_seq,
             discarded: had.then(|| NEW_SESSION.to_string()),
             ..super::Pointing::default()
         };
@@ -315,6 +328,8 @@ impl Controller {
     /// Drops the orientation and the sync, saying why, and stops a track that follows a
     /// body.
     fn discard_orientation(&mut self, reason: &str) {
+        self.pointing.sync_seq += 1;
+        self.pointing.sync_in_flight = None;
         if self.pointing.oriented.is_none() && self.pointing.sync.is_none() {
             return;
         }
@@ -423,9 +438,9 @@ impl Controller {
     }
 
     /// Goes to `body` and follows it: refused without an orientation or a current GPS fix,
-    /// while a jog is held, a stop is unconfirmed, Orient or a track runs, or when the plan is refused (the
-    /// refusal's text as is) or the body leaves the reachable elevation within
-    /// `MIN_TIME_UP`. The path ends when it does.
+    /// while a jog is held, a stop is unconfirmed, Orient or a track runs, or when the plan
+    /// is refused (the refusal's text as is) or the body leaves the reachable elevation
+    /// within `MIN_TIME_UP`. The path ends when it does.
     pub(super) fn go_to_body(&mut self, body: Body) {
         let what = format!("go to {}", body.name());
         if !self.connected_for(&what)
@@ -594,13 +609,17 @@ impl Controller {
                 offset.az_deg, offset.el_deg
             ),
         );
+        self.pointing.sync_seq += 1;
+        self.pointing.sync_in_flight = Some(self.pointing.sync_seq);
         self.rebase(id, followed, synced, true, "sync");
     }
 
-    /// Clears the sync; a track that follows a body goes on without it (and with its
-    /// nudges).
+    /// Clears the sync, also one whose path is still being replaced; a track that follows a
+    /// body goes on without it (and with its nudges).
     pub(super) fn clear_sync(&mut self) {
-        if self.pointing.sync.take().is_none() {
+        let in_flight = self.pointing.sync_in_flight.take().is_some();
+        self.pointing.sync_seq += 1;
+        if self.pointing.sync.take().is_none() && !in_flight {
             return;
         }
         self.log(LogKind::Info, "sync cleared");
@@ -665,6 +684,7 @@ impl Controller {
         };
         let slot = self.tracker.clone();
         let events = self.events.clone();
+        let seq = self.pointing.sync_seq;
         self.spawn_motion(false, move |generation| async move {
             let loan = Loan {
                 tracker: take(&slot),
@@ -701,6 +721,7 @@ impl Controller {
                     let estimate = session.state().borrow().time_sync;
                     PointingEvent::Rebased {
                         id,
+                        seq,
                         sync: (sync != AxisOffset::default()).then_some(sync),
                         path: EventPath(path),
                         at_us: estimate.map(|e| e.to_telescope_us(SystemTime::now())),
@@ -708,6 +729,7 @@ impl Controller {
                     }
                 }
                 Err(error) => PointingEvent::RebaseFailed {
+                    seq,
                     what,
                     rejected: rejected(&error),
                     error: error.to_string(),
@@ -755,11 +777,15 @@ impl Controller {
             }
             PointingEvent::Rebased {
                 id,
+                seq,
                 sync,
                 path,
                 at_us,
                 uncertain,
             } => {
+                if self.pointing.sync_in_flight == Some(seq) {
+                    self.pointing.sync_in_flight = None;
+                }
                 let text = match sync {
                     Some(sync) => format!(
                         "sync offsets az {:+.3} el {:+.3} °",
@@ -774,17 +800,21 @@ impl Controller {
                         format!("the path may have been replaced ({error}): taken as {text}"),
                     ),
                 }
-                // Not after the orientation was discarded meanwhile.
-                if sync.is_some() && self.pointing.oriented.is_some() {
+                // Not after a Clear sync, another Sync or a change of orientation meanwhile.
+                if seq == self.pointing.sync_seq && self.pointing.oriented.is_some() {
                     self.pointing.sync = sync;
                 }
                 self.path_replaced(id, path.0, at_us);
             }
             PointingEvent::RebaseFailed {
+                seq,
                 what,
                 error,
                 rejected,
             } => {
+                if self.pointing.sync_in_flight == Some(seq) {
+                    self.pointing.sync_in_flight = None;
+                }
                 let kind = if rejected {
                     LogKind::Rejected
                 } else {
@@ -823,6 +853,8 @@ impl Controller {
                 oriented.declination_deg
             ),
         );
+        self.pointing.sync_seq += 1;
+        self.pointing.sync_in_flight = None;
         if self.pointing.sync.take().is_some() {
             self.log(LogKind::Info, "sync cleared by Orient");
         }
