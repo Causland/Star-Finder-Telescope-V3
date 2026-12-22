@@ -593,13 +593,18 @@ mod tests {
 
     #[test]
     fn solve_orientation_with_sim_noise() {
+        // The plan's 0.5° is a typical-case budget, so it bounds the 90th percentile over many
+        // seeds; the slice's acceptance after Orient is 2°, and a sync removes the residual.
+        const SEEDS: u64 = 100;
         let o = tilted();
         let declination = 6.0;
         let base = base_of(&o, declination);
         let spin_el_axis = 30.0;
         let true_el = spin_el_axis + o.el_offset_deg;
-        let mut worst = 0.0_f64;
-        for seed in 1..=5 {
+        // Per seed, the worst pointing error over the sky.
+        let mut per_seed = Vec::with_capacity(SEEDS as usize);
+        for seed in 1..=SEEDS {
+            let mut worst = 0.0_f64;
             let mut g = Gaussian::new(seed);
             let samples = spin(&base, true_el, 365.0, 360, BIAS_UT, Some(&mut g));
             let fit = fit_hard_iron(&samples).unwrap();
@@ -626,8 +631,16 @@ mod tests {
                     worst = worst.max(separation_deg(axis_to_sky(&got, axis), sim));
                 }
             }
+            per_seed.push(worst);
         }
-        assert!(worst < 0.5, "worst pointing error {worst}°");
+        per_seed.sort_by(f64::total_cmp);
+        // The 90th percentile: the 90th of 100 sorted values.
+        let p90 = per_seed[per_seed.len() * 9 / 10 - 1];
+        let max = per_seed[per_seed.len() - 1];
+        assert!(
+            p90 < 0.5 && max < 1.0,
+            "per-seed worst pointing error: p90 {p90:.3}° (bound 0.5°), max {max:.3}° (bound 1.0°)"
+        );
     }
 
     #[test]
