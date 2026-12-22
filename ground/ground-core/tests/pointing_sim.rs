@@ -54,6 +54,12 @@ const STAY_UP: Duration = Duration::from_secs(15 * 60);
 const ORIENT_TOLERANCE_DEG: f64 = 2.0;
 /// Criterion 2: planned pointing on another target after a sync.
 const SYNC_TOLERANCE_DEG: f64 = 0.5;
+/// Criterion 3's following band, per axis: the hold band plus a small margin for the tick an
+/// axis overshoots by when it catches up (seen: up to 0.38°).
+const FOLLOW_AXIS_MAX_DEG: f64 = HOLD_BAND_DEG + 0.05;
+/// Criterion 3's following band, both axes combined (seen: up to 0.45°). Truth must stay within
+/// `SYNC_TOLERANCE_DEG` plus this.
+const FOLLOW_MAX_DEG: f64 = 0.6;
 /// Centring on the sync target ends when the 5 s average truth error is below this.
 const CENTRED_DEG: f64 = 0.1;
 /// The window averaged while centring, and synced from.
@@ -768,14 +774,27 @@ async fn tracking_two_minutes_stays_on_target() {
         rig.elapsed(),
         body.name()
     );
-    // The following band is measured, not assumed: the largest combined setpoint − measured
-    // error over the run (the hold band applies while tracking, as the setpoint is slow).
-    let band = stats.follow_max_deg;
+    // The following band is measured and printed above, and held to a fixed figure: the hold
+    // band applies while tracking (the setpoint is slow), so each axis may rest up to about the
+    // band from its setpoint.
+    assert!(
+        stats.follow_az_max_deg <= FOLLOW_AXIS_MAX_DEG
+            && stats.follow_el_max_deg <= FOLLOW_AXIS_MAX_DEG,
+        "following band az {:.3}° el {:.3}° exceeds {FOLLOW_AXIS_MAX_DEG}° per axis",
+        stats.follow_az_max_deg,
+        stats.follow_el_max_deg
+    );
+    assert!(
+        stats.follow_max_deg <= FOLLOW_MAX_DEG,
+        "combined following band {:.3}° exceeds {FOLLOW_MAX_DEG}°",
+        stats.follow_max_deg
+    );
     for p in &samples {
         let truth = separation_deg(p.truth, p.target);
         assert!(
-            truth < SYNC_TOLERANCE_DEG + band,
-            "truth {truth:.3}° from {} exceeds {SYNC_TOLERANCE_DEG}° + following band {band:.3}°",
+            truth < SYNC_TOLERANCE_DEG + FOLLOW_MAX_DEG,
+            "truth {truth:.3}° from {} exceeds {SYNC_TOLERANCE_DEG}° + following band \
+             {FOLLOW_MAX_DEG}°",
             body.name()
         );
         let planned = separation_deg(p.planned, p.target);
