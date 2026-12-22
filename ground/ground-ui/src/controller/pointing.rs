@@ -422,8 +422,8 @@ impl Controller {
         });
     }
 
-    /// Goes to `body` and follows it: refused without an orientation, while a jog is held,
-    /// a stop is unconfirmed, Orient or a track runs, or when the plan is refused (the
+    /// Goes to `body` and follows it: refused without an orientation or a current GPS fix,
+    /// while a jog is held, a stop is unconfirmed, Orient or a track runs, or when the plan is refused (the
     /// refusal's text as is) or the body leaves the reachable elevation within
     /// `MIN_TIME_UP`. The path ends when it does.
     pub(super) fn go_to_body(&mut self, body: Body) {
@@ -451,6 +451,10 @@ impl Controller {
             return;
         };
         let (observer, orientation) = (oriented.observer, oriented.orientation);
+        if self.telemetry.as_ref().and_then(|t| t.gps).is_none() {
+            self.log(LogKind::Warning, format!("{what}: no GPS fix"));
+            return;
+        }
         let Some(az) = self.telemetry.as_ref().and_then(|t| t.az) else {
             self.log(
                 LogKind::Warning,
@@ -510,9 +514,14 @@ impl Controller {
 
     /// Syncs on the body followed: the sync offset that makes its path go through the axis
     /// angles measured over the last `SYNC_WINDOW`, once settled within the hold band plus
-    /// `sync_overshoot_deg` of their setpoints. The running path is replaced with the synced one; the nudges are in
-    /// the measured angles, so they start again from zero.
+    /// `sync_overshoot_deg` of their setpoints. The running path is replaced with the synced
+    /// one; the nudges are in the measured angles, so they start again from zero. Refused
+    /// when not connected, while a jog is held or a stop is unconfirmed.
     pub(super) fn sync(&mut self) {
+        if !self.connected_for("sync") || self.jog_held_for("sync") || self.stop_pending_for("sync")
+        {
+            return;
+        }
         let Some((id, followed, body)) = self.running_sky_track("sync") else {
             return;
         };

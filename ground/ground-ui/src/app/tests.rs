@@ -952,3 +952,40 @@ fn header_shows_utc_warning() {
     harness.run();
     harness.get_by_label(warning);
 }
+
+#[test]
+fn sync_is_disabled_while_a_stop_is_unconfirmed() {
+    use ground_core::tracker::{TrackPhase, TrackerStatus};
+    let mut snapshot = pointing_snapshot(oriented_view(), vec![target(Body::Moon, 38.2, true)]);
+    snapshot.pointing.tracking = Some(Body::Moon);
+    snapshot.track = Some(TrackerStatus {
+        phase: TrackPhase::Tracking,
+        trajectory_id: 1,
+        uploads: 1,
+        points_uploaded: 60,
+        last_point_us: None,
+        buffered_horizon: None,
+        retries: 0,
+        last_error: None,
+    });
+    let sync = |snapshot: Snapshot| {
+        let mut harness = pointing_harness(snapshot);
+        harness.run();
+        harness
+            .get_by_label("Sync on Moon")
+            .accesskit_node()
+            .is_disabled()
+    };
+    assert!(!sync(snapshot.clone()));
+    snapshot.stop_unconfirmed = Some("rejected: Busy".into());
+    assert!(sync(snapshot));
+}
+
+#[test]
+fn go_is_disabled_without_a_fix() {
+    let mut snapshot = pointing_snapshot(oriented_view(), vec![target(Body::Moon, 38.2, true)]);
+    snapshot.telemetry.as_mut().unwrap().gps = None;
+    let mut harness = pointing_harness(snapshot);
+    harness.run();
+    assert_eq!(go_enabled(&harness), [false]);
+}

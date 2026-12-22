@@ -424,7 +424,7 @@ review; change freely.
   table generated once and committed (`ephemeris/tools/make_reference.py`, not run in
   CI). Skyfield (stars, satellites) can return behind the same `Ephemeris` trait.
 
-### D38. Azimuth axis positive turns the tube clockwise from above — Proposed
+### D38. Azimuth axis positive turns the tube clockwise from above — Decided
 
 - **Chosen:** a positive azimuth axis angle turns the tube clockwise seen from above,
   the same sense as sky azimuth (clockwise from true north); elevation positive raises

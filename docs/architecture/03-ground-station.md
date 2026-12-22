@@ -117,9 +117,10 @@ snapshot and page state in, intents out.
   on it as on a sweep. Sync replaces the running path with the synced one; the nudges
   are then in the sync and start again from zero. A button the controller would refuse
   is greyed and its hover says why. Orient is refused without a fix, while a jog is held,
-  a stop is unconfirmed or a track runs; Go without an orientation, while a track runs
-  (Stop first), or when the plan check refuses (its text shown as is) or the body sets
-  within 5 minutes; Sync unless the axes have settled. While Orient runs every move is
+  a stop is unconfirmed or a track runs; Go for the same reasons, and also without an
+  orientation, while a track runs (Stop first), or when the plan check refuses (its text
+  shown as is) or the body sets within 5 minutes; Sync while a jog is held or a stop is
+  unconfirmed, and unless the axes have settled. While Orient runs every move is
   refused, and Stop cancels it (the mount is stopped). Orient's limits come from a
   `ConfigGet` at its start and are kept until the next Orient.
 - **Telemetry**: every field of the latest telemetry (uptime, mode, fault, axes, trajectory, GPS,

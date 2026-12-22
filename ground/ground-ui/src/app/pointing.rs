@@ -166,8 +166,9 @@ fn button(ui: &mut egui::Ui, text: &str, blocked: Option<String>, hover: &str) -
     response.clicked()
 }
 
-/// Why nothing that moves the mount may start now, if so.
-fn move_blocked(snapshot: &Snapshot) -> Option<String> {
+/// Why nothing that moves the mount, or changes the path it follows, may be sent now, if
+/// so: not connected, a jog held, a stop unconfirmed, or Orient running.
+fn command_blocked(snapshot: &Snapshot) -> Option<String> {
     let reason = if !matches!(snapshot.connection, ConnectionView::Connected { .. }) {
         "not connected"
     } else if !snapshot.jog.held.is_empty() {
@@ -176,24 +177,31 @@ fn move_blocked(snapshot: &Snapshot) -> Option<String> {
         "stop not confirmed yet"
     } else if matches!(snapshot.pointing.orientation, OrientationView::Orienting(_)) {
         "Orient is running"
-    } else if track_running(snapshot) {
-        "a track is running — Stop it first"
     } else {
         return None;
     };
     Some(reason.into())
 }
 
+/// Why nothing that moves the mount may start now, if so: `command_blocked`, or a track
+/// running.
+fn move_blocked(snapshot: &Snapshot) -> Option<String> {
+    command_blocked(snapshot)
+        .or_else(|| track_running(snapshot).then(|| "a track is running — Stop it first".into()))
+}
+
+fn no_fix(snapshot: &Snapshot) -> Option<String> {
+    let fix = snapshot.telemetry.as_ref().is_some_and(|t| t.gps.is_some());
+    (!fix).then(|| "no GPS fix".into())
+}
+
 pub(super) fn orient_blocked(snapshot: &Snapshot) -> Option<String> {
-    move_blocked(snapshot).or_else(|| {
-        let fix = snapshot.telemetry.as_ref().is_some_and(|t| t.gps.is_some());
-        (!fix).then(|| "no GPS fix".into())
-    })
+    move_blocked(snapshot).or_else(|| no_fix(snapshot))
 }
 
 pub(super) fn go_blocked(snapshot: &Snapshot, row: &TargetRow) -> Option<String> {
     move_blocked(snapshot).or_else(|| match &snapshot.pointing.orientation {
-        OrientationView::Oriented { .. } if row.reachable => None,
+        OrientationView::Oriented { .. } if row.reachable => no_fix(snapshot),
         OrientationView::Oriented { .. } => Some("below the telescope's reach".into()),
         OrientationView::NotOriented {
             reason: Some(reason),
@@ -203,6 +211,9 @@ pub(super) fn go_blocked(snapshot: &Snapshot, row: &TargetRow) -> Option<String>
 }
 
 pub(super) fn sync_blocked(snapshot: &Snapshot) -> Option<String> {
+    if let Some(reason) = command_blocked(snapshot) {
+        return Some(reason);
+    }
     if snapshot.pointing.tracking.is_none() {
         return Some("not following a body".into());
     }

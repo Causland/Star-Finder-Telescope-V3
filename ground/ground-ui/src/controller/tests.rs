@@ -1703,6 +1703,36 @@ mod pointing {
     }
 
     #[tokio::test]
+    async fn go_to_body_without_a_current_fix_is_refused() {
+        let site = site();
+        let (controller, mut fake, port) = oriented_ready(site.observer, None).await;
+        let mut lost = fixed(telescope_now(&controller), site.observer);
+        lost.gps = None;
+        send(&controller, port, lost).await;
+        controller.send(Intent::GoToBody(site.body));
+        let snapshot = wait_snapshot(&controller, |s| logged_text(s, "no GPS fix")).await;
+        assert!(snapshot.track.is_none());
+        fake.expect_no_command(Duration::from_millis(100)).await;
+    }
+
+    #[tokio::test]
+    async fn sync_refused_while_a_stop_is_unconfirmed() {
+        let site = site();
+        let (controller, mut fake, _) = oriented_ready(site.observer, None).await;
+        go_to_body(&controller, &mut fake, site.body).await;
+        controller.send(Intent::Stop);
+        assert!(is_abort(&next(&mut fake).await));
+        fake.reject(starfinder_proto::RejectReason::Busy).await;
+        wait_snapshot(&controller, |s| s.stop_unconfirmed.is_some()).await;
+        controller.send(Intent::Sync);
+        let snapshot = wait_snapshot(&controller, |s| {
+            logged_text(s, "stop not confirmed yet — sync refused")
+        })
+        .await;
+        assert_eq!(snapshot.pointing.sync, None);
+    }
+
+    #[tokio::test]
     async fn sync_refused_while_unsettled() {
         let site = site();
         let (controller, mut fake, port) = oriented_ready(site.observer, None).await;
