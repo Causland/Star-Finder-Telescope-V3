@@ -1,0 +1,339 @@
+//! The window: a header on every page, a tab bar, and the pages. The pages only render a
+//! snapshot and return the intents the user asked for; `GroundApp` sends them, all from
+//! the egui thread.
+
+pub mod header;
+pub mod motion;
+pub mod overview;
+mod plots;
+#[cfg(test)]
+mod tests;
+
+pub use self::header::HeaderState;
+pub use self::motion::MotionState;
+use crate::controller::{
+    ConnectionView, ControllerConfig, ControllerHandle, Intent, LogEntry, LogKind, Snapshot,
+};
+use eframe::egui::{self, Color32, RichText};
+use ground_core::tracker::{TrackEnd, TrackPhase, TrackerStatus};
+use starfinder_proto::{Mode, Telemetry, fault_reason};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::{oneshot, watch};
+
+const TELESCOPE_KEY: &str = "telescope_addr";
+const TELEMETRY_KEY: &str = "telemetry_addr";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Page {
+    #[default]
+    Overview,
+    Motion,
+    /// Not in the tab bar yet.
+    Telemetry,
+    /// Not in the tab bar yet.
+    Log,
+}
+
+impl Page {
+    /// The pages in the tab bar.
+    const TABS: [Page; 2] = [Page::Overview, Page::Motion];
+
+    fn title(self) -> &'static str {
+        match self {
+            Page::Overview => "Overview",
+            Page::Motion => "Motion",
+            Page::Telemetry => "Telemetry",
+            Page::Log => "Log",
+        }
+    }
+}
+
+/// The window was asked to close: the controller is stopping the telescope.
+struct Exiting {
+    done: oneshot::Receiver<()>,
+    deadline: Instant,
+}
+
+pub struct GroundApp {
+    handle: ControllerHandle,
+    snapshot: watch::Receiver<Arc<Snapshot>>,
+    page: Page,
+    header: HeaderState,
+    motion: MotionState,
+    focused: bool,
+    exit_stop_wait: Duration,
+    exiting: Option<Exiting>,
+    /// The stop on exit is done (or timed out): let the window close.
+    may_close: bool,
+}
+
+impl GroundApp {
+    pub fn new(cc: &eframe::CreationContext, handle: ControllerHandle) -> Self {
+        let ctx = cc.egui_ctx.clone();
+        handle.set_repaint(Arc::new(move || ctx.request_repaint()));
+        let mut header = HeaderState::default();
+        if let Some(storage) = cc.storage {
+            if let Some(telescope) = storage.get_string(TELESCOPE_KEY) {
+                header.telescope = telescope;
+            }
+            if let Some(telemetry) = storage.get_string(TELEMETRY_KEY) {
+                header.telemetry = telemetry;
+            }
+        }
+        GroundApp {
+            snapshot: handle.snapshot(),
+            handle,
+            page: Page::default(),
+            header,
+            motion: MotionState::default(),
+            focused: true,
+            exit_stop_wait: ControllerConfig::default().exit_stop_wait,
+            exiting: None,
+            may_close: false,
+        }
+    }
+
+    /// Holds the window open until the controller has stopped the telescope, or
+    /// `exit_stop_wait` has passed.
+    fn handle_close(&mut self, ctx: &egui::Context) {
+        if self.may_close {
+            return;
+        }
+        if ctx.input(|i| i.viewport().close_requested()) && self.exiting.is_none() {
+            let (tx, rx) = oneshot::channel();
+            self.handle.send(Intent::Exit(tx));
+            self.exiting = Some(Exiting {
+                done: rx,
+                deadline: Instant::now() + self.exit_stop_wait,
+            });
+        }
+        let Some(exiting) = &mut self.exiting else {
+            return;
+        };
+        // A dropped sender (the controller is gone) counts as done.
+        let done = !matches!(
+            exiting.done.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        );
+        if done || Instant::now() >= exiting.deadline {
+            self.may_close = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else {
+            if ctx.input(|i| i.viewport().close_requested()) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
+            ctx.request_repaint_after(Duration::from_millis(20));
+        }
+    }
+}
+
+impl eframe::App for GroundApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let snapshot = self.snapshot.borrow_and_update().clone();
+        let mut intents = Vec::new();
+
+        let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
+        if self.focused && !focused {
+            intents.push(Intent::FocusLost);
+            self.motion.forget_held();
+        }
+        self.focused = focused;
+
+        egui::Panel::top("header").show(ui, |ui| {
+            intents.extend(header::show(ui, &snapshot, &mut self.header));
+            ui.horizontal(|ui| {
+                for page in Page::TABS {
+                    if ui
+                        .selectable_label(self.page == page, page.title())
+                        .clicked()
+                        && self.page != page
+                    {
+                        self.page = page;
+                        intents.push(Intent::PageChanged);
+                        self.motion.forget_held();
+                    }
+                }
+            });
+        });
+        egui::CentralPanel::default().show(ui, |ui| match self.page {
+            Page::Overview => intents.extend(overview::show(ui, &snapshot)),
+            Page::Motion => intents.extend(motion::show(ui, &snapshot, &mut self.motion)),
+            // Not reachable from the tab bar until these pages are written.
+            Page::Telemetry | Page::Log => {}
+        });
+
+        // The controller's jog watchdog stops a rate jog when no intent arrives for a
+        // while: keep drawing, and saying so, while one is held.
+        if !snapshot.jog.held.is_empty() || self.motion.holding() {
+            intents.push(Intent::Heartbeat);
+            ctx.request_repaint();
+        }
+        if self.exiting.is_none() {
+            for intent in intents {
+                self.handle.send(intent);
+            }
+        }
+        self.handle_close(&ctx);
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        storage.set_string(TELESCOPE_KEY, self.header.telescope.clone());
+        storage.set_string(TELEMETRY_KEY, self.header.telemetry.clone());
+    }
+}
+
+/// The key went down this frame (a repeat does not count).
+fn pressed_once(ui: &egui::Ui, key: egui::Key) -> bool {
+    ui.input(|i| {
+        i.events.iter().any(|event| {
+            matches!(event, egui::Event::Key { key: k, pressed: true, repeat: false, .. } if *k == key)
+        })
+    })
+}
+
+/// Telemetry values are live only while connected; the snapshot keeps the last ones after.
+fn live(snapshot: &Snapshot) -> bool {
+    matches!(snapshot.connection, ConnectionView::Connected { .. }) && snapshot.telemetry.is_some()
+}
+
+/// A value, dimmed when it is not live.
+fn value(text: impl Into<String>, live: bool) -> RichText {
+    let text = RichText::new(text).monospace();
+    if live { text } else { text.weak() }
+}
+
+fn mode_name(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Unspecified => "—",
+        Mode::Hold => "HOLD",
+        Mode::Manual => "MANUAL",
+        Mode::Trajectory => "TRAJECTORY",
+        Mode::Fault => "FAULT",
+        Mode::Updating => "UPDATING",
+    }
+}
+
+fn fault_text(telemetry: &Telemetry) -> String {
+    let Some(fault) = telemetry.fault else {
+        return "—".into();
+    };
+    let kind = match fault.kind() {
+        fault_reason::Kind::Unspecified => "unspecified",
+        fault_reason::Kind::FeedbackLost => "feedback lost",
+        fault_reason::Kind::ImuImplausible => "IMU implausible",
+        fault_reason::Kind::LimitSwitchStuck => "limit switch stuck",
+    };
+    match fault.axis() {
+        starfinder_proto::Axis::Unspecified => kind.into(),
+        axis => format!("{kind} ({})", axis_name(axis)),
+    }
+}
+
+fn axis_name(axis: starfinder_proto::Axis) -> &'static str {
+    match axis {
+        starfinder_proto::Axis::Unspecified => "—",
+        starfinder_proto::Axis::Az => "az",
+        starfinder_proto::Axis::El => "el",
+        starfinder_proto::Axis::Focus => "focus",
+    }
+}
+
+fn phase_text(phase: &TrackPhase) -> String {
+    match phase {
+        TrackPhase::Starting => "starting".into(),
+        TrackPhase::Tracking => "tracking".into(),
+        TrackPhase::Finishing => "finishing".into(),
+        TrackPhase::Ended(end) => format!("ended: {}", end_text(end)),
+    }
+}
+
+fn end_text(end: &TrackEnd) -> String {
+    match end {
+        TrackEnd::Completed => "completed".into(),
+        TrackEnd::Stopped => "stopped".into(),
+        TrackEnd::TelescopeEnded { mode } => format!("telescope left for {}", mode_name(*mode)),
+        TrackEnd::LinkClosed { reason } => format!("link closed: {reason}"),
+        TrackEnd::Failed(error) => format!("failed: {error}"),
+    }
+}
+
+/// Whether a track of this app is running (not ended).
+fn track_running(snapshot: &Snapshot) -> bool {
+    snapshot
+        .track
+        .as_ref()
+        .is_some_and(|track| !matches!(track.phase, TrackPhase::Ended(_)))
+}
+
+/// The track's status as a grid.
+fn track_grid(ui: &mut egui::Ui, id: &str, snapshot: &Snapshot) {
+    egui::Grid::new(id).num_columns(2).show(ui, |ui| {
+        let track: Option<&TrackerStatus> = snapshot.track.as_ref();
+        let row = |ui: &mut egui::Ui, name: &str, text: String| {
+            ui.label(name);
+            ui.label(RichText::new(text).monospace());
+            ui.end_row();
+        };
+        row(
+            ui,
+            "phase",
+            track.map_or("no track".into(), |t| phase_text(&t.phase)),
+        );
+        if let Some(track) = track {
+            row(ui, "trajectory id", track.trajectory_id.to_string());
+            row(
+                ui,
+                "uploads",
+                format!("{} ({} points)", track.uploads, track.points_uploaded),
+            );
+            row(
+                ui,
+                "buffered horizon",
+                track
+                    .buffered_horizon
+                    .map_or("—".into(), |h| format!("{:.2} s", h.as_secs_f64())),
+            );
+            row(ui, "retries", track.retries.to_string());
+            if let Some(error) = &track.last_error {
+                row(ui, "last error", error.clone());
+            }
+        }
+        row(
+            ui,
+            "last end",
+            snapshot
+                .last_track_end
+                .as_ref()
+                .map_or("—".into(), end_text),
+        );
+    });
+}
+
+fn log_color(kind: LogKind) -> Color32 {
+    match kind {
+        LogKind::Info => Color32::GRAY,
+        LogKind::Command => Color32::LIGHT_BLUE,
+        LogKind::Rejected => Color32::from_rgb(255, 120, 80),
+        LogKind::Warning => Color32::YELLOW,
+    }
+}
+
+/// One log line: local wall-clock time of day (UTC), then the text.
+fn log_line(ui: &mut egui::Ui, entry: &LogEntry) {
+    let secs = entry
+        .at
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let time = format!(
+        "{:02}:{:02}:{:02}",
+        secs / 3600 % 24,
+        secs / 60 % 60,
+        secs % 60
+    );
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(time).monospace().weak());
+        ui.label(RichText::new(&entry.text).color(log_color(entry.kind)));
+    });
+}

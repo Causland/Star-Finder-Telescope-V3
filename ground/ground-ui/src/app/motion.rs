@@ -1,0 +1,448 @@
+//! The Motion page: jog (rate or step), go-to, track sweep and nudge on the left; the az/el
+//! plots, the error plot and the track's status on the right.
+//!
+//! Arrow keys jog on this page only, and only while no text field has focus: up is
+//! elevation increasing, right is azimuth increasing. A key's release is always handled,
+//! even when a text field took focus while it was held.
+
+use super::{live, plots, track_grid, track_running, value};
+use crate::controller::{Dir, Intent, JogMode, JogView, Snapshot};
+use eframe::egui::{self, RichText};
+use std::time::Duration;
+
+/// The page's own state. Jog mode, rate and step live here and are sent to the controller
+/// when they change: the UI is the only one that sets them.
+pub struct MotionState {
+    mode: JogMode,
+    rate_dps: f64,
+    step_deg: f64,
+    /// Arrow keys held in Rate mode.
+    keys: Vec<Dir>,
+    /// Jog buttons held in Rate mode.
+    buttons: Vec<Dir>,
+    /// Directions sent as `JogPressed` and not yet released.
+    sent: Vec<Dir>,
+    goto_az: f64,
+    goto_el: f64,
+    sweep_az_dps: f64,
+    sweep_el_dps: f64,
+    sweep_duration_s: f64,
+    sweep_until_stopped: bool,
+    nudge_deg: f64,
+}
+
+impl Default for MotionState {
+    fn default() -> Self {
+        let jog = JogView::default();
+        MotionState {
+            mode: jog.mode,
+            rate_dps: jog.rate_dps,
+            step_deg: jog.step_deg,
+            keys: Vec::new(),
+            buttons: Vec::new(),
+            sent: Vec::new(),
+            goto_az: 0.0,
+            goto_el: 45.0,
+            sweep_az_dps: 0.5,
+            sweep_el_dps: 0.0,
+            sweep_duration_s: 30.0,
+            sweep_until_stopped: false,
+            nudge_deg: 0.5,
+        }
+    }
+}
+
+impl MotionState {
+    /// A rate jog was asked for and not released yet.
+    pub fn holding(&self) -> bool {
+        !self.sent.is_empty()
+    }
+
+    /// The controller releases the jog on its own (page change, focus loss): forget what
+    /// is held, so a later key-up sends nothing.
+    pub fn forget_held(&mut self) {
+        self.keys.clear();
+        self.buttons.clear();
+        self.sent.clear();
+    }
+}
+
+const RATE_PRESETS: [f64; 6] = [0.1, 0.5, 1.0, 2.0, 5.0, 10.0];
+const STEP_PRESETS: [f64; 4] = [0.1, 0.5, 1.0, 5.0];
+
+pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut MotionState) -> Vec<Intent> {
+    let mut intents = Vec::new();
+    // Step, go-to and sweep are refused by the controller while a rate jog is held.
+    let jog_held = !snapshot.jog.held.is_empty() || state.holding();
+    arrow_keys(ui, state, jog_held, &mut intents);
+
+    egui::Panel::left("motion-controls")
+        .resizable(false)
+        .exact_size(330.0)
+        .show(ui, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                controls(ui, snapshot, state, jog_held, &mut intents);
+            });
+        });
+    egui::CentralPanel::default().show(ui, |ui| {
+        let plot_height = ((ui.available_height() - 230.0) / 3.0).max(80.0);
+        plots::axis(
+            ui,
+            "motion-az",
+            "Az",
+            &snapshot.series.az,
+            plot_height,
+            true,
+        );
+        plots::axis(
+            ui,
+            "motion-el",
+            "El",
+            &snapshot.series.el,
+            plot_height,
+            true,
+        );
+        plots::error(ui, "motion-error", &snapshot.series, plot_height);
+        ui.separator();
+        ui.strong("Track");
+        track_grid(ui, "motion-track", snapshot);
+    });
+
+    // The rate jog asked for: every held key and button, while in Rate mode.
+    let mut wanted: Vec<Dir> = Vec::new();
+    if state.mode == JogMode::Rate {
+        for dir in state.keys.iter().chain(&state.buttons) {
+            if !wanted.contains(dir) {
+                wanted.push(*dir);
+            }
+        }
+    }
+    for dir in state.sent.clone() {
+        if !wanted.contains(&dir) {
+            state.sent.retain(|d| *d != dir);
+            intents.push(Intent::JogReleased(dir));
+        }
+    }
+    for dir in wanted {
+        if !state.sent.contains(&dir) {
+            state.sent.push(dir);
+            intents.push(Intent::JogPressed(dir));
+        }
+    }
+    intents
+}
+
+/// Arrow key presses (not repeats) and releases this frame.
+fn arrow_keys(ui: &egui::Ui, state: &mut MotionState, jog_held: bool, out: &mut Vec<Intent>) {
+    let typing = ui.ctx().text_edit_focused();
+    let events = ui.input(|i| i.events.clone());
+    for event in events {
+        let egui::Event::Key {
+            key,
+            pressed,
+            repeat,
+            ..
+        } = event
+        else {
+            continue;
+        };
+        let Some(dir) = key_dir(key) else {
+            continue;
+        };
+        if !pressed {
+            // Handled even while typing: the key may have been pressed before.
+            state.keys.retain(|d| *d != dir);
+        } else if !repeat && !typing {
+            match state.mode {
+                JogMode::Rate => {
+                    if !state.keys.contains(&dir) {
+                        state.keys.push(dir);
+                    }
+                }
+                JogMode::Step => {
+                    if !jog_held {
+                        out.push(Intent::Step(dir));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn key_dir(key: egui::Key) -> Option<Dir> {
+    match key {
+        egui::Key::ArrowUp => Some(Dir::ElPlus),
+        egui::Key::ArrowDown => Some(Dir::ElMinus),
+        egui::Key::ArrowRight => Some(Dir::AzPlus),
+        egui::Key::ArrowLeft => Some(Dir::AzMinus),
+        _ => None,
+    }
+}
+
+fn dir_label(dir: Dir) -> &'static str {
+    match dir {
+        Dir::AzPlus => "az +",
+        Dir::AzMinus => "az −",
+        Dir::ElPlus => "el +",
+        Dir::ElMinus => "el −",
+    }
+}
+
+fn controls(
+    ui: &mut egui::Ui,
+    snapshot: &Snapshot,
+    state: &mut MotionState,
+    jog_held: bool,
+    intents: &mut Vec<Intent>,
+) {
+    ui.heading("Jog");
+    ui.horizontal(|ui| {
+        for (mode, name) in [(JogMode::Rate, "Rate"), (JogMode::Step, "Step")] {
+            if ui.selectable_label(state.mode == mode, name).clicked() && state.mode != mode {
+                state.mode = mode;
+                // Release what is held before the mode changes.
+                state.keys.clear();
+                state.buttons.clear();
+                intents.extend(state.sent.drain(..).map(Intent::JogReleased));
+                intents.push(Intent::JogMode(mode));
+            }
+        }
+    });
+    ui.label(
+        RichText::new(match state.mode {
+            JogMode::Rate => "hold a button or an arrow key",
+            JogMode::Step => "each click or arrow key moves one step",
+        })
+        .weak(),
+    );
+
+    state.buttons.clear();
+    egui::Grid::new("jog-arrows")
+        .spacing([6.0, 6.0])
+        .show(ui, |ui| {
+            let cells = [
+                [None, Some(Dir::ElPlus), None],
+                [Some(Dir::AzMinus), None, Some(Dir::AzPlus)],
+                [None, Some(Dir::ElMinus), None],
+            ];
+            for row in cells {
+                for cell in row {
+                    match cell {
+                        Some(dir) => jog_button(ui, dir, state, jog_held, intents),
+                        None => {
+                            ui.label("");
+                        }
+                    }
+                }
+                ui.end_row();
+            }
+        });
+
+    egui::Grid::new("jog-amounts")
+        .num_columns(2)
+        .show(ui, |ui| {
+            ui.label("rate");
+            ui.horizontal(|ui| {
+                let mut rate = state.rate_dps;
+                ui.add(
+                    egui::DragValue::new(&mut rate)
+                        .range(0.1..=10.0)
+                        .speed(0.05)
+                        .suffix(" °/s"),
+                );
+                for preset in RATE_PRESETS {
+                    if ui.small_button(format!("{preset}")).clicked() {
+                        rate = preset;
+                    }
+                }
+                if rate != state.rate_dps {
+                    state.rate_dps = rate;
+                    intents.push(Intent::SetRate(rate));
+                }
+            });
+            ui.end_row();
+            ui.label("step size");
+            ui.horizontal(|ui| {
+                let mut step = state.step_deg;
+                ui.add(
+                    egui::DragValue::new(&mut step)
+                        .range(0.01..=10.0)
+                        .speed(0.05)
+                        .suffix(" °"),
+                );
+                for preset in STEP_PRESETS {
+                    if ui.small_button(format!("{preset}")).clicked() {
+                        step = preset;
+                    }
+                }
+                if step != state.step_deg {
+                    state.step_deg = step;
+                    intents.push(Intent::SetStep(step));
+                }
+            });
+            ui.end_row();
+        });
+
+    position(ui, snapshot);
+
+    ui.separator();
+    ui.heading("Go to");
+    ui.horizontal(|ui| {
+        ui.label("az");
+        ui.add(
+            egui::DragValue::new(&mut state.goto_az)
+                .speed(0.1)
+                .suffix(" °"),
+        );
+        ui.label("el");
+        ui.add(
+            egui::DragValue::new(&mut state.goto_el)
+                .range(-90.0..=90.0)
+                .speed(0.1)
+                .suffix(" °"),
+        );
+        if ui.add_enabled(!jog_held, egui::Button::new("Go")).clicked() {
+            intents.push(Intent::GoTo {
+                az_deg: state.goto_az,
+                el_deg: state.goto_el,
+            });
+        }
+    });
+
+    ui.separator();
+    ui.heading("Track sweep");
+    ui.label(RichText::new("from the current position at these rates").weak());
+    ui.horizontal(|ui| {
+        ui.label("az");
+        ui.add(
+            egui::DragValue::new(&mut state.sweep_az_dps)
+                .range(-10.0..=10.0)
+                .speed(0.01)
+                .suffix(" °/s"),
+        );
+        ui.label("el");
+        ui.add(
+            egui::DragValue::new(&mut state.sweep_el_dps)
+                .range(-10.0..=10.0)
+                .speed(0.01)
+                .suffix(" °/s"),
+        );
+    });
+    ui.horizontal(|ui| {
+        ui.label("duration");
+        ui.add_enabled(
+            !state.sweep_until_stopped,
+            egui::DragValue::new(&mut state.sweep_duration_s)
+                .range(1.0..=3600.0)
+                .speed(1.0)
+                .suffix(" s"),
+        );
+        ui.checkbox(&mut state.sweep_until_stopped, "until stopped");
+    });
+    if ui
+        .add_enabled(!jog_held, egui::Button::new("Start sweep"))
+        .clicked()
+    {
+        intents.push(Intent::TrackSweep {
+            az_rate_dps: state.sweep_az_dps,
+            el_rate_dps: state.sweep_el_dps,
+            duration: (!state.sweep_until_stopped)
+                .then(|| Duration::from_secs_f64(state.sweep_duration_s)),
+        });
+    }
+
+    ui.separator();
+    ui.heading("Nudge");
+    ui.label(RichText::new("offset the running track's path").weak());
+    let can_nudge = track_running(snapshot) && !jog_held;
+    ui.horizontal(|ui| {
+        ui.add(
+            egui::DragValue::new(&mut state.nudge_deg)
+                .range(0.01..=5.0)
+                .speed(0.01)
+                .suffix(" °"),
+        );
+        let nudge = state.nudge_deg;
+        for (label, daz, del) in [
+            ("Δaz −", -nudge, 0.0),
+            ("Δaz +", nudge, 0.0),
+            ("Δel −", 0.0, -nudge),
+            ("Δel +", 0.0, nudge),
+        ] {
+            if ui
+                .add_enabled(can_nudge, egui::Button::new(label))
+                .clicked()
+            {
+                intents.push(Intent::Nudge {
+                    daz_deg: daz,
+                    del_deg: del,
+                });
+            }
+        }
+    });
+}
+
+/// One arrow button: held in Rate mode, clicked in Step mode.
+fn jog_button(
+    ui: &mut egui::Ui,
+    dir: Dir,
+    state: &mut MotionState,
+    jog_held: bool,
+    intents: &mut Vec<Intent>,
+) {
+    let button = egui::Button::new(dir_label(dir))
+        .min_size(egui::vec2(60.0, 36.0))
+        .selected(state.sent.contains(&dir));
+    match state.mode {
+        JogMode::Rate => {
+            let response = ui.add(button);
+            if response.is_pointer_button_down_on() {
+                state.buttons.push(dir);
+            }
+        }
+        JogMode::Step => {
+            if ui.add_enabled(!jog_held, button).clicked() {
+                intents.push(Intent::Step(dir));
+            }
+        }
+    }
+}
+
+/// Measured and commanded position, and the next step's origin.
+fn position(ui: &mut egui::Ui, snapshot: &Snapshot) {
+    let live = live(snapshot);
+    let telemetry = snapshot.telemetry.as_ref();
+    egui::Grid::new("motion-position")
+        .num_columns(3)
+        .show(ui, |ui| {
+            ui.label("");
+            ui.label("measured");
+            ui.label("setpoint");
+            ui.end_row();
+            for (name, axis) in [
+                ("az", telemetry.and_then(|t| t.az.as_ref())),
+                ("el", telemetry.and_then(|t| t.el.as_ref())),
+            ] {
+                ui.label(name);
+                ui.label(value(
+                    axis.map_or("—".into(), |a| format!("{:.3}°", a.angle_deg)),
+                    live,
+                ));
+                ui.label(value(
+                    axis.and_then(|a| a.setpoint_deg)
+                        .map_or("—".into(), |s| format!("{s:.3}°")),
+                    live,
+                ));
+                ui.end_row();
+            }
+            ui.label("step from");
+            ui.label(value(
+                snapshot
+                    .jog
+                    .step_target
+                    .map_or("—".into(), |(az, el)| format!("{az:.3}°, {el:.3}°")),
+                true,
+            ));
+            ui.end_row();
+        });
+}

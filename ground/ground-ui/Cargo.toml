@@ -6,12 +6,15 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+eframe.workspace = true
+egui_plot.workspace = true
 ground-core = { path = "../ground-core" }
 starfinder-proto = { path = "../proto" }
 tempfile.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+egui_kittest.workspace = true
 ground-core = { path = "../ground-core", features = ["test-support"] }
 
 [lints]

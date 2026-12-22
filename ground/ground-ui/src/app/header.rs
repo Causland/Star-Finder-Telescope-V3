@@ -1,0 +1,178 @@
+//! The header on every page: addresses and connect, link and telescope state, and Stop.
+
+use super::{fault_text, live, mode_name, pressed_once, value};
+use crate::controller::{ConnectionView, Intent, Snapshot};
+use eframe::egui::{self, Color32, RichText};
+use ground_core::session::{SessionConfig, TelemetryBind};
+use std::net::SocketAddr;
+
+pub struct HeaderState {
+    /// The telescope address field.
+    pub telescope: String,
+    /// The telemetry bind address field.
+    pub telemetry: String,
+    /// Why the last Connect was not sent.
+    pub error: Option<String>,
+}
+
+impl Default for HeaderState {
+    fn default() -> Self {
+        let config = SessionConfig::default();
+        let telemetry = match config.telemetry {
+            TelemetryBind::Addr(addr) => addr.to_string(),
+            TelemetryBind::Socket(_) => String::new(),
+        };
+        HeaderState {
+            telescope: config.telescope.to_string(),
+            telemetry,
+            error: None,
+        }
+    }
+}
+
+const STOP_RED: Color32 = Color32::from_rgb(200, 30, 30);
+
+pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut HeaderState) -> Vec<Intent> {
+    let mut intents = Vec::new();
+    // Space stops, unless it is typed into a text field.
+    if !ui.ctx().text_edit_focused() && pressed_once(ui, egui::Key::Space) {
+        intents.push(Intent::Stop);
+    }
+    let busy = matches!(
+        snapshot.connection,
+        ConnectionView::Connected { .. } | ConnectionView::Connecting
+    );
+    ui.horizontal(|ui| {
+        let label = ui.label("telescope").id;
+        ui.add_enabled(
+            !busy,
+            egui::TextEdit::singleline(&mut state.telescope).desired_width(130.0),
+        )
+        .labelled_by(label);
+        let label = ui.label("telemetry bind").id;
+        ui.add_enabled(
+            !busy,
+            egui::TextEdit::singleline(&mut state.telemetry).desired_width(110.0),
+        )
+        .labelled_by(label);
+        if busy {
+            if ui.button("Disconnect").clicked() {
+                intents.push(Intent::Disconnect);
+            }
+        } else if ui.button("Connect").clicked() {
+            match parse(state) {
+                Ok((telescope, telemetry)) => {
+                    state.error = None;
+                    intents.push(Intent::Connect {
+                        telescope,
+                        telemetry,
+                    });
+                }
+                Err(error) => state.error = Some(error),
+            }
+        }
+        if ui
+            .add_enabled(!busy, egui::Button::new("Start simulator"))
+            .on_hover_text("start telescope-sim on free ports and connect to it")
+            .clicked()
+        {
+            intents.push(Intent::StartSim);
+        }
+        if let Some(error) = &state.error {
+            ui.colored_label(Color32::RED, error);
+        }
+
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let stop = egui::Button::new(RichText::new("Stop").strong().color(Color32::WHITE))
+                .fill(STOP_RED)
+                .min_size(egui::vec2(70.0, 28.0));
+            if ui
+                .add(stop)
+                .on_hover_text("Stop all motion (Space)")
+                .clicked()
+            {
+                intents.push(Intent::Stop);
+            }
+            ui.label(RichText::new("Space = Stop").weak());
+            if let Some(error) = &snapshot.stop_unconfirmed {
+                ui.label(
+                    RichText::new("STOP NOT CONFIRMED")
+                        .strong()
+                        .color(Color32::RED),
+                )
+                .on_hover_text(error);
+            }
+        });
+    });
+    ui.horizontal(|ui| {
+        connection_label(ui, snapshot);
+        ui.separator();
+        let live = live(snapshot);
+        match &snapshot.time_sync {
+            Some(sync) if live => {
+                let rtt_ms = sync.rtt.as_secs_f64() * 1e3;
+                ui.label(format!("sync ±{:.1} ms (rtt {rtt_ms:.1} ms)", rtt_ms / 2.0));
+            }
+            _ => {
+                ui.label(RichText::new("sync —").weak());
+            }
+        }
+        ui.separator();
+        let telemetry = snapshot.telemetry.as_ref();
+        ui.label("mode");
+        ui.label(value(telemetry.map_or("—", |t| mode_name(t.mode())), live));
+        ui.label("fault");
+        let fault = telemetry.map_or("—".into(), fault_text);
+        if live && fault != "—" {
+            ui.label(RichText::new(fault).monospace().color(Color32::RED));
+        } else {
+            ui.label(value(fault, live));
+        }
+        ui.label("firmware");
+        ui.label(value(
+            telemetry
+                .and_then(|t| t.system.as_ref())
+                .map_or("—", |s| s.firmware_version.as_str()),
+            live,
+        ));
+        if snapshot.sim_running {
+            ui.separator();
+            ui.label("simulator running");
+        }
+    });
+    intents
+}
+
+fn connection_label(ui: &mut egui::Ui, snapshot: &Snapshot) {
+    match &snapshot.connection {
+        ConnectionView::Disconnected => {
+            ui.label("Disconnected");
+        }
+        ConnectionView::Connecting => {
+            ui.label("Connecting…");
+        }
+        ConnectionView::Connected { telescope } => {
+            ui.colored_label(Color32::GREEN, format!("● Connected {telescope}"));
+        }
+        ConnectionView::Closed { reason } => {
+            ui.colored_label(Color32::YELLOW, format!("Closed: {reason}"));
+        }
+        ConnectionView::Failed { error } => {
+            ui.colored_label(Color32::RED, format!("Failed: {error}"));
+        }
+    }
+}
+
+fn parse(state: &HeaderState) -> Result<(SocketAddr, SocketAddr), String> {
+    let telescope = state
+        .telescope
+        .trim()
+        .parse()
+        .map_err(|_| format!("telescope address {:?} is not ip:port", state.telescope))?;
+    let telemetry = state
+        .telemetry
+        .trim()
+        .parse()
+        .map_err(|_| format!("telemetry address {:?} is not ip:port", state.telemetry))?;
+    Ok((telescope, telemetry))
+}
