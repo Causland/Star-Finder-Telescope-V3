@@ -249,8 +249,10 @@ pub fn fit_hard_iron(mag_ut: &[[f64; 3]]) -> Result<HardIronFit, PointingError> 
     let smallest = (0..3)
         .min_by(|&i, &j| values[i].total_cmp(&values[j]))
         .unwrap_or(0);
-    let mut axis =
-        unit(vectors[smallest]).ok_or(PointingError::Degenerate("no plane in the spin"))?;
+    // The mount puts the azimuth axis at (sin e, 0, cos e) in the tube frame: square to the
+    // elevation axle. Drop the fit's y component, which is only noise.
+    let [nx, _, nz] = vectors[smallest];
+    let mut axis = unit([nx, 0.0, nz]).ok_or(PointingError::Degenerate("no plane in the spin"))?;
     if axis[2] < 0.0 {
         axis = scale(-1.0, axis);
     }
@@ -342,6 +344,12 @@ pub fn fit_hard_iron(mag_ut: &[[f64; 3]]) -> Result<HardIronFit, PointingError> 
 /// The axis in the tube frame gives the base-frame elevation during the spin and so the
 /// elevation offset; gravity and the bias-corrected field give the tube's attitude in the
 /// world; with the tube's known attitude in the base, that gives the base's.
+///
+/// The bias's component along the azimuth axis, b_a, is unobservable from one spin and taken
+/// as 0. It leaves a fixed heading error of about b_a · (the axis's tilt from vertical) / B_h,
+/// with B_h the horizontal field: about 0.12° with the sim's default bias and the geared
+/// scenario's base tilt. A quiet reading at an elevation other than the spin's tilts the axis
+/// (and so b_a's direction) further from vertical, and makes the error larger.
 pub fn solve_orientation(
     fit: &HardIronFit,
     spin_el_axis_deg: f64,
@@ -619,7 +627,6 @@ mod tests {
                 }
             }
         }
-        eprintln!("worst pointing error with sim noise: {worst:.3}°");
         assert!(worst < 0.5, "worst pointing error {worst}°");
     }
 
