@@ -2,6 +2,7 @@
 
 mod command_task;
 pub mod framing;
+pub mod pointing;
 pub mod session;
 pub mod telemetry_store;
 mod telemetry_task;
