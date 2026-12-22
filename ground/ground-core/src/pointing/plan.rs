@@ -1,0 +1,436 @@
+//! Plan checks: whether the telescope can follow a sky path (reachable elevation, axis rates and
+//! accelerations within the firmware's caps), and when a target stops being reachable.
+
+use std::time::{Duration, SystemTime};
+
+use ephemeris::{Body, Ephemeris, Observer};
+
+use ephemeris::events::next_below;
+use starfinder_proto::{AxisConfig, ConfigGet, ConfigGetReply, request, response};
+
+use super::PointingError;
+use super::sky_path::SkyPath;
+use crate::session::{Session, SessionError};
+use crate::tracker::path::Path;
+
+/// One axis's supervisor caps (`AxisConfig.max_rate_dps`, `max_accel_dps2`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AxisCaps {
+    pub max_rate_dps: f64,
+    pub max_accel_dps2: f64,
+}
+
+/// The telescope's limits that a pointing plan must respect.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PointingLimits {
+    pub az: AxisCaps,
+    pub el: AxisCaps,
+    /// `SupervisorConfig.horizon_limit_deg`: the lowest tube elevation for downward motion.
+    pub horizon_limit_deg: f64,
+}
+
+/// Margin above the horizon limit that a target must keep to be reachable, in degrees.
+pub const ELEVATION_MARGIN_DEG: f64 = 2.0;
+
+/// How far ahead [`check_plan`] looks by default.
+pub const PLAN_WINDOW: Duration = Duration::from_secs(600);
+
+/// Why a plan is refused. The `Display` text is shown to the user as is.
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+pub enum PlanRefusal {
+    #[error("the target is {el_deg:.1}° above the horizon, below the telescope's reach")]
+    BelowHorizon { el_deg: f64 },
+    #[error(
+        "following the target needs the {axis} axis to turn at {rate_dps:.2}°/s, faster than it may"
+    )]
+    TooFast {
+        axis: &'static str,
+        rate_dps: f64,
+        at: SystemTime,
+    },
+    #[error(
+        "following the target needs the {axis} axis to accelerate at {accel_dps2:.2}°/s², more than it may"
+    )]
+    TooAccelerating {
+        axis: &'static str,
+        accel_dps2: f64,
+        at: SystemTime,
+    },
+}
+
+/// The firmware's defaults (`DEFAULTS` in `telescope/main/main.cpp`, also the sim's in
+/// `telescope/host/sim/src/main.cpp`): used for a field the ConfigGet reply leaves out.
+/// `proto/config.proto` does not state values; ConfigGet carries every field, so these apply
+/// only to a firmware that predates one of them.
+pub const FIRMWARE_DEFAULT_LIMITS: PointingLimits = PointingLimits {
+    az: AxisCaps {
+        max_rate_dps: 90.0,
+        max_accel_dps2: 180.0,
+    },
+    el: AxisCaps {
+        max_rate_dps: 30.0,
+        max_accel_dps2: 60.0,
+    },
+    horizon_limit_deg: 10.0,
+};
+
+/// Reads the limits with ConfigGet; a field the reply leaves out takes its
+/// [`FIRMWARE_DEFAULT_LIMITS`] value. A reply that is not a ConfigGetReply with a config is
+/// `SessionError::UnexpectedReply`.
+pub async fn fetch_limits(session: &Session) -> Result<PointingLimits, PointingError> {
+    let response = session
+        .request(request::Command::ConfigGet(ConfigGet {}))
+        .await?;
+    let Some(response::Result::ConfigGet(ConfigGetReply {
+        config: Some(config),
+    })) = response.result
+    else {
+        return Err(SessionError::UnexpectedReply.into());
+    };
+    let caps = |axis: Option<AxisConfig>, default: AxisCaps| {
+        let axis = axis.unwrap_or_default();
+        AxisCaps {
+            max_rate_dps: axis.max_rate_dps.unwrap_or(default.max_rate_dps),
+            max_accel_dps2: axis.max_accel_dps2.unwrap_or(default.max_accel_dps2),
+        }
+    };
+    let d = FIRMWARE_DEFAULT_LIMITS;
+    Ok(PointingLimits {
+        az: caps(config.az, d.az),
+        el: caps(config.el, d.el),
+        horizon_limit_deg: config
+            .supervisor
+            .and_then(|s| s.horizon_limit_deg)
+            .unwrap_or(d.horizon_limit_deg),
+    })
+}
+
+/// When `body`'s apparent elevation first drops below the reachable elevation
+/// (`horizon_limit_deg + ELEVATION_MARGIN_DEG`) within 24 h of `from`; `Some(from)` if it already
+/// is, `None` if it stays reachable for 24 h.
+pub fn plan_end(
+    eph: &dyn Ephemeris,
+    body: Body,
+    observer: &Observer,
+    from: SystemTime,
+    limits: &PointingLimits,
+) -> Option<SystemTime> {
+    next_below(
+        eph,
+        body,
+        observer,
+        from,
+        Duration::from_secs(24 * 3600),
+        limits.horizon_limit_deg + ELEVATION_MARGIN_DEG,
+    )
+}
+
+/// The start of the window the telescope's shaper owns: the slew to the path.
+const SLEW_ALLOWANCE: Duration = Duration::from_secs(60);
+
+/// Refuses `path` from `from` if its target's apparent elevation at `from` is below the reachable
+/// elevation, or if following it over `window` (to the path's end, if sooner) needs an axis rate
+/// or acceleration above the caps. Rates and accelerations are central differences of the
+/// path's axis angles at 1 s, from `from` + 60 s on (the slew is shaped by the telescope).
+///
+/// Takes a [`SkyPath`] rather than any `Path`: the elevation check needs the target's sky
+/// elevation, which a `Path`'s axis angles do not give.
+pub fn check_plan(
+    path: &SkyPath,
+    from: SystemTime,
+    window: Duration,
+    limits: &PointingLimits,
+) -> Result<(), PlanRefusal> {
+    let el_deg = path.sky(from).el_deg;
+    if el_deg < limits.horizon_limit_deg + ELEVATION_MARGIN_DEG {
+        return Err(PlanRefusal::BelowHorizon { el_deg });
+    }
+    check_rates(path, from, window, limits)
+}
+
+fn check_rates(
+    path: &dyn Path,
+    from: SystemTime,
+    window: Duration,
+    limits: &PointingLimits,
+) -> Result<(), PlanRefusal> {
+    let mut last = from + window;
+    if let Some(end) = path.end() {
+        last = last.min(end);
+    }
+    let second = Duration::from_secs(1);
+    let mut t = from + SLEW_ALLOWANCE;
+    if t > last {
+        return Ok(());
+    }
+    let (mut before, mut here) = (path.at(t - second), path.at(t));
+    while t <= last {
+        let after = path.at(t + second);
+        for (axis, caps, b, h, a) in [
+            (
+                "azimuth",
+                limits.az,
+                before.az_deg,
+                here.az_deg,
+                after.az_deg,
+            ),
+            (
+                "elevation",
+                limits.el,
+                before.el_deg,
+                here.el_deg,
+                after.el_deg,
+            ),
+        ] {
+            let rate_dps = ((a - b) / 2.0).abs();
+            if rate_dps > caps.max_rate_dps {
+                return Err(PlanRefusal::TooFast {
+                    axis,
+                    rate_dps,
+                    at: t,
+                });
+            }
+            let accel_dps2 = (a - 2.0 * h + b).abs();
+            if accel_dps2 > caps.max_accel_dps2 {
+                return Err(PlanRefusal::TooAccelerating {
+                    axis,
+                    accel_dps2,
+                    at: t,
+                });
+            }
+        }
+        (before, here) = (here, after);
+        t += second;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::model::Orientation;
+    use super::super::sky_path::AxisOffset;
+    use super::super::sky_path::stub::{FnEphemeris, observer, secs, t0};
+    use super::*;
+    use crate::test_support::connected;
+    use ephemeris::Horizontal;
+    use starfinder_proto::{Config, SupervisorConfig};
+    use std::sync::Arc;
+
+    fn limits() -> PointingLimits {
+        PointingLimits {
+            az: AxisCaps {
+                max_rate_dps: 30.0,
+                max_accel_dps2: 60.0,
+            },
+            el: AxisCaps {
+                max_rate_dps: 5.0,
+                max_accel_dps2: 1.0,
+            },
+            horizon_limit_deg: 10.0,
+        }
+    }
+
+    fn level() -> Orientation {
+        Orientation {
+            base_heading_deg: 20.0,
+            base_pitch_deg: 0.0,
+            base_roll_deg: 0.0,
+            el_offset_deg: 0.0,
+        }
+    }
+
+    fn sky_path(f: impl Fn(f64) -> Horizontal + Send + Sync + 'static) -> SkyPath {
+        SkyPath::new(
+            Arc::new(FnEphemeris::new(f)),
+            Body::Jupiter,
+            observer(),
+            level(),
+            AxisOffset::default(),
+            t0(),
+            0.0,
+            None,
+        )
+    }
+
+    #[test]
+    fn below_horizon_is_refused() {
+        let low = sky_path(|_| Horizontal {
+            az_deg: 120.0,
+            el_deg: 11.5,
+        });
+        match check_plan(&low, t0(), PLAN_WINDOW, &limits()) {
+            Err(PlanRefusal::BelowHorizon { el_deg }) => assert!((el_deg - 11.5).abs() < 1e-9),
+            other => panic!("{other:?}"),
+        }
+        let up = sky_path(|_| Horizontal {
+            az_deg: 120.0,
+            el_deg: 12.5,
+        });
+        assert_eq!(check_plan(&up, t0(), PLAN_WINDOW, &limits()), Ok(()));
+        // The sky elevation counts, not the axis angle: a 3° elevation offset would put the
+        // axis angle above 12° for a target at 11.5°.
+        let offset = SkyPath::new(
+            Arc::new(FnEphemeris::new(|_| Horizontal {
+                az_deg: 120.0,
+                el_deg: 11.5,
+            })),
+            Body::Jupiter,
+            observer(),
+            Orientation {
+                el_offset_deg: -3.0,
+                ..level()
+            },
+            AxisOffset::default(),
+            t0(),
+            0.0,
+            None,
+        );
+        assert!(matches!(
+            check_plan(&offset, t0(), PLAN_WINDOW, &limits()),
+            Err(PlanRefusal::BelowHorizon { .. })
+        ));
+    }
+
+    #[test]
+    fn too_fast_is_refused_after_the_first_minute() {
+        // 50°/s in azimuth for the first 55 s, then still: the slew's business, not refused.
+        let early = sky_path(|s| Horizontal {
+            az_deg: 100.0 + 50.0 * s.clamp(0.0, 55.0),
+            el_deg: 45.0,
+        });
+        assert_eq!(check_plan(&early, t0(), PLAN_WINDOW, &limits()), Ok(()));
+
+        // Still until 120 s, then 50°/s: refused, at or after the first minute.
+        let late = sky_path(|s| Horizontal {
+            az_deg: 100.0 + 50.0 * (s - 120.0).max(0.0),
+            el_deg: 45.0,
+        });
+        match check_plan(&late, t0(), PLAN_WINDOW, &limits()) {
+            Err(PlanRefusal::TooFast { axis, rate_dps, at }) => {
+                assert_eq!(axis, "azimuth");
+                assert!((rate_dps - 50.0).abs() < 1.0, "{rate_dps}");
+                assert!(at >= secs(120.0) && at <= secs(122.0), "{at:?}");
+            }
+            other => panic!("{other:?}"),
+        }
+        // Outside the window: not checked.
+        assert_eq!(
+            check_plan(&late, t0(), Duration::from_secs(100), &limits()),
+            Ok(())
+        );
+
+        // Elevation wobbling 1° at 1.5 rad/s: slow (≈1°/s) but accelerating ≈2°/s² > 1°/s².
+        let wobble = sky_path(|s| Horizontal {
+            az_deg: 100.0,
+            el_deg: 45.0 + (1.5 * s).sin(),
+        });
+        match check_plan(&wobble, t0(), PLAN_WINDOW, &limits()) {
+            Err(PlanRefusal::TooAccelerating {
+                axis, accel_dps2, ..
+            }) => {
+                assert_eq!(axis, "elevation");
+                assert!(accel_dps2 > 1.0 && accel_dps2 < 2.0, "{accel_dps2}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn refusals_read_well() {
+        let below = PlanRefusal::BelowHorizon { el_deg: 8.04 };
+        assert_eq!(
+            below.to_string(),
+            "the target is 8.0° above the horizon, below the telescope's reach"
+        );
+        let fast = PlanRefusal::TooFast {
+            axis: "azimuth",
+            rate_dps: 41.256,
+            at: t0(),
+        };
+        assert_eq!(
+            fast.to_string(),
+            "following the target needs the azimuth axis to turn at 41.26°/s, faster than it may"
+        );
+    }
+
+    #[test]
+    fn plan_end_is_when_target_reaches_the_limit() {
+        // Setting 0.01°/s from 30°: reaches 12° (10° limit + 2° margin) at 1800 s.
+        let eph = FnEphemeris::new(|s| Horizontal {
+            az_deg: 250.0,
+            el_deg: 30.0 - 0.01 * s,
+        });
+        let end = plan_end(&eph, Body::Saturn, &observer(), t0(), &limits()).unwrap();
+        let s = end.duration_since(t0()).unwrap().as_secs_f64();
+        assert!((s - 1800.0).abs() <= 1.0, "{s}");
+        // Already below: now.
+        assert_eq!(
+            plan_end(&eph, Body::Saturn, &observer(), secs(2000.0), &limits()),
+            Some(secs(2000.0))
+        );
+        // Never sets within 24 h.
+        let up = FnEphemeris::new(|_| Horizontal {
+            az_deg: 0.0,
+            el_deg: 60.0,
+        });
+        assert_eq!(
+            plan_end(&up, Body::Saturn, &observer(), t0(), &limits()),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn fetch_limits_reads_config_get() {
+        let (session, mut fake) = connected().await;
+        let telescope = async {
+            let command = fake.next_command().await;
+            assert!(
+                matches!(command, request::Command::ConfigGet(_)),
+                "{command:?}"
+            );
+            fake.reply(response::Result::ConfigGet(ConfigGetReply {
+                config: Some(Config {
+                    az: Some(AxisConfig {
+                        max_rate_dps: Some(12.0),
+                        max_accel_dps2: Some(24.0),
+                        ..Default::default()
+                    }),
+                    // No caps for elevation: the firmware defaults.
+                    el: Some(AxisConfig::default()),
+                    supervisor: Some(SupervisorConfig {
+                        horizon_limit_deg: Some(15.0),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+            }))
+            .await;
+        };
+        let (limits, ()) = tokio::join!(fetch_limits(&session), telescope);
+        assert_eq!(
+            limits.unwrap(),
+            PointingLimits {
+                az: AxisCaps {
+                    max_rate_dps: 12.0,
+                    max_accel_dps2: 24.0
+                },
+                el: AxisCaps {
+                    max_rate_dps: 30.0,
+                    max_accel_dps2: 60.0
+                },
+                horizon_limit_deg: 15.0,
+            }
+        );
+
+        // A reply that is not a ConfigGetReply is an error.
+        let telescope = async {
+            fake.next_command().await;
+            fake.accept().await;
+        };
+        let (limits, ()) = tokio::join!(fetch_limits(&session), telescope);
+        assert!(
+            matches!(limits, Err(PointingError::Session(_))),
+            "{limits:?}"
+        );
+    }
+}

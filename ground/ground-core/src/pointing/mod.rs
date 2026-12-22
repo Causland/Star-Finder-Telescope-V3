@@ -3,9 +3,16 @@
 pub mod declination;
 pub mod model;
 pub mod orient;
+pub mod plan;
+pub mod sky_path;
 
 pub use declination::declination_deg;
 pub use orient::{OrientConfig, OrientPhase, Oriented, orient};
+pub use plan::{
+    AxisCaps, ELEVATION_MARGIN_DEG, FIRMWARE_DEFAULT_LIMITS, PLAN_WINDOW, PlanRefusal,
+    PointingLimits, check_plan, fetch_limits, plan_end,
+};
+pub use sky_path::{AxisOffset, SETTLED_MIN_SAMPLES, SkyPath, settled_axes, sync_offset};
 
 use crate::session::SessionError;
 
