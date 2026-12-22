@@ -68,8 +68,12 @@ const CENTRED_DEG: f64 = 0.1;
 /// The window averaged while centring, and synced from.
 const CENTRE_WINDOW: Duration = Duration::from_secs(5);
 /// Most centring rounds. Where an axis holds within its band after a nudge is random, so a
-/// round reaches `CENTRED_DEG` about half the time (seen: 2 to 7 rounds).
-const CENTRE_ROUNDS: u32 = 20;
+/// round may miss `CENTRED_DEG` however good the nudge; at half gain the nudge settles over a
+/// few rounds rather than chasing each landing.
+const CENTRE_ROUNDS: u32 = 30;
+/// Share of each round's measured error added to the nudge. Below 1 so one landing's random
+/// offset inside the hold band moves the nudge by only part of it.
+const CENTRE_GAIN: f64 = 0.5;
 /// Band passed to `settled_axes` when syncing: every measured angle in the window within this of
 /// its setpoint. The hold band, plus the overshoot of a catch-up burst.
 const SETTLED_BAND_DEG: f64 = 0.6;
@@ -604,7 +608,7 @@ impl Rig {
         })
     }
 
-    /// Orients, tracks the best target, centres it by nudging with the truth error (at least
+    /// Orients, tracks the best target, centres it by nudging with `CENTRE_GAIN` of the truth error (at least
     /// once, then until the 5 s mean is below `CENTRED_DEG`) and syncs on it. Returns the
     /// orientation, the sync offset, and a second target.
     async fn orient_and_sync(&mut self) -> (Oriented, AxisOffset, Body) {
@@ -671,8 +675,8 @@ impl Rig {
                 .await;
                 return (oriented, sync, b);
             }
-            nudge.az_deg += d_az;
-            nudge.el_deg += d_el;
+            nudge.az_deg += CENTRE_GAIN * d_az;
+            nudge.el_deg += CENTRE_GAIN * d_el;
             // An axis holding inside its band stays put when its setpoint steps by less than
             // the band at a slow rate (`Axis::updateHold`), so a small nudge alone may not move
             // it. Step out past the band first, then back: each move then ends with the axis
