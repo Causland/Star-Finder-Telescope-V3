@@ -5,10 +5,12 @@ pub mod geometry;
 
 use crate::session::{Session, SessionConfig, SessionError, SessionState, TelemetryBind};
 use starfinder_proto::{
-    Accepted, HelloReply, Message, RejectReason, Rejected, Request, Response, Telemetry, request,
-    response,
+    Accepted, Axis, AxisState, FaultReason, GpsFix, HelloReply, ImuState, ManualMove, Message,
+    Mode, RejectReason, Rejected, Request, Response, Telemetry, Vec3 as ProtoVec3, fault_reason,
+    manual_move, request, response,
 };
 use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -169,4 +171,271 @@ pub async fn send_telemetry_to(port: u16, telemetry: Telemetry) {
         .send_to(&telemetry.encode_to_vec(), to)
         .await
         .unwrap();
+}
+
+/// How often the fake mount publishes telemetry.
+const MOUNT_TICK: Duration = Duration::from_millis(5);
+
+/// Mount time simulated per telemetry tick: a manual rate moves the fake's axis this many
+/// seconds' worth per tick, so a 39 s spin at 10°/s takes well under a second of test time.
+const MOUNT_TICK_SIM_S: f64 = 0.5;
+
+/// Ticks between an accepted manual stop and Hold, with the azimuth output still on.
+const MOUNT_STOP_TICKS: u32 = 3;
+
+/// What the fake mount is doing and what its telemetry shows; tests may change it at any time.
+pub struct MountState {
+    pub mode: Mode,
+    /// Set with `Mode::Fault`.
+    pub fault: Option<FaultReason>,
+    /// Reported azimuth axis angle; it is also the true one (no encoder offset).
+    pub az_deg: f64,
+    /// Reported elevation axis angle.
+    pub el_deg: f64,
+    /// True base-frame elevation minus the reported elevation axis angle.
+    pub el_offset_deg: f64,
+    /// The manual azimuth rate being run, in degrees per (simulated) second.
+    pub rate_az_dps: f64,
+    pub base: geometry::Base,
+    /// Hard-iron bias added to every magnetometer reading, tube frame, µT.
+    pub bias_ut: geometry::Vec3,
+    /// Noise source and per-component sigmas for accel (g) and mag (µT); `None`: noise-free.
+    pub noise: Option<(geometry::Gaussian, f64, f64)>,
+    pub gps: Option<GpsFix>,
+    pub epochs: (u32, u32),
+    /// An azimuth output that stays on in Hold (a hold-band correction that never ends).
+    pub hold_az_output_us: Option<u32>,
+    /// Magnitude of a magnetometer x offset that alternates sign every sample in Hold.
+    pub hold_mag_jitter_ut: f64,
+    /// Enter Fault once a manual move has turned the azimuth this far.
+    pub fault_after_turn_deg: Option<f64>,
+    turned_deg: f64,
+    stopping_ticks: u32,
+    jitter_sign: f64,
+}
+
+impl MountState {
+    /// In Hold at azimuth 0 and elevation axis 30, with a GPS fix, noise-free.
+    pub fn new(base: geometry::Base, bias_ut: geometry::Vec3, gps: Option<GpsFix>) -> Self {
+        Self {
+            mode: Mode::Hold,
+            fault: None,
+            az_deg: 0.0,
+            el_deg: 30.0,
+            el_offset_deg: 0.0,
+            rate_az_dps: 0.0,
+            base,
+            bias_ut,
+            noise: None,
+            gps,
+            epochs: (1, 1),
+            hold_az_output_us: None,
+            hold_mag_jitter_ut: 0.0,
+            fault_after_turn_deg: None,
+            turned_deg: 0.0,
+            stopping_ticks: 0,
+            jitter_sign: 1.0,
+        }
+    }
+
+    fn az_output_us(&self) -> Option<u32> {
+        match self.mode {
+            Mode::Manual if self.rate_az_dps != 0.0 || self.stopping_ticks > 0 => Some(1600),
+            Mode::Hold => self.hold_az_output_us,
+            _ => None,
+        }
+    }
+
+    /// Advances one tick and gives the telemetry for it.
+    fn tick(&mut self, telescope_time_us: u64) -> Telemetry {
+        if self.mode == Mode::Manual {
+            let step = self.rate_az_dps * MOUNT_TICK_SIM_S;
+            self.az_deg += step;
+            self.turned_deg += step.abs();
+            if self.stopping_ticks > 0 {
+                self.stopping_ticks -= 1;
+                if self.stopping_ticks == 0 {
+                    self.mode = Mode::Hold;
+                }
+            }
+            if self
+                .fault_after_turn_deg
+                .is_some_and(|limit| self.turned_deg >= limit)
+            {
+                self.mode = Mode::Fault;
+                self.rate_az_dps = 0.0;
+                self.fault = Some(FaultReason {
+                    kind: fault_reason::Kind::FeedbackLost as i32,
+                    axis: Axis::Az as i32,
+                });
+            }
+        }
+        let truth = geometry::truth(&self.base, self.az_deg, self.el_deg + self.el_offset_deg);
+        let mut accel = truth.accel_g;
+        let mut mag = [
+            truth.mag_ut[0] + self.bias_ut[0],
+            truth.mag_ut[1] + self.bias_ut[1],
+            truth.mag_ut[2] + self.bias_ut[2],
+        ];
+        if let Some((g, accel_sigma, mag_sigma)) = &mut self.noise {
+            accel = g.perturb(accel, *accel_sigma);
+            mag = g.perturb(mag, *mag_sigma);
+        }
+        if self.mode == Mode::Hold {
+            mag[0] += self.jitter_sign * self.hold_mag_jitter_ut;
+            self.jitter_sign = -self.jitter_sign;
+        }
+        let vec3 = |v: geometry::Vec3| ProtoVec3 {
+            x: v[0] as f32,
+            y: v[1] as f32,
+            z: v[2] as f32,
+        };
+        Telemetry {
+            telescope_time_us,
+            mode: self.mode as i32,
+            fault: self.fault,
+            az: Some(AxisState {
+                angle_deg: self.az_deg as f32,
+                epoch: self.epochs.0,
+                output_pulse_us: self.az_output_us(),
+                feedback_ok: true,
+                ..Default::default()
+            }),
+            el: Some(AxisState {
+                angle_deg: self.el_deg as f32,
+                epoch: self.epochs.1,
+                feedback_ok: true,
+                ..Default::default()
+            }),
+            focus: Some(AxisState {
+                feedback_ok: true,
+                ..Default::default()
+            }),
+            gps: self.gps,
+            imu: Some(ImuState {
+                mag_ut: Some(vec3(mag)),
+                accel_g: Some(vec3(accel)),
+                tube_elevation_deg: 0.0,
+                plausible: true,
+            }),
+            ..Default::default()
+        }
+    }
+
+    /// Answers one command the way the telescope's manual control would.
+    fn command(&mut self, command: &request::Command) -> response::Result {
+        let accepted = response::Result::Accepted(Accepted {});
+        let request::Command::ManualMove(ManualMove { r#move: Some(m) }) = command else {
+            return accepted;
+        };
+        if self.mode == Mode::Fault {
+            return response::Result::Rejected(Rejected {
+                reason: RejectReason::WrongMode as i32,
+                detail: String::new(),
+            });
+        }
+        match m {
+            manual_move::Move::Rate(rate) => {
+                self.mode = Mode::Manual;
+                self.rate_az_dps = f64::from(rate.az_deg_s);
+                self.stopping_ticks = 0;
+            }
+            manual_move::Move::Stop(_) => {
+                self.rate_az_dps = 0.0;
+                if self.mode == Mode::Manual {
+                    self.stopping_ticks = MOUNT_STOP_TICKS;
+                }
+            }
+            manual_move::Move::GoTo(_) => {}
+        }
+        accepted
+    }
+}
+
+/// A fake telescope with a mount: answers every request (logging all but Pings), runs manual
+/// azimuth rates on a sped-up clock, and publishes telemetry with IMU vectors from `geometry`.
+pub struct FakeMount {
+    pub state: Arc<Mutex<MountState>>,
+    log: Arc<Mutex<Vec<request::Command>>>,
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+}
+
+impl FakeMount {
+    /// Takes over `fake`'s connection and publishes telemetry to `session`.
+    pub fn start(fake: Fake, session: &Session, state: MountState) -> Self {
+        let state = Arc::new(Mutex::new(state));
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let commands = {
+            let (state, log) = (state.clone(), log.clone());
+            let mut fake = fake;
+            tokio::spawn(async move {
+                while let Some(request) = fake.read_request().await {
+                    let command = request.command.unwrap();
+                    let result = if matches!(command, request::Command::Ping(_)) {
+                        response::Result::Accepted(Accepted {})
+                    } else {
+                        let result = state.lock().unwrap().command(&command);
+                        log.lock().unwrap().push(command);
+                        result
+                    };
+                    fake.reply(result).await;
+                }
+            })
+        };
+        let telemetry = {
+            let state = state.clone();
+            let to = SocketAddr::from(([127, 0, 0, 1], session.telemetry_addr().port()));
+            tokio::spawn(async move {
+                let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+                let booted = Instant::now();
+                let mut interval = tokio::time::interval(MOUNT_TICK);
+                let mut last_us = 0;
+                loop {
+                    interval.tick().await;
+                    let since_boot = u64::try_from(booted.elapsed().as_micros()).unwrap();
+                    last_us = (last_us + 1).max(BOOT_CLOCK_US + since_boot);
+                    let telemetry = state.lock().unwrap().tick(last_us);
+                    let _ = socket.send_to(&telemetry.encode_to_vec(), to).await;
+                }
+            })
+        };
+        Self {
+            state,
+            log,
+            tasks: vec![commands, telemetry],
+        }
+    }
+
+    /// Every request received but Pings, in order.
+    pub fn commands(&self) -> Vec<request::Command> {
+        self.log.lock().unwrap().clone()
+    }
+
+    /// Waits until the commands received satisfy `f`; fails after `within`.
+    pub async fn wait_commands(
+        &self,
+        within: Duration,
+        mut f: impl FnMut(&[request::Command]) -> bool,
+    ) -> Vec<request::Command> {
+        let deadline = Instant::now() + within;
+        loop {
+            let commands = self.commands();
+            if f(&commands) {
+                return commands;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "commands never matched; got {commands:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    }
+}
+
+impl Drop for FakeMount {
+    fn drop(&mut self) {
+        for task in &self.tasks {
+            task.abort();
+        }
+    }
 }
