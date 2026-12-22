@@ -264,6 +264,7 @@ mod tests {
     use super::path::{AxisTarget, Point, Sweep};
     use super::plan::{MAX_BATCH_POINTS, TrackerConfig};
     use super::*;
+    use crate::session::LinkState;
     use crate::test_support::{Fake, connected, send_telemetry, wait_state};
     use starfinder_proto::{RejectReason, Telemetry, TrajectoryAppend, request};
     use std::sync::atomic::Ordering;
@@ -814,6 +815,13 @@ mod tests {
         });
         let tracker = session.track(sweep(), config()).await.unwrap();
         let status = tracker.status();
+        // A dropped link is redialled, not closed: close it for good.
+        let mut state = session.state();
+        state
+            .wait_for(|s| matches!(s.link, LinkState::Reconnecting { .. }))
+            .await
+            .unwrap();
+        session.clone().close().await;
         let end = timeout(Duration::from_secs(2), tracker.finished())
             .await
             .expect("the track did not end");

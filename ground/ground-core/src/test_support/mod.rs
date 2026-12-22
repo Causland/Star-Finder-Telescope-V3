@@ -25,6 +25,7 @@ pub fn test_config(telescope: SocketAddr) -> SessionConfig {
         telemetry: TelemetryBind::Addr("127.0.0.1:0".parse().unwrap()),
         idle_ping: Duration::from_millis(100),
         request_timeout: Duration::from_millis(300),
+        reconnect_period: Duration::from_millis(50),
     }
 }
 

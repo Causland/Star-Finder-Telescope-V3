@@ -6,6 +6,7 @@ use common::{SimProcess, wait_for};
 use ground_core::session::{
     LinkState, Session, SessionConfig, SessionError, SessionState, TelemetryBind,
 };
+use ground_core::test_support::relay::Relay;
 use starfinder_proto::{
     ClearFault, Mode, Ping, RejectReason, SetTelemetryRate, Telemetry, request,
 };
@@ -185,17 +186,56 @@ async fn clear_fault_in_hold_is_rejected() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn sim_exit_closes_the_session() {
+async fn sim_exit_makes_the_session_reconnect_until_closed() {
     let (mut sim, session) = start().await;
     sim.kill();
     wait_for(&mut session.state(), Duration::from_secs(2), |s| {
-        matches!(s.link, LinkState::Closed { .. })
+        matches!(s.link, LinkState::Reconnecting { .. })
     })
     .await;
     assert!(matches!(
         session.manual_stop().await,
-        Err(SessionError::Closed { .. })
+        Err(SessionError::Reconnecting)
     ));
+    let state = session.state();
+    session.close().await;
+    assert!(matches!(state.borrow().link, LinkState::Closed { .. }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn severed_link_reconnects_and_telemetry_continues() {
+    let (sim, telemetry) = SimProcess::start();
+    let relay = Relay::start(sim.command).await;
+    let session = Session::connect(SessionConfig {
+        telescope: relay.addr(),
+        telemetry: TelemetryBind::Socket(telemetry),
+        ..SessionConfig::default()
+    })
+    .await
+    .expect("connect through the relay");
+    wait_for(&mut session.state(), Duration::from_secs(2), |s| {
+        s.telemetry_count >= 3
+    })
+    .await;
+    relay.sever();
+    wait_for(&mut session.state(), Duration::from_secs(5), |s| {
+        matches!(s.link, LinkState::Reconnecting { .. })
+    })
+    .await;
+    let state = wait_for(&mut session.state(), Duration::from_secs(5), |s| {
+        s.link == LinkState::Connected
+    })
+    .await;
+    assert_eq!(state.reconnects, 1);
+    let count = state.telemetry_count;
+    wait_for(&mut session.state(), Duration::from_secs(5), |s| {
+        s.telemetry_count >= count + 5
+    })
+    .await;
+    session
+        .request(request::Command::Ping(Ping {}))
+        .await
+        .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]

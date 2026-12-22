@@ -1,10 +1,15 @@
 //! The task that owns the TCP command connection: one exchange at a time, idle pings,
-//! a time sync sample from every response, and a watch on the socket while idle.
+//! a time sync sample from every response, and a watch on the socket while idle. When the
+//! link drops it redials, keeping the session, its time sync and its telemetry task.
 
 use crate::framing::{encode_request, read_response};
-use crate::session::{LinkState, SessionError, SessionState};
+use crate::session::{HelloInfo, LinkState, Reconnect, SessionError, SessionState, check_rejected};
 use crate::time_sync::{DEFAULT_WINDOW, Sample, TimeSync};
-use starfinder_proto::{Ping, Request, Response, request};
+use starfinder_proto::{
+    Hello, HelloReply, Ping, ProtocolVersion, Request, Response, request, response,
+};
+use std::future::Future;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 use tokio::io::AsyncWriteExt;
@@ -18,10 +23,29 @@ pub(crate) type Envelope = (
     oneshot::Sender<Result<Response, SessionError>>,
 );
 
+/// Why a redial attempt failed.
+enum DialError {
+    /// Try again after the reconnect period.
+    Retry,
+    /// The telescope cannot be used (protocol mismatch): close for good.
+    Fatal(SessionError),
+}
+
+/// How `serve` ended.
+enum Ended {
+    /// The session is over, for this reason.
+    Closed(String),
+    /// The link dropped, for this reason; redial.
+    Lost(String),
+}
+
 pub(crate) struct CommandTask {
-    stream: TcpStream,
+    /// `None` while reconnecting.
+    stream: Option<TcpStream>,
+    telescope: SocketAddr,
     idle_ping: Duration,
     request_timeout: Duration,
+    reconnect_period: Duration,
     state: watch::Sender<SessionState>,
     time_sync: TimeSync,
     last_exchange: Instant,
@@ -31,14 +55,18 @@ pub(crate) struct CommandTask {
 impl CommandTask {
     pub(crate) fn new(
         stream: TcpStream,
+        telescope: SocketAddr,
         idle_ping: Duration,
         request_timeout: Duration,
+        reconnect_period: Duration,
         state: watch::Sender<SessionState>,
     ) -> Self {
         CommandTask {
-            stream,
+            stream: Some(stream),
+            telescope,
             idle_ping,
             request_timeout,
+            reconnect_period,
             state,
             time_sync: TimeSync::new(DEFAULT_WINDOW),
             last_exchange: Instant::now(),
@@ -65,7 +93,9 @@ impl CommandTask {
             command: Some(command),
         });
         let sent = Instant::now();
-        let stream = &mut self.stream;
+        let Some(stream) = self.stream.as_mut() else {
+            return Err(SessionError::Reconnecting);
+        };
         let response = tokio::time::timeout(self.request_timeout, async {
             stream.write_all(&bytes).await?;
             Ok::<_, SessionError>(read_response(stream).await?)
@@ -89,8 +119,28 @@ impl CommandTask {
         Ok(response)
     }
 
+    /// Exchanges `Hello` and checks the protocol version.
+    pub(crate) async fn hello(&mut self) -> Result<HelloReply, SessionError> {
+        let reply = self
+            .exchange(request::Command::Hello(Hello {
+                protocol_version: ProtocolVersion::Current as u32,
+            }))
+            .await?;
+        let hello = match check_rejected(reply)?.result {
+            Some(response::Result::Hello(hello)) => hello,
+            _ => return Err(SessionError::UnexpectedReply),
+        };
+        if hello.protocol_version != ProtocolVersion::Current as u32 {
+            return Err(SessionError::ProtocolMismatch {
+                telescope: hello.protocol_version,
+            });
+        }
+        Ok(hello)
+    }
+
     /// Serves commands until the link fails, `shutdown` is notified, or every `Session`
-    /// is dropped. Then publishes `Closed` and fails whatever is still queued.
+    /// is dropped; a lost link is redialled every `reconnect_period`. Then publishes
+    /// `Closed` and fails whatever is still queued.
     pub(crate) async fn run(
         mut self,
         mut commands: mpsc::Receiver<Envelope>,
@@ -99,34 +149,10 @@ impl CommandTask {
         _finished: watch::Sender<()>,
     ) {
         let reason = loop {
-            let idle_deadline = tokio::time::Instant::from_std(self.last_exchange + self.idle_ping);
-            tokio::select! {
-                biased;
-                () = shutdown.notified() => break "closed by the ground station".to_string(),
-                envelope = commands.recv() => {
-                    let Some((command, reply)) = envelope else {
-                        break "session dropped".to_string();
-                    };
-                    match self.exchange(command).await {
-                        Ok(response) => {
-                            let _ = reply.send(Ok(response));
-                        }
-                        Err(error) => {
-                            let reason = error.to_string();
-                            self.stop_telemetry().await;
-                            self.publish_closed(&reason);
-                            let _ = reply.send(Err(error));
-                            break reason;
-                        }
-                    }
-                }
-                () = tokio::time::sleep_until(idle_deadline) => {
-                    if let Err(error) = self.exchange(request::Command::Ping(Ping {})).await {
-                        break format!("idle ping failed: {error}");
-                    }
-                }
-                readable = self.stream.readable() => {
-                    if let Some(reason) = self.check_idle_socket(readable) {
+            match self.serve(&mut commands, &shutdown).await {
+                Ended::Closed(reason) => break reason,
+                Ended::Lost(reason) => {
+                    if let Some(reason) = self.reconnect(&mut commands, &shutdown, reason).await {
                         break reason;
                     }
                 }
@@ -142,14 +168,138 @@ impl CommandTask {
         }
     }
 
+    /// The connected phase: serves commands and idle pings until the link drops or the
+    /// session ends.
+    async fn serve(&mut self, commands: &mut mpsc::Receiver<Envelope>, shutdown: &Notify) -> Ended {
+        loop {
+            let idle_deadline = tokio::time::Instant::from_std(self.last_exchange + self.idle_ping);
+            tokio::select! {
+                biased;
+                () = shutdown.notified() => {
+                    return Ended::Closed("closed by the ground station".to_string());
+                }
+                envelope = commands.recv() => {
+                    let Some((command, reply)) = envelope else {
+                        return Ended::Closed("session dropped".to_string());
+                    };
+                    match self.exchange(command).await {
+                        Ok(response) => {
+                            let _ = reply.send(Ok(response));
+                        }
+                        Err(error) => {
+                            let _ = reply.send(Err(SessionError::Reconnecting));
+                            return Ended::Lost(error.to_string());
+                        }
+                    }
+                }
+                () = tokio::time::sleep_until(idle_deadline) => {
+                    if let Err(error) = self.exchange(request::Command::Ping(Ping {})).await {
+                        return Ended::Lost(format!("idle ping failed: {error}"));
+                    }
+                }
+                readable = self.readable() => {
+                    if let Some(reason) = self.check_idle_socket(readable) {
+                        return Ended::Lost(reason);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Redials until connected. Returns `None` once connected again, or the reason the
+    /// session must close (shutdown, every `Session` dropped, or a protocol mismatch).
+    /// Requests that arrive meanwhile fail at once with `Reconnecting`.
+    async fn reconnect(
+        &mut self,
+        commands: &mut mpsc::Receiver<Envelope>,
+        shutdown: &Notify,
+        reason: String,
+    ) -> Option<String> {
+        // Closing the socket lets the telescope see the link is gone.
+        self.stream = None;
+        let since = SystemTime::now();
+        let down = Instant::now();
+        let mut attempts = 0u32;
+        loop {
+            attempts += 1;
+            self.state.send_modify(|state| {
+                state.link = LinkState::Reconnecting {
+                    since,
+                    attempts,
+                    reason: reason.clone(),
+                };
+            });
+            let attempt_started = tokio::time::Instant::now();
+            let outcome = match interruptible(commands, shutdown, self.dial()).await {
+                Ok(outcome) => outcome,
+                Err(stop) => return Some(stop),
+            };
+            match outcome {
+                Ok(hello) => {
+                    let down_for = down.elapsed();
+                    self.state.send_modify(|state| {
+                        state.link = LinkState::Connected;
+                        state.hello = HelloInfo {
+                            protocol_version: hello.protocol_version,
+                            firmware_version: hello.firmware_version,
+                        };
+                        state.reconnects += 1;
+                        state.last_reconnect = Some(Reconnect {
+                            down_for,
+                            rebooted: false,
+                        });
+                    });
+                    return None;
+                }
+                Err(DialError::Fatal(error)) => return Some(error.to_string()),
+                Err(DialError::Retry) => {}
+            }
+            let next = tokio::time::sleep_until(attempt_started + self.reconnect_period);
+            if let Err(stop) = interruptible(commands, shutdown, next).await {
+                return Some(stop);
+            }
+        }
+    }
+
+    /// One redial: connect within `request_timeout`, then `Hello` and the protocol check.
+    async fn dial(&mut self) -> Result<HelloReply, DialError> {
+        let connect = TcpStream::connect(self.telescope);
+        let Ok(Ok(stream)) = tokio::time::timeout(self.request_timeout, connect).await else {
+            return Err(DialError::Retry);
+        };
+        if stream.set_nodelay(true).is_err() {
+            return Err(DialError::Retry);
+        }
+        self.stream = Some(stream);
+        match self.hello().await {
+            Ok(hello) => Ok(hello),
+            Err(error @ SessionError::ProtocolMismatch { .. }) => Err(DialError::Fatal(error)),
+            Err(_) => {
+                self.stream = None;
+                Err(DialError::Retry)
+            }
+        }
+    }
+
+    /// Resolves when the socket is readable; never while there is no socket.
+    async fn readable(&self) -> std::io::Result<()> {
+        match &self.stream {
+            Some(stream) => stream.readable().await,
+            None => std::future::pending().await,
+        }
+    }
+
     /// The socket became readable with no request outstanding: the peer closed it, or
-    /// sent something unasked (a protocol error). Returns why the session must close.
+    /// sent something unasked (a protocol error). Returns why the link is lost.
     fn check_idle_socket(&self, readable: std::io::Result<()>) -> Option<String> {
         if let Err(error) = readable {
             return Some(format!("i/o error: {error}"));
         }
+        let Some(stream) = &self.stream else {
+            return Some("no connection".into());
+        };
         let mut byte = [0u8; 1];
-        match self.stream.try_read(&mut byte) {
+        match stream.try_read(&mut byte) {
             Ok(0) => Some("the telescope closed the connection".into()),
             Ok(_) => Some("the telescope sent data with no request outstanding".into()),
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => None,
@@ -169,7 +319,7 @@ impl CommandTask {
     /// Publishes `Closed` once; the first reason wins.
     fn publish_closed(&self, reason: &str) {
         self.state.send_if_modified(|state| {
-            if state.link == LinkState::Connected {
+            if !matches!(state.link, LinkState::Closed { .. }) {
                 state.link = LinkState::Closed {
                     reason: reason.to_string(),
                 };
@@ -178,5 +328,28 @@ impl CommandTask {
                 false
             }
         });
+    }
+}
+
+/// Awaits `work` while failing every request that arrives with `Reconnecting`. `Err` is
+/// the reason the session must close instead: shutdown, or every `Session` dropped.
+async fn interruptible<T>(
+    commands: &mut mpsc::Receiver<Envelope>,
+    shutdown: &Notify,
+    work: impl Future<Output = T>,
+) -> Result<T, String> {
+    tokio::pin!(work);
+    loop {
+        tokio::select! {
+            biased;
+            () = shutdown.notified() => return Err("closed by the ground station".to_string()),
+            envelope = commands.recv() => match envelope {
+                Some((_, reply)) => {
+                    let _ = reply.send(Err(SessionError::Reconnecting));
+                }
+                None => return Err("session dropped".to_string()),
+            },
+            output = &mut work => return Ok(output),
+        }
     }
 }

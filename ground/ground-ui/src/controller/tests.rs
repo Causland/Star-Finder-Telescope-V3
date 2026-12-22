@@ -143,8 +143,13 @@ async fn connect_failure_is_shown() {
 
 #[tokio::test]
 async fn link_close_is_shown_with_reason() {
-    let (controller, fake, _) = connected().await;
+    // A dropped link is redialled; the session closes for good when the telescope comes
+    // back speaking another protocol.
+    let controller = spawn();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let fake = connect(&controller, &listener, free_udp_port()).await;
     drop(fake);
+    let (_fake, _) = accept_fake(&listener, 2).await;
     let snapshot = wait_snapshot(&controller, |s| {
         matches!(s.connection, ConnectionView::Closed { .. })
     })

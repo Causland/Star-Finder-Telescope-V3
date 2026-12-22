@@ -100,5 +100,9 @@ which fields it changes; a rejection names the first bad field by its path
 Detected on the telescope by TCP disconnect or by command silence beyond a timeout
 (the ground station pings while idle). Behavior is defined in
 [02 — Safety rules](02-telescope-firmware.md#safety-rules-always-on-board-never-delegated):
-finish the uploaded trajectory, then Hold. On reconnect, the ground station re-syncs
-time before uploading anything.
+finish the uploaded trajectory, then Hold.
+
+Ground side: the ground station redials every second, with no time limit, until the
+telescope answers or the session is closed. The session stays the same; requests made
+meanwhile fail with `Reconnecting`. Once reconnected it repeats `Hello` and the protocol
+check, and the first exchange is a new time sync sample, before anything else is sent.

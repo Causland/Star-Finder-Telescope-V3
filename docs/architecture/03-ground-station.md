@@ -54,8 +54,15 @@ the first slice of `ground-core`, tested against `telescope-sim`:
   `manual_rate`, `manual_go_to`, `manual_stop`. State (link, Hello versions, time sync,
   latest telemetry and counters) is published on a `tokio::sync::watch` channel.
 - **Link**: idle `Ping` every 1 s, well under the telescope's 3 s silence timeout; a
-  response missing after 2 s, an EOF, or bytes arriving with no request outstanding close
-  the session. No reconnect yet: a closed session stays closed.
+  response missing after 2 s, an EOF, or bytes arriving with no request outstanding lose
+  the link. The session then goes to `LinkState::Reconnecting { since, attempts, reason }`
+  and the command task redials every `SessionConfig::reconnect_period` (1 s), each dial
+  bounded by the request timeout, then repeats `Hello` and the protocol check. It keeps the
+  same `Session`, time sync and telemetry task; telemetry keeps being received meanwhile.
+  A request queued or in flight when the link drops, and any made while reconnecting, fails
+  at once with `SessionError::Reconnecting`. `SessionState::reconnects` and `last_reconnect`
+  (`down_for`, `rebooted`) record each recovery. The link is `Closed` only after `close()`,
+  when every clone is dropped, or when the redial finds another protocol version.
 - **Time sync**: every response is a sample; the estimate uses the smallest round trip of
   the last 16; a telescope clock going backwards clears the window and counts a reset.
 - **Telemetry**: one task receives datagrams from the telescope's IP only (port 8001 by

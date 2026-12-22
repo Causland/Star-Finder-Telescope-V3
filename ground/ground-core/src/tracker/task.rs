@@ -365,7 +365,9 @@ impl Run {
             LinkState::Closed { reason } => Some(TrackEnd::LinkClosed {
                 reason: reason.clone(),
             }),
-            LinkState::Connected => None,
+            // Until a track can wait out a drop, an upload that fails while reconnecting
+            // ends it as `Failed`.
+            LinkState::Connected | LinkState::Reconnecting { .. } => None,
         }
     }
 

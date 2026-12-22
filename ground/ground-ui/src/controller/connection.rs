@@ -252,7 +252,9 @@ impl Controller {
         self.pointing_session_changed(new_telemetry, state.clock_resets);
         let reason = match state.link {
             LinkState::Closed { reason } => reason,
-            LinkState::Connected if alive => return,
+            // The session redials by itself; the UI follows it in a later change.
+            LinkState::Connected | LinkState::Reconnecting { .. } if alive => return,
+            LinkState::Reconnecting { .. } => "the session ended".to_string(),
             LinkState::Connected => "the session ended".to_string(),
         };
         self.log(LogKind::Warning, format!("link closed: {reason}"));
