@@ -1,14 +1,19 @@
 //! Pure-Rust ephemeris (Meeus, *Astronomical Algorithms* 2nd ed.) giving
 //! topocentric azimuth/elevation of the Moon and the bright planets.
 //!
-//! Accuracy target: about one arcminute. Modules: [`time`] (Julian day, ΔT,
+//! Accuracy target: about one arcminute, checked against Skyfield/DE440s over
+//! 2000–2100 (`tests/reference.rs`). Modules: [`time`] (Julian day, ΔT,
 //! sidereal time), [`coords`] (nutation, aberration, precession, frames,
-//! parallax), [`moon`] (lunar theory), [`refraction`].
+//! parallax), [`moon`] (lunar theory), [`planets`] (VSOP87), [`refraction`],
+//! [`events`] (set times).
 
 pub mod coords;
+pub mod events;
 pub mod moon;
+pub mod planets;
 pub mod refraction;
 pub mod time;
+mod vsop87_data;
 
 use std::time::SystemTime;
 
@@ -82,13 +87,7 @@ impl Ephemeris for Meeus {
     fn topocentric(&self, body: Body, utc: SystemTime, observer: &Observer) -> Horizontal {
         let jd_ut = time::julian_day(utc);
         let jde = time::jde_from_jd_ut(jd_ut);
-        let (ra, dec, dist_au) = match body {
-            Body::Moon => {
-                let (ra, dec, km) = moon::apparent_ra_dec_dist(jde);
-                (ra, dec, moon::km_to_au(km))
-            }
-            _ => unimplemented!("planets arrive with the VSOP87 task"),
-        };
+        let (ra, dec, dist_au) = planets::apparent_ra_dec_dist(body, jde);
         let lst = coords::apparent_sidereal_deg(jd_ut, jde) + observer.lon_deg;
         let (ra_t, dec_t) =
             coords::topocentric_equatorial(ra, dec, dist_au, observer.lat_deg, observer.alt_m, lst);

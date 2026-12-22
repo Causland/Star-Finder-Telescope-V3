@@ -1,10 +1,9 @@
 //! The Moon: Meeus ch. 47 (ELP-2000/82 truncated to 60 + 60 periodic terms),
 //! accurate to about 10″ in longitude and 4″ in latitude.
 
-use crate::coords::{centuries, ecliptic_to_equatorial, nutation, true_obliquity};
-
-/// Equatorial radius of the Earth, km.
-const EARTH_RADIUS_KM: f64 = 6378.14;
+use crate::coords::{
+    EARTH_RADIUS_M, centuries, ecliptic_to_equatorial, nutation, true_obliquity, wrap360,
+};
 
 /// `(D, M, M', F, Σl [1e-6 °], Σr [1e-3 km])` — Meeus table 47.A.
 #[rustfmt::skip]
@@ -143,10 +142,6 @@ struct Ecliptic {
     dist_km: f64,
 }
 
-fn wrap360(x: f64) -> f64 {
-    x.rem_euclid(360.0)
-}
-
 fn ecliptic(jde: f64) -> Ecliptic {
     let t = centuries(jde);
     let (t2, t3, t4) = (t * t, t * t * t, t * t * t * t);
@@ -239,7 +234,7 @@ pub fn km_to_au(km: f64) -> f64 {
 
 /// Horizontal parallax of the Moon in degrees for a distance in km.
 pub fn horizontal_parallax_deg(dist_km: f64) -> f64 {
-    (EARTH_RADIUS_KM / dist_km).asin().to_degrees()
+    (EARTH_RADIUS_M / 1000.0 / dist_km).asin().to_degrees()
 }
 
 #[cfg(test)]

@@ -5,12 +5,16 @@
 
 use crate::time::J2000;
 
+/// Equatorial radius of the Earth (IAU 1976), metres.
+pub const EARTH_RADIUS_M: f64 = 6_378_140.0;
+
 /// Julian centuries of 36525 days since J2000.0.
 pub fn centuries(jde: f64) -> f64 {
     (jde - J2000) / 36_525.0
 }
 
-fn wrap360(x: f64) -> f64 {
+/// Angle reduced to [0, 360).
+pub(crate) fn wrap360(x: f64) -> f64 {
     x.rem_euclid(360.0)
 }
 
@@ -117,7 +121,7 @@ pub fn topocentric_equatorial(
 ) -> (f64, f64) {
     let phi = lat_deg.to_radians();
     let u = (0.996_647_19 * phi.tan()).atan();
-    let h = alt_m / 6_378_140.0;
+    let h = alt_m / EARTH_RADIUS_M;
     let rho_sin = 0.996_647_19 * u.sin() + h * phi.sin();
     let rho_cos = u.cos() + h * phi.cos();
     let sin_pi = (8.794_f64 / 3600.0).to_radians().sin() / dist_au;
@@ -214,5 +218,18 @@ mod tests {
     fn aberration_is_at_most_about_20_arcsec() {
         let (dl, db) = aberration_ecliptic(2451545.0, 100.0, 5.0);
         assert!(dl.abs() * 3600.0 < 21.0 && db.abs() * 3600.0 < 21.0);
+    }
+
+    #[test]
+    fn aberration_shifts_toward_the_apex() {
+        // The apex of the Earth's motion lies 90° west of the Sun in longitude:
+        // a body in conjunction with the Sun appears ≈ κ = 20.5″ west (Δλ < 0),
+        // one at opposition ≈ κ east, and one at the apex is not shifted.
+        let jde = 2451545.0;
+        let sun = sun_true_longitude(jde);
+        let at = |lon: f64| aberration_ecliptic(jde, lon, 0.0).0 * 3600.0;
+        assert!((at(sun) + 20.5).abs() < 0.5, "{}", at(sun));
+        assert!((at(sun + 180.0) - 20.5).abs() < 0.5, "{}", at(sun + 180.0));
+        assert!(at(sun - 90.0).abs() < 0.5, "{}", at(sun - 90.0));
     }
 }
