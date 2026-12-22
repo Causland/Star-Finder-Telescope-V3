@@ -10,7 +10,7 @@ use ground_core::pointing::OrientPhase;
 use ground_core::tracker::TrackPhase;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot) -> Vec<Intent> {
+pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, star_filter: &mut String) -> Vec<Intent> {
     let mut intents = Vec::new();
     egui::Panel::left("pointing-left")
         .resizable(false)
@@ -28,7 +28,7 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot) -> Vec<Intent> {
     egui::CentralPanel::default().show(ui, |ui| {
         ui.group(|ui| {
             ui.set_width(ui.available_width());
-            targets(ui, snapshot, &mut intents);
+            targets(ui, snapshot, star_filter, &mut intents);
         });
     });
     intents
@@ -85,7 +85,7 @@ fn sync(ui: &mut egui::Ui, snapshot: &Snapshot, intents: &mut Vec<Intent>) {
     let pointing = &snapshot.pointing;
     match pointing.tracking {
         Some(target) => ui.label(format!("tracking {}", target.name())),
-        None => ui.label(RichText::new("not following a body").weak()),
+        None => ui.label(RichText::new("not following a target").weak()),
     };
     match pointing.sync {
         Some(sync) => ui.label(
@@ -106,7 +106,7 @@ fn sync(ui: &mut egui::Ui, snapshot: &Snapshot, intents: &mut Vec<Intent>) {
             ui,
             &label,
             sync_blocked(snapshot),
-            "centre the body (nudges), then sync: the offset applies to every target",
+            "centre the target (nudges), then sync: the offset applies to every target",
         ) {
             intents.push(Intent::Sync);
         }
@@ -120,7 +120,12 @@ fn sync(ui: &mut egui::Ui, snapshot: &Snapshot, intents: &mut Vec<Intent>) {
     });
 }
 
-fn targets(ui: &mut egui::Ui, snapshot: &Snapshot, intents: &mut Vec<Intent>) {
+fn targets(
+    ui: &mut egui::Ui,
+    snapshot: &Snapshot,
+    star_filter: &mut String,
+    intents: &mut Vec<Intent>,
+) {
     ui.heading("Targets");
     if snapshot.pointing.targets.is_empty() {
         ui.label(RichText::new("no GPS fix: the targets need the location").weak());
@@ -143,6 +148,60 @@ fn targets(ui: &mut egui::Ui, snapshot: &Snapshot, intents: &mut Vec<Intent>) {
                 } else {
                     ui.label(RichText::new("below reach").weak());
                 }
+                if button(
+                    ui,
+                    "Go",
+                    go_blocked(snapshot, row),
+                    "go to it and follow it until it sets",
+                ) {
+                    intents.push(Intent::GoToTarget(row.target));
+                }
+                ui.end_row();
+            }
+        });
+    stars(ui, snapshot, star_filter, intents);
+}
+
+/// The reachable named stars whose name contains the filter, ignoring case and the
+/// filter's surrounding spaces.
+fn stars(
+    ui: &mut egui::Ui,
+    snapshot: &Snapshot,
+    star_filter: &mut String,
+    intents: &mut Vec<Intent>,
+) {
+    let stars = &snapshot.pointing.stars;
+    ui.separator();
+    ui.horizontal(|ui| {
+        ui.heading(format!("Stars ({} up)", stars.len()));
+        let label = ui.label("filter");
+        ui.text_edit_singleline(star_filter).labelled_by(label.id);
+    });
+    if stars.is_empty() {
+        ui.label(RichText::new("no named stars above reach").weak());
+        return;
+    }
+    let needle = star_filter.trim().to_lowercase();
+    let mut shown = stars
+        .iter()
+        .filter(|row| row.target.name().to_lowercase().contains(&needle))
+        .peekable();
+    if shown.peek().is_none() {
+        ui.label(RichText::new("no star matches the filter").weak());
+        return;
+    }
+    egui::Grid::new("pointing-stars")
+        .num_columns(5)
+        .striped(true)
+        .show(ui, |ui| {
+            for row in shown {
+                ui.label(row.target.name());
+                ui.label(RichText::new(format!("el {:5.1}°", row.el_deg)).monospace());
+                ui.label(RichText::new(format!("az {:5.1}°", row.az_deg)).monospace());
+                let magnitude = row
+                    .magnitude
+                    .map_or(String::new(), |m| format!("mag {m:4.1}"));
+                ui.label(RichText::new(magnitude).monospace());
                 if button(
                     ui,
                     "Go",
@@ -217,7 +276,7 @@ pub(super) fn sync_blocked(snapshot: &Snapshot) -> Option<String> {
         return Some(reason);
     }
     if snapshot.pointing.tracking.is_none() {
-        return Some("not following a body".into());
+        return Some("not following a target".into());
     }
     let tracking = snapshot
         .track

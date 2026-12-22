@@ -913,19 +913,104 @@ fn target(body: Body, el_deg: f64, reachable: bool) -> TargetRow {
     }
 }
 
-fn pointing_harness(snapshot: Snapshot) -> Harness<'static, Collected<()>> {
+fn pointing_harness(snapshot: Snapshot) -> Harness<'static, Collected<String>> {
+    star_harness(snapshot, "")
+}
+
+fn star_harness(snapshot: Snapshot, filter: &str) -> Harness<'static, Collected<String>> {
     Harness::builder()
         .with_size([1200.0, 800.0])
         .build_ui_state(
-            move |ui, collected: &mut Collected<()>| {
-                collected.intents.extend(pointing::show(ui, &snapshot));
+            move |ui, collected: &mut Collected<String>| {
+                let intents = pointing::show(ui, &snapshot, &mut collected.state);
+                collected.intents.extend(intents);
             },
-            Collected::new(()),
+            Collected::new(filter.to_string()),
         )
 }
 
+/// A star's row as the controller lists it.
+fn star(name: &str, el_deg: f64, magnitude: f64) -> TargetRow {
+    TargetRow {
+        target: Target::stars().find(|t| t.name() == name).unwrap(),
+        az_deg: 200.0,
+        el_deg,
+        reachable: true,
+        magnitude: Some(magnitude),
+    }
+}
+
+fn with_stars(stars: Vec<TargetRow>) -> Snapshot {
+    let mut snapshot = pointing_snapshot(oriented_view(), vec![target(Body::Moon, 38.2, true)]);
+    snapshot.pointing.stars = stars;
+    snapshot
+}
+
+fn two_stars() -> Vec<TargetRow> {
+    vec![star("Arcturus", 40.0, -0.05), star("Vega", 62.5, 0.03)]
+}
+
+#[test]
+fn stars_section_shows_count_and_rows() {
+    let mut harness = pointing_harness(with_stars(two_stars()));
+    harness.run();
+    harness.get_by_label("Stars (2 up)");
+    harness.get_by_label("Vega");
+    harness.get_by_label("Arcturus");
+    assert_eq!(harness.query_all_by_label_contains("mag").count(), 2);
+}
+
+#[test]
+fn star_filter_is_case_insensitive_and_trimmed() {
+    let mut harness = star_harness(with_stars(two_stars()), "  VEG ");
+    harness.run();
+    harness.get_by_label("Vega");
+    assert!(harness.query_by_label("Arcturus").is_none());
+}
+
+#[test]
+fn star_filter_with_no_match_says_so() {
+    let mut harness = star_harness(with_stars(two_stars()), "zzz");
+    harness.run();
+    harness.get_by_label_contains("no star matches");
+    assert!(harness.query_by_label("Vega").is_none());
+}
+
+#[test]
+fn no_stars_up_says_so() {
+    let mut harness = pointing_harness(with_stars(Vec::new()));
+    harness.run();
+    harness.get_by_label("Stars (0 up)");
+    harness.get_by_label_contains("no named stars above reach");
+}
+
+#[test]
+fn star_go_sends_goto_star() {
+    let mut harness = pointing_harness(with_stars(two_stars()));
+    harness.run();
+    // Go buttons top to bottom: the Moon, Arcturus, Vega.
+    harness.query_all_by_label("Go").nth(2).unwrap().click();
+    harness.run();
+    let vega = Target::stars().find(|t| t.name() == "Vega").unwrap();
+    let intents = &harness.state().intents;
+    assert!(
+        matches!(intents.as_slice(), [Intent::GoToTarget(t)] if *t == vega),
+        "{intents:?}"
+    );
+}
+
+#[test]
+fn tracked_star_hidden_by_filter_keeps_sync_label() {
+    let mut snapshot = with_stars(two_stars());
+    snapshot.pointing.tracking = Some(Target::stars().find(|t| t.name() == "Vega").unwrap());
+    let mut harness = star_harness(snapshot, "arc");
+    harness.run();
+    harness.get_by_label("Sync on Vega");
+    assert!(harness.query_by_label("Vega").is_none());
+}
+
 /// Whether each Go button, top to bottom, is enabled.
-fn go_enabled(harness: &Harness<'_, Collected<()>>) -> Vec<bool> {
+fn go_enabled(harness: &Harness<'_, Collected<String>>) -> Vec<bool> {
     harness
         .query_all_by_label("Go")
         .map(|node| !node.accesskit_node().is_disabled())

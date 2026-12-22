@@ -112,14 +112,17 @@ snapshot and page state in, intents out.
 - **Pointing**: the orientation (heading, tilt, bias fit residual, when) and **Orient**;
   the targets (Moon, Mercury, Venus, Mars, Jupiter, Saturn) with their az/el from the GPS
   fix, refreshed every second, and a **Go** for each, greyed below the reachable
-  elevation; the sync offsets with **Sync on *body*** and **Clear sync**. Go goes to the
-  body and follows it until it sets, as a track: the Motion page's plots and nudges work
+  elevation; below them a **Stars** section with the named stars at or above the
+  reachable elevation (name, elevation, azimuth, magnitude, **Go**), sorted by name, with
+  a **filter** box that keeps the names containing its text, ignoring case; the sync
+  offsets with **Sync on *target*** and **Clear sync**. Go goes to the
+  target and follows it until it sets, as a track: the Motion page's plots and nudges work
   on it as on a sweep. Sync replaces the running path with the synced one; the nudges
   are then in the sync and start again from zero. A button the controller would refuse
   is greyed and its hover says why. Orient is refused without a fix, while a jog is held,
   a stop is unconfirmed or a track runs; Go for the same reasons, and also without an
   orientation, while a track runs (Stop first), or when the plan check refuses (its text
-  shown as is) or the body sets within 5 minutes; Sync while a jog is held or a stop is
+  shown as is) or the target sets within 5 minutes; Sync while a jog is held or a stop is
   unconfirmed, and unless the axes have settled. While Orient runs every move is
   refused, and Stop cancels it (the mount is stopped). Orient's limits come from a
   `ConfigGet` at its start and are kept until the next Orient.

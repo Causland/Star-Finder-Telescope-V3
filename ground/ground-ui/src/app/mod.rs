@@ -74,6 +74,8 @@ pub struct GroundApp {
     header: HeaderState,
     motion: MotionState,
     log: LogState,
+    /// The Targets panel's star name filter.
+    star_filter: String,
     focused: bool,
     /// The controller's `exit_stop_wait`, as passed to `ControllerHandle::spawn`.
     exit_stop_wait: Duration,
@@ -107,6 +109,7 @@ impl GroundApp {
             header,
             motion: MotionState::default(),
             log: LogState::default(),
+            star_filter: String::new(),
             focused: true,
             exit_stop_wait,
             exiting: None,
@@ -179,7 +182,7 @@ impl eframe::App for GroundApp {
         });
         egui::CentralPanel::default().show(ui, |ui| match self.page {
             Page::Overview => intents.extend(overview::show(ui, &snapshot)),
-            Page::Pointing => intents.extend(pointing::show(ui, &snapshot)),
+            Page::Pointing => intents.extend(pointing::show(ui, &snapshot, &mut self.star_filter)),
             Page::Motion => intents.extend(motion::show(ui, &snapshot, &mut self.motion)),
             Page::Telemetry => telemetry::show(ui, &snapshot),
             Page::Log => intents.extend(log::show(ui, &snapshot, &mut self.log)),

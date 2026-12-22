@@ -65,6 +65,13 @@ applies it to every later plan (D33). It is dropped when the IMU orientation is
 re-taken, the telescope reboots, or an axis reports a new `epoch` (lost turn count,
 [axis](core/axis.md)).
 
+**Stars as targets.** The ephemeris also holds a compiled-in catalog of the 100
+brightest stars that have an IAU name, with positions at J2000.0. A star's apparent place
+comes from proper motion, precession, nutation and aberration, agreeing with Skyfield to
+within 1 arcminute over 2000–2100. Go, tracking and sync treat a star like a planet. The
+Targets panel lists the stars at or above the reachable elevation, and nothing is listed
+without a GPS fix.
+
 **Acceptance target:** after startup orientation, a go-to puts the Moon in the
 camera frame; after a 1-star sync, a go-to to a bright planet in the same session
 lands in the frame. When the camera is chosen, its field of view is measured, along

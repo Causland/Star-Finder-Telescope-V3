@@ -36,7 +36,7 @@ build it with the command above. Space stops motion from any page unless a text 
 focus; Esc stops it always. Arrow keys jog on the Motion page. A held jog also stops by itself if the UI sends no heartbeat for 250 ms.
 
 To point at a body: on the Pointing page, **Orient** (a full azimuth turn and a quiet IMU
-reading, about a minute; needs a GPS fix), then **Go** on a target. Centre it with the
+reading, about a minute; needs a GPS fix), then **Go** on a target (the Moon, a planet, or a named star from the filterable Stars list). Centre it with the
 Motion page's nudges, then **Sync on** it: later targets start from the corrected model.
 A telescope reboot or a lost axis turn count discards the orientation; Orient again.
 
