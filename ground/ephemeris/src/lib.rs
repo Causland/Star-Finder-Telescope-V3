@@ -5,8 +5,9 @@
 //! Accuracy target: about one arcminute, checked against Skyfield/DE440s over
 //! 2000–2100 (`tests/reference.rs`). Modules: [`time`] (Julian day, ΔT,
 //! sidereal time), [`coords`] (nutation, aberration, precession, frames,
-//! parallax), [`moon`] (lunar theory), [`planets`] (VSOP87), [`stars`] (named-star catalog, apparent
-//! places), [`refraction`], [`events`] (set times).
+//! parallax), [`moon`] (lunar theory), [`planets`] (VSOP87), [`stars`]
+//! (named-star catalog, apparent places), [`refraction`], [`events`] (set
+//! times).
 
 pub mod coords;
 pub mod events;
@@ -149,6 +150,7 @@ impl Ephemeris for Meeus {
             Target::Body(body) => planets::apparent_ra_dec_dist(body, jde),
             Target::Star(id) => {
                 let (ra, dec) = stars::apparent_ra_dec(id.star(), jde);
+                // Infinite distance: no topocentric parallax (under 1″ for every catalog star).
                 (ra, dec, f64::INFINITY)
             }
         };

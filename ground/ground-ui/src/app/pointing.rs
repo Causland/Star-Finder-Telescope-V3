@@ -152,7 +152,7 @@ fn targets(
                     ui,
                     "Go",
                     go_blocked(snapshot, row),
-                    "go to it and follow it until it sets",
+                    "go to it and follow it until it sets or you Stop",
                 ) {
                     intents.push(Intent::GoToTarget(row.target));
                 }
@@ -206,7 +206,7 @@ fn stars(
                     ui,
                     "Go",
                     go_blocked(snapshot, row),
-                    "go to it and follow it until it sets",
+                    "go to it and follow it until it sets or you Stop",
                 ) {
                     intents.push(Intent::GoToTarget(row.target));
                 }

@@ -112,9 +112,9 @@ pub enum Intent {
     PageChanged,
     /// Run the Orient procedure (spin, quiet reading); Stop cancels it.
     Orient,
-    /// Go to the body and follow it until it sets.
+    /// Go to the target and follow it until it sets or Stop.
     GoToTarget(Target),
-    /// Sync on the body followed.
+    /// Sync on the target followed.
     Sync,
     ClearSync,
     /// For tests: take this orientation, limits and sync as if Orient had run.

@@ -23,7 +23,10 @@ pub struct Star {
 /// Apparent geocentric `(ra, dec)` in degrees, true equator and equinox of
 /// date: linear proper motion from J2000.0, precession, aberration and
 /// nutation, in the order of [`crate::planets::apparent_ra_dec_dist`]. Parallax
-/// is ignored (under 1″ for every catalog star).
+/// is ignored (at most 0.75″, for α Cen).
+///
+/// The RA proper motion is divided by cos δ, which blows up at the pole; it is
+/// fine for Polaris (44 mas/yr, cos δ ≈ 0.02).
 pub fn apparent_ra_dec(star: &Star, jde: f64) -> (f64, f64) {
     let years = (jde - 2451545.0) / 365.25;
     let dec0 = star.dec_deg + star.pm_dec_mas_yr * years / 3.6e6;

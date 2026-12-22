@@ -21,7 +21,7 @@ ephemeris (Meeus series, D37). Runs fully offline.
 | Crate | Contents |
 | --- | --- |
 | `proto` (generated) | Package `starfinder-proto`: Rust types generated from `proto/*.proto` with `prost` (compiled by `protox`, so no `protoc` is needed) |
-| `ephemeris` | The `Ephemeris` boundary and its Meeus implementation (`Meeus`); when a body sinks below an elevation (`events::next_below`) |
+| `ephemeris` | The `Ephemeris` boundary and its Meeus implementation (`Meeus`); when a target sinks below an elevation (`events::next_below`) |
 | `ground-core` | Session, link, time sync, mount model, planner, telemetry store, camera, focus, config, OTA, logs. No UI dependencies. |
 | `ground-ui` | egui application: panels, plots, camera view, controls. Depends on `ground-core`. Produces the executable. |
 
@@ -116,7 +116,8 @@ snapshot and page state in, intents out.
   reachable elevation (name, elevation, azimuth, magnitude, **Go**), sorted by name, with
   a **filter** box that keeps the names containing its text, ignoring case; the sync
   offsets with **Sync on *target*** and **Clear sync**. Go goes to the
-  target and follows it until it sets, as a track: the Motion page's plots and nudges work
+  target and follows it until it sets (a star that never sets, until you Stop), as a
+  track: the Motion page's plots and nudges work
   on it as on a sweep. Sync replaces the running path with the synced one; the nudges
   are then in the sync and start again from zero. A button the controller would refuse
   is greyed and its hover says why. Orient is refused without a fix, while a jog is held,
@@ -148,7 +149,7 @@ snapshot and page state in, intents out.
 
 - **Pointing** (`ground-core::pointing`, design and figures in
   [05](05-pointing-and-time.md#mount-model)): `orient` (spin, hard-iron fit, quiet
-  reading, solve the base's orientation), `declination_deg` (WMM2025), `SkyPath` (a body
+  reading, solve the base's orientation), `declination_deg` (WMM2025), `SkyPath` (a target
   in axis angles, with the sync and the nudge), `check_plan` / `plan_end` (reachable
   elevation, axis rates and accelerations from `ConfigGet`), `settled_axes` and
   `sync_offset`. Tested against a geared `telescope-sim` in
@@ -194,14 +195,15 @@ few duties on the ground station:
 
 ```text
 trait Ephemeris: Send + Sync {
-    fn topocentric(&self, body: Body, utc: SystemTime, observer: &Observer) -> Horizontal;
-    fn apparent(&self, body: Body, utc: SystemTime, observer: &Observer) -> Horizontal;
+    fn topocentric(&self, target: Target, utc: SystemTime, observer: &Observer) -> Horizontal;
+    fn apparent(&self, target: Target, utc: SystemTime, observer: &Observer) -> Horizontal;
 }
 ```
 
 `topocentric` is the airless place, `apparent` adds refraction; azimuth is clockwise from
-true north. A body is one of Moon, Mercury, Venus, Mars, Jupiter, Saturn; the observer is
-the GPS location. Nothing about the telescope or mount crosses this boundary.
+true north. A target is a `Body` (Moon, Mercury, Venus, Mars, Jupiter, Saturn) or a
+catalog star (`Target::Star(StarId)`, 100 IAU-named stars); the observer is the GPS
+location. Nothing about the telescope or mount crosses this boundary.
 
 The `Meeus` implementation (D37): truncated ELP-2000/82 for the Moon, truncated VSOP87D
 for the planets, ΔT, nutation, aberration, topocentric parallax and Saemundsson's
@@ -210,7 +212,8 @@ pipeline from a compiled-in catalog. It is within 1′ of Skyfield (DE440s) over
 2000–2100, checked against a committed reference table (`ephemeris/tests/reference.rs`;
 the table is made once by `ephemeris/tools/make_reference.py`, not in CI).
 
-A Skyfield implementation (PyO3, JPL ephemeris files, satellites from TLEs) can come later behind the same trait.
+A Skyfield implementation (PyO3, JPL ephemeris files, satellites from TLEs) can come
+later behind the same trait.
 
 ## Packaging (offline)
 

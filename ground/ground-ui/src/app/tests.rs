@@ -985,6 +985,21 @@ fn no_stars_up_says_so() {
 }
 
 #[test]
+fn no_gps_fix_hides_the_stars_section() {
+    let mut snapshot = with_stars(Vec::new());
+    snapshot.pointing.targets.clear();
+    let mut harness = pointing_harness(snapshot);
+    harness.run();
+    harness.get_by_label_contains("no GPS fix");
+    assert!(
+        harness
+            .query_all_by_label_contains("Stars (")
+            .next()
+            .is_none()
+    );
+}
+
+#[test]
 fn star_go_sends_goto_star() {
     let mut harness = pointing_harness(with_stars(two_stars()));
     harness.run();

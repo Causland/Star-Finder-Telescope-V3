@@ -275,7 +275,7 @@ fn minutes(duration: Duration) -> u64 {
 }
 
 impl Controller {
-    /// The body this app's track follows.
+    /// The target this app's track follows.
     pub(super) fn tracking_target(&self) -> Option<Target> {
         self.track.as_ref().and_then(|track| track.target)
     }
@@ -333,7 +333,7 @@ impl Controller {
     }
 
     /// Drops the orientation and the sync, saying why, and stops a track that follows a
-    /// body.
+    /// target.
     fn discard_orientation(&mut self, reason: &str) {
         self.pointing.sync_seq += 1;
         self.pointing.sync_in_flight = None;

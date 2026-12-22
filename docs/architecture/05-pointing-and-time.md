@@ -68,7 +68,7 @@ re-taken, the telescope reboots, or an axis reports a new `epoch` (lost turn cou
 **Stars as targets.** The ephemeris also holds a compiled-in catalog of the 100
 brightest stars that have an IAU name, with positions at J2000.0. A star's apparent place
 comes from proper motion, precession, nutation and aberration, agreeing with Skyfield to
-within 1 arcminute over 2000–2100. Go, tracking and sync treat a star like a planet. The
+within 1 arcminute over 2000–2100. Go, tracking and sync treat a star like a planet; a star that never sets is followed until Stop. The
 Targets panel lists the stars at or above the reachable elevation, and nothing is listed
 without a GPS fix.
 
@@ -114,7 +114,7 @@ of `ground-ui`:
   from WMM2025 (degree 12, coefficients compiled in). The bias component along the
   azimuth axis cannot be seen from one spin and is taken as 0; with the simulator's
   bias and a 1.8° base tilt that leaves about 0.12° of heading error.
-- **Sky path** (`SkyPath`): the body's apparent place → model → axis angles, plus the
+- **Sky path** (`SkyPath`): the target's apparent place → model → axis angles, plus the
   sync and the nudge. At the start the azimuth axis angle takes the turn nearest the
   current one (a slew of at most half a turn); after that it is unwrapped along the
   path, so it never reverses at north.
@@ -126,14 +126,14 @@ of `ground-ui`:
   drops below the reachable elevation. The caps are checked only over those first 10
   minutes: a longer track that later exceeds one ends when the telescope rejects the
   points, and the rejection is logged.
-- **Sync:** while following a body, the measured axis angles of the last second, once
+- **Sync:** while following a target, the measured axis angles of the last second, once
   every sample is within the axes' hold band (`hold_band_deg`, read at Orient) plus 0.2°
   of its setpoint (0.6° in the geared scenario below), minus the model's at the window's
   middle. The running path is replaced by
   the synced one without stopping; the offset applies to every later go-to.
 - **Stale orientation:** a new session, a telescope reboot (time sync sees the clock go
   back) or an `epoch` change on either axis discards the orientation and the sync and
-  stops a track that follows a body; Go and Sync stay disabled until Orient runs again.
+  stops a track that follows a target; Go and Sync stay disabled until Orient runs again.
   Re-orienting clears the sync.
 
 **Acceptance in the simulator.** `ground-core/tests/pointing_sim.rs` runs Orient, go-to,
@@ -148,7 +148,10 @@ agreement with an arbitrary field). Measured:
 | --- | --- | --- |
 | Planned pointing after Orient | 2° | 0.05–0.12° |
 | Planned pointing on a second target after a sync | 0.5° | 0.02–0.21° |
+| Planned pointing on a named star after a sync | 0.5° | 0.04–0.11° |
 | Truth while tracking 120 s | 0.5° + following band | ≤ 0.42° (band ≤ 0.45°) |
+
+The star leg samples its track for 30 s.
 
 "Planned pointing" is where the tube would point with the axes on their setpoints.
 While tracking, the setpoint moves slowly, so the firmware's hold band applies: an axis
