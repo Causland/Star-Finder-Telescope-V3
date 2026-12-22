@@ -116,7 +116,9 @@ of `ground-ui`:
   least 5 minutes, and need no axis rate or acceleration above `max_rate_dps` /
   `max_accel_dps2` over the next 10 minutes (1 s central differences, from 60 s on:
   the slew is the telescope's). A refusal is shown as is. The path ends when the target
-  drops below the reachable elevation.
+  drops below the reachable elevation. The caps are checked only over those first 10
+  minutes: a longer track that later exceeds one ends when the telescope rejects the
+  points, and the rejection is logged.
 - **Sync:** while following a body, the measured axis angles of the last second, once
   every sample is within the axes' hold band (`hold_band_deg`, read at Orient) plus 0.2°
   of its setpoint (0.6° in the geared scenario below), minus the model's at the window's
