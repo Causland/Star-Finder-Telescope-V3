@@ -1433,6 +1433,7 @@ dependencies = [
 name = "ground-core"
 version = "0.1.0"
 dependencies = [
+ "ephemeris",
  "prost",
  "starfinder-proto",
  "tempfile",

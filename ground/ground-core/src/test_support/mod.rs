@@ -1,6 +1,8 @@
 //! A fake telescope for unit tests: accepts one session's TCP connection and answers its
 //! requests the way the test tells it to.
 
+pub mod geometry;
+
 use crate::session::{Session, SessionConfig, SessionError, SessionState, TelemetryBind};
 use starfinder_proto::{
     Accepted, HelloReply, Message, RejectReason, Rejected, Request, Response, Telemetry, request,
