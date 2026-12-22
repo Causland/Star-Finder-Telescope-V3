@@ -1,17 +1,20 @@
 //! Pure-Rust ephemeris (Meeus, *Astronomical Algorithms* 2nd ed.) giving
-//! topocentric azimuth/elevation of the Moon and the bright planets.
+//! topocentric azimuth/elevation of the Moon, the bright planets and
+//! 100 named bright stars.
 //!
 //! Accuracy target: about one arcminute, checked against Skyfield/DE440s over
 //! 2000–2100 (`tests/reference.rs`). Modules: [`time`] (Julian day, ΔT,
 //! sidereal time), [`coords`] (nutation, aberration, precession, frames,
-//! parallax), [`moon`] (lunar theory), [`planets`] (VSOP87), [`refraction`],
-//! [`events`] (set times).
+//! parallax), [`moon`] (lunar theory), [`planets`] (VSOP87), [`stars`] (named-star catalog, apparent
+//! places), [`refraction`], [`events`] (set times).
 
 pub mod coords;
 pub mod events;
 pub mod moon;
 pub mod planets;
 pub mod refraction;
+pub mod stars;
+mod stars_data;
 pub mod time;
 mod vsop87_data;
 

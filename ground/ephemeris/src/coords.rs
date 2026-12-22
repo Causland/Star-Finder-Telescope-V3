@@ -82,6 +82,18 @@ pub fn ecliptic_to_equatorial(lon_deg: f64, lat_deg: f64, obliquity_deg: f64) ->
     (wrap360(ra.to_degrees()), dec.to_degrees())
 }
 
+/// Equatorial → ecliptic `(lon, lat)` in degrees, `lon` in [0, 360) (Meeus 13.1/13.2).
+pub fn equatorial_to_ecliptic(ra_deg: f64, dec_deg: f64, obliquity_deg: f64) -> (f64, f64) {
+    let (a, d, e) = (
+        ra_deg.to_radians(),
+        dec_deg.to_radians(),
+        obliquity_deg.to_radians(),
+    );
+    let lon = (a.sin() * e.cos() + d.tan() * e.sin()).atan2(a.cos());
+    let lat = (d.sin() * e.cos() - d.cos() * e.sin() * a.sin()).asin();
+    (wrap360(lon.to_degrees()), lat.to_degrees())
+}
+
 /// Precess equatorial coordinates from J2000.0 to the mean equinox of date
 /// (rigorous, Meeus ch. 21). Returns `(ra, dec)` in degrees.
 pub fn precess_from_j2000(ra_deg: f64, dec_deg: f64, jde: f64) -> (f64, f64) {
@@ -151,6 +163,34 @@ pub fn equatorial_to_horizontal(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn equatorial_to_ecliptic_round_trips() {
+        let eps = 23.4392911;
+        for (lon, lat) in [
+            (0.0, 0.0),
+            (113.2, 6.7),
+            (250.0, -45.0),
+            (359.9, 80.0),
+            (10.0, -89.0),
+        ] {
+            let (ra, dec) = ecliptic_to_equatorial(lon, lat, eps);
+            let (l2, b2) = equatorial_to_ecliptic(ra, dec, eps);
+            assert!(
+                (l2 - lon).abs() < 1e-9 || (l2 - lon).abs() > 360.0 - 1e-9,
+                "{lon} {l2}"
+            );
+            assert!((b2 - lat).abs() < 1e-9, "{lat} {b2}");
+        }
+    }
+
+    #[test]
+    fn equatorial_to_ecliptic_meeus_example_13a() {
+        // Pollux: α 116.328942°, δ 28.026183°, ε 23.4392911° → λ 113.215630°, β 6.684170°.
+        let (lon, lat) = equatorial_to_ecliptic(116.328942, 28.026183, 23.4392911);
+        assert!((lon - 113.215630).abs() < 1e-6, "{lon}");
+        assert!((lat - 6.684170).abs() < 1e-6, "{lat}");
+    }
 
     #[test]
     fn nutation_meeus_example_22a() {
