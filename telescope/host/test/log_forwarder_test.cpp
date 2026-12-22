@@ -1,0 +1,207 @@
+/// @file
+/// Log forwarder: queueing, fire-and-forget delivery, filtering and line construction.
+
+#include "core/log/log_forwarder.hpp"
+#include "fakes/fake_log_source.hpp"
+
+#include <gtest/gtest.h>
+
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace
+{
+
+using core::LinkState;
+using core::LogForwarder;
+using core::LogLevel;
+using core::LogLine_t;
+using core::makeLogLine;
+
+/// Records the text of every line sent.
+class RecordingSink final : public core::LogSink
+{
+public:
+  void send(const LogLine_t& line) override
+  {
+    texts.emplace_back(line.text.data(), line.length);
+    levels.push_back(line.level);
+  }
+
+  std::vector<std::string> texts; ///< Sent texts, in order.
+  std::vector<LogLevel> levels;   ///< Sent levels, in order.
+};
+
+LogLine_t line(std::string_view text, LogLevel level = LogLevel::INFO)
+{
+  return makeLogLine(level, text);
+}
+
+TEST(LogForwarder, QueueOverflowDropsOldestAndCountsIt)
+{
+  test::FakeLogSource source;
+  LogForwarder forwarder(source, LogLevel::VERBOSE, 16);
+  RecordingSink sink;
+  forwarder.step(LinkState::CONNECTED, sink);
+  for (int i = 0; i < 200; ++i)
+  {
+    forwarder.push(line(std::to_string(i)));
+  }
+  EXPECT_EQ(forwarder.depth(), core::LOG_QUEUE_LINES);
+  EXPECT_EQ(forwarder.dropped(), 136U);
+  for (int step = 0; step < 4; ++step)
+  {
+    forwarder.step(LinkState::CONNECTED, sink);
+  }
+  ASSERT_EQ(sink.texts.size(), 64U);
+  for (std::size_t i = 0; i < 64; ++i)
+  {
+    EXPECT_EQ(sink.texts[i], std::to_string(136 + i));
+  }
+  EXPECT_EQ(forwarder.depth(), 0U);
+}
+
+TEST(LogForwarder, DiscardsWithoutClient)
+{
+  test::FakeLogSource source;
+  LogForwarder forwarder(source, LogLevel::VERBOSE, 16);
+  RecordingSink sink;
+  forwarder.step(LinkState::CONNECTED, sink);
+  source.add(line("from source"));
+  forwarder.push(line("pushed"));
+  forwarder.step(LinkState::DISCONNECTED, sink);
+  EXPECT_TRUE(sink.texts.empty());
+  EXPECT_EQ(forwarder.depth(), 0U);
+  EXPECT_EQ(forwarder.dropped(), 0U);
+  forwarder.step(LinkState::CONNECTED, sink);
+  EXPECT_TRUE(sink.texts.empty());
+}
+
+TEST(LogForwarder, DoesNotCountDropsWhileNoClient)
+{
+  test::FakeLogSource source;
+  LogForwarder forwarder(source, LogLevel::VERBOSE, 16);
+  RecordingSink sink;
+  forwarder.step(LinkState::DISCONNECTED, sink);
+  for (int i = 0; i < 100; ++i)
+  {
+    forwarder.push(line("x"));
+  }
+  EXPECT_EQ(forwarder.depth(), 0U);
+  EXPECT_EQ(forwarder.dropped(), 0U);
+}
+
+TEST(LogForwarder, SendsWhileSilent)
+{
+  test::FakeLogSource source;
+  LogForwarder forwarder(source, LogLevel::VERBOSE, 16);
+  RecordingSink sink;
+  forwarder.step(LinkState::SILENT, sink);
+  forwarder.push(line("hello"));
+  forwarder.step(LinkState::SILENT, sink);
+  ASSERT_EQ(sink.texts.size(), 1U);
+  EXPECT_EQ(sink.texts[0], "hello");
+}
+
+TEST(LogForwarder, HonoursLinesPerStep)
+{
+  test::FakeLogSource source;
+  LogForwarder forwarder(source, LogLevel::VERBOSE, 3);
+  RecordingSink sink;
+  forwarder.step(LinkState::CONNECTED, sink);
+  for (int i = 0; i < 7; ++i)
+  {
+    forwarder.push(line(std::to_string(i)));
+  }
+  forwarder.step(LinkState::CONNECTED, sink);
+  EXPECT_EQ(sink.texts.size(), 3U);
+  EXPECT_EQ(forwarder.depth(), 4U);
+  forwarder.step(LinkState::CONNECTED, sink);
+  forwarder.step(LinkState::CONNECTED, sink);
+  EXPECT_EQ(sink.texts.size(), 7U);
+}
+
+TEST(LogForwarder, FiltersBelowMinLevel)
+{
+  test::FakeLogSource source;
+  LogForwarder forwarder(source, LogLevel::WARN, 16);
+  RecordingSink sink;
+  forwarder.step(LinkState::CONNECTED, sink);
+  forwarder.push(line("e", LogLevel::ERROR));
+  forwarder.push(line("w", LogLevel::WARN));
+  forwarder.push(line("i", LogLevel::INFO));
+  source.add(line("d", LogLevel::DEBUG));
+  source.add(line("w2", LogLevel::WARN));
+  forwarder.step(LinkState::CONNECTED, sink);
+  EXPECT_EQ(sink.texts, (std::vector<std::string>{"e", "w", "w2"}));
+  EXPECT_EQ(forwarder.dropped(), 0U);
+}
+
+TEST(LogLine, TruncationAndNewline)
+{
+  const auto exact = makeLogLine(LogLevel::INFO, std::string(199, 'a'));
+  EXPECT_EQ(exact.length, 199U);
+  EXPECT_FALSE(exact.truncated);
+  const auto over = makeLogLine(LogLevel::INFO, std::string(200, 'a'));
+  EXPECT_EQ(over.length, 199U);
+  EXPECT_TRUE(over.truncated);
+  const auto huge = makeLogLine(LogLevel::INFO, std::string(1000, 'a'));
+  EXPECT_EQ(huge.length, 199U);
+  EXPECT_TRUE(huge.truncated);
+  const auto nl = makeLogLine(LogLevel::INFO, "abc\n");
+  EXPECT_EQ(std::string_view(nl.text.data(), nl.length), "abc");
+  EXPECT_FALSE(nl.truncated);
+  const auto crlf = makeLogLine(LogLevel::INFO, "abc\r\n");
+  EXPECT_EQ(crlf.length, 3U);
+  const auto exactNl = makeLogLine(LogLevel::INFO, std::string(199, 'a') + "\n");
+  EXPECT_EQ(exactNl.length, 199U);
+  EXPECT_FALSE(exactNl.truncated);
+}
+
+TEST(LogLine, LevelLetters)
+{
+  EXPECT_EQ(core::levelLetter(LogLevel::ERROR), 'E');
+  EXPECT_EQ(core::levelLetter(LogLevel::WARN), 'W');
+  EXPECT_EQ(core::levelLetter(LogLevel::INFO), 'I');
+  EXPECT_EQ(core::levelLetter(LogLevel::DEBUG), 'D');
+  EXPECT_EQ(core::levelLetter(LogLevel::VERBOSE), 'V');
+}
+
+TEST(LogForwarder, KeepsOrderAcrossSourceAndPushedEvents)
+{
+  test::FakeLogSource source;
+  LogForwarder forwarder(source, LogLevel::VERBOSE, 16);
+  RecordingSink sink;
+  forwarder.step(LinkState::CONNECTED, sink);
+  source.add(line("s1"));
+  source.add(line("s2"));
+  forwarder.push(line("e1"));
+  source.add(line("s3"));
+  forwarder.push(line("e2"));
+  for (int i = 0; i < 6; ++i)
+  {
+    source.add(line("t" + std::to_string(i)));
+  }
+  forwarder.step(LinkState::CONNECTED, sink);
+  EXPECT_EQ(sink.texts, (std::vector<std::string>{"s1", "s2", "e1", "s3", "e2", "t0", "t1", "t2",
+                                                  "t3", "t4", "t5"}));
+}
+
+TEST(LogForwarder, CountsSourceLostLines)
+{
+  test::FakeLogSource source;
+  LogForwarder forwarder(source, LogLevel::VERBOSE, 16);
+  EXPECT_EQ(forwarder.dropped(), 0U);
+  source.setLost(5);
+  EXPECT_EQ(forwarder.dropped(), 5U);
+  RecordingSink sink;
+  forwarder.step(LinkState::CONNECTED, sink);
+  for (int i = 0; i < 65; ++i)
+  {
+    forwarder.push(line("x"));
+  }
+  EXPECT_EQ(forwarder.dropped(), 6U);
+}
+
+} // namespace
