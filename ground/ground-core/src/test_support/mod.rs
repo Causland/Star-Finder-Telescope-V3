@@ -2,6 +2,7 @@
 //! requests the way the test tells it to.
 
 pub mod geometry;
+pub mod relay;
 
 use crate::session::{Session, SessionConfig, SessionError, SessionState, TelemetryBind};
 use starfinder_proto::{
