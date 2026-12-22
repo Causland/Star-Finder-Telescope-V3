@@ -14,7 +14,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime};
 use tokio::net::{TcpStream, UdpSocket};
-use tokio::sync::{Notify, mpsc, oneshot, watch};
+use tokio::sync::{Notify, broadcast, mpsc, oneshot, watch};
 
 /// Where telemetry is received.
 #[derive(Debug)]
@@ -135,6 +135,7 @@ struct Shared {
 pub struct Session {
     commands: mpsc::Sender<Envelope>,
     state: watch::Receiver<SessionState>,
+    samples: broadcast::Sender<ReceivedTelemetry>,
     telemetry_addr: SocketAddr,
     shared: Arc<Shared>,
 }
@@ -145,6 +146,7 @@ pub struct Session {
 pub(crate) struct WeakSession {
     commands: mpsc::WeakSender<Envelope>,
     state: watch::Receiver<SessionState>,
+    samples: broadcast::Sender<ReceivedTelemetry>,
     telemetry_addr: SocketAddr,
     shared: Weak<Shared>,
 }
@@ -154,6 +156,7 @@ impl WeakSession {
         Some(Session {
             commands: self.commands.upgrade()?,
             state: self.state.clone(),
+            samples: self.samples.clone(),
             telemetry_addr: self.telemetry_addr,
             shared: self.shared.upgrade()?,
         })
@@ -161,6 +164,9 @@ impl WeakSession {
 }
 
 const COMMAND_QUEUE: usize = 32;
+
+/// Samples a telemetry subscriber may fall behind by before it loses the oldest.
+pub const TELEMETRY_SAMPLES_CAPACITY: usize = 1024;
 
 impl Session {
     /// Binds telemetry, connects, and exchanges Hello. A telemetry bind failure makes no
@@ -209,10 +215,12 @@ impl Session {
 
         // Datagrams that arrived since the bind wait in the socket's buffer.
         let telemetry_addr = telemetry_socket.local_addr()?;
+        let (samples, _) = broadcast::channel(TELEMETRY_SAMPLES_CAPACITY);
         let telemetry = telemetry_task::spawn(
             telemetry_socket,
             config.telescope.ip(),
             task.state().clone(),
+            samples.clone(),
         );
         task.stop_on_close(telemetry);
 
@@ -223,6 +231,7 @@ impl Session {
         Ok(Session {
             commands,
             state: state_rx,
+            samples,
             telemetry_addr,
             shared: Arc::new(Shared {
                 shutdown,
@@ -287,6 +296,13 @@ impl Session {
         self.state.clone()
     }
 
+    /// Every telemetry sample accepted from now on, in the order accepted. A receiver that
+    /// falls more than `TELEMETRY_SAMPLES_CAPACITY` behind gets `RecvError::Lagged(n)`
+    /// with the count it missed, then carries on.
+    pub fn telemetry_samples(&self) -> broadcast::Receiver<ReceivedTelemetry> {
+        self.samples.subscribe()
+    }
+
     /// Where telemetry is received.
     pub fn telemetry_addr(&self) -> SocketAddr {
         self.telemetry_addr
@@ -309,6 +325,7 @@ impl Session {
         WeakSession {
             commands: self.commands.downgrade(),
             state: self.state.clone(),
+            samples: self.samples.clone(),
             telemetry_addr: self.telemetry_addr,
             shared: Arc::downgrade(&self.shared),
         }
@@ -355,7 +372,9 @@ pub(crate) fn expect_accepted(response: Response) -> Result<(), SessionError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{FIRMWARE, connect_fake, connected, test_config, wait_state};
+    use crate::test_support::{
+        FIRMWARE, connect_fake, connected, send_telemetry, test_config, wait_state,
+    };
     use starfinder_proto::{
         AzElRate, ClearFault, Hello, ManualMove, Message, Mode, RejectReason, Rejected, Telemetry,
         manual_move, request, response,
@@ -583,6 +602,48 @@ mod tests {
         assert_eq!(latest.message.mode(), Mode::Hold);
         let age = SystemTime::now().duration_since(latest.received).unwrap();
         assert!(age < Duration::from_secs(1), "received {age:?} ago");
+    }
+
+    fn sample(time_us: u64) -> Telemetry {
+        Telemetry {
+            telescope_time_us: time_us,
+            mode: Mode::Hold as i32,
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn telemetry_samples_delivers_every_sample_in_order() {
+        let (session, _fake) = connected().await;
+        let mut samples = session.telemetry_samples();
+        for n in 1..=200 {
+            send_telemetry(&session, sample(n)).await;
+        }
+        for n in 1..=200 {
+            let received = timeout(Duration::from_secs(1), samples.recv())
+                .await
+                .expect("sample missing")
+                .unwrap();
+            assert_eq!(received.message.telescope_time_us, n);
+        }
+    }
+
+    #[tokio::test]
+    async fn telemetry_samples_reports_lag() {
+        let (session, _fake) = connected().await;
+        let mut samples = session.telemetry_samples();
+        for n in 1..=1100 {
+            send_telemetry(&session, sample(n)).await;
+        }
+        wait_state(&session, Duration::from_secs(2), |s| {
+            s.telemetry_count == 1100
+        })
+        .await;
+        assert_eq!(
+            samples.recv().await,
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(76))
+        );
+        assert_eq!(samples.recv().await.unwrap().message.telescope_time_us, 77);
     }
 
     #[tokio::test]

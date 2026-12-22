@@ -6,7 +6,9 @@ use common::{SimProcess, wait_for};
 use ground_core::session::{
     LinkState, Session, SessionConfig, SessionError, SessionState, TelemetryBind,
 };
-use starfinder_proto::{ClearFault, Mode, Ping, RejectReason, Telemetry, request};
+use starfinder_proto::{
+    ClearFault, Mode, Ping, RejectReason, SetTelemetryRate, Telemetry, request,
+};
 use std::time::Duration;
 
 async fn start() -> (SimProcess, Session) {
@@ -194,4 +196,35 @@ async fn sim_exit_closes_the_session() {
         session.manual_stop().await,
         Err(SessionError::Closed { .. })
     ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_sample_reaches_the_subscriber_at_50_hz() {
+    let (_sim, session) = start().await;
+    session
+        .request(request::Command::SetTelemetryRate(SetTelemetryRate {
+            rate_hz: 50.0,
+        }))
+        .await
+        .unwrap();
+    first_telemetry(&session).await;
+    let mut samples = session.telemetry_samples();
+    let before = session.state().borrow().telemetry_count;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let after = session.state().borrow().telemetry_count;
+    let mut received: u64 = 0;
+    loop {
+        match samples.try_recv() {
+            Ok(_) => received += 1,
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty) => break,
+            Err(error) => panic!("subscriber lost samples: {error:?}"),
+        }
+    }
+    assert!(after - before >= 200, "only {} samples", after - before);
+    // A sample may land between the two counts and the drain.
+    assert!(
+        received.abs_diff(after - before) <= 2,
+        "received {received}, counted {}",
+        after - before
+    );
 }

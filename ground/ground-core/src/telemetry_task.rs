@@ -5,7 +5,7 @@ use starfinder_proto::{Message, Telemetry};
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, SystemTime};
 use tokio::net::UdpSocket;
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 
 /// Larger than any telemetry message; a bigger datagram is truncated and fails to decode.
@@ -27,6 +27,7 @@ pub(crate) fn spawn(
     socket: UdpSocket,
     telescope_ip: IpAddr,
     state: watch::Sender<SessionState>,
+    samples: broadcast::Sender<ReceivedTelemetry>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut buffer = vec![0u8; DATAGRAM_BYTES];
@@ -39,7 +40,17 @@ pub(crate) fn spawn(
                 Err(error) => Err(error),
             };
             let received = SystemTime::now();
-            state.send_if_modified(|state| apply(state, datagram, received));
+            state.send_if_modified(|state| {
+                let accepted = state.telemetry_count;
+                let changed = apply(state, datagram, received);
+                if state.telemetry_count != accepted
+                    && let Some(sample) = &state.telemetry
+                {
+                    // No subscriber is not an error.
+                    let _ = samples.send(sample.clone());
+                }
+                changed
+            });
             if failed {
                 // Often transient (e.g. an ICMP error report); do not spin on it.
                 tokio::time::sleep(Duration::from_millis(10)).await;
