@@ -1,6 +1,6 @@
 //! Event search: when a body sinks below an elevation.
 
-use crate::{Body, Ephemeris, Observer};
+use crate::{Ephemeris, Observer, Target};
 use std::time::{Duration, SystemTime};
 
 /// Coarse search step; a dip below `el_deg` shorter than this can be missed.
@@ -9,7 +9,7 @@ const STEP: Duration = Duration::from_secs(600);
 const RESOLUTION: Duration = Duration::from_millis(500);
 
 /// First instant ≥ `from` at which the **apparent** (refracted) elevation of
-/// `body` is below `el_deg`, to within a second (the result is never earlier
+/// `target` is below `el_deg`, to within a second (the result is never earlier
 /// than the true crossing). `Some(from)` if it is already below; `None` if it
 /// stays at or above `el_deg` until `from + within`.
 ///
@@ -21,13 +21,13 @@ const RESOLUTION: Duration = Duration::from_millis(500);
 /// If `from + within` overflows [`SystemTime`].
 pub fn next_below(
     eph: &dyn Ephemeris,
-    body: Body,
+    target: Target,
     observer: &Observer,
     from: SystemTime,
     within: Duration,
     el_deg: f64,
 ) -> Option<SystemTime> {
-    let below = |t: SystemTime| eph.apparent(body, t, observer).el_deg < el_deg;
+    let below = |t: SystemTime| eph.apparent(target, t, observer).el_deg < el_deg;
     if below(from) {
         return Some(from);
     }

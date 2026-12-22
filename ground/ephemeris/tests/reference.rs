@@ -2,7 +2,9 @@
 //! Skyfield/DE440s table (`tests/data/skyfield_reference.csv`, made by
 //! `tools/make_reference.py`).
 
-use ephemeris::{Body, Ephemeris, Horizontal, Meeus, Observer, events, planets, separation_deg};
+use ephemeris::{
+    Body, Ephemeris, Horizontal, Meeus, Observer, Target, events, planets, separation_deg,
+};
 use std::collections::HashMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -21,8 +23,8 @@ fn parse_utc(s: &str) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs((days * 86_400 + secs) as u64)
 }
 
-fn body(name: &str) -> Body {
-    *Body::ALL.iter().find(|b| b.name() == name).unwrap()
+fn target(name: &str) -> Target {
+    Target::find(name).unwrap()
 }
 
 #[test]
@@ -64,23 +66,29 @@ fn matches_skyfield_reference() {
             az_deg: f[5].parse().unwrap(),
             el_deg: f[6].parse().unwrap(),
         };
-        let got = Meeus.topocentric(body(f[4]), parse_utc(f[0]), &obs);
+        let got = Meeus.topocentric(target(f[4]), parse_utc(f[0]), &obs);
         let sep = separation_deg(got, want) * 3600.0;
         let w = worst.entry(f[4]).or_default();
         *w = w.max(sep);
         rows += 1;
     }
-    assert_eq!(rows, 720);
-    for b in Body::ALL {
-        println!("{}: worst {:.1}″", b.name(), worst[b.name()]);
+    assert_eq!(rows, 2520);
+    let mut names: Vec<_> = worst.keys().copied().collect();
+    names.sort_unstable();
+    for n in &names {
+        println!("{n}: worst {:.1}″", worst[n]);
     }
     for b in Body::ALL {
-        assert!(
-            worst[b.name()] < 60.0,
-            "{} off by {}″",
-            b.name(),
-            worst[b.name()]
-        );
+        assert!(worst.contains_key(b.name()), "{} not checked", b.name());
+    }
+    assert!(worst.contains_key("Polaris"));
+    let stars = names
+        .iter()
+        .filter(|n| matches!(target(n), Target::Star(_)))
+        .count();
+    assert!(stars >= 10, "only {stars} stars checked");
+    for n in &names {
+        assert!(worst[n] < 60.0, "{n} off by {}″", worst[n]);
     }
 }
 
@@ -96,7 +104,7 @@ const DENVER: Observer = Observer {
 fn scan(body: Body, obs: &Observer, from: SystemTime, secs: u64, el: f64) -> Option<SystemTime> {
     (0..=secs)
         .map(|s| from + Duration::from_secs(s))
-        .find(|&t| Meeus.apparent(body, t, obs).el_deg < el)
+        .find(|&t| Meeus.apparent(body.into(), t, obs).el_deg < el)
 }
 
 #[test]
@@ -104,12 +112,13 @@ fn next_below_finds_moonset() {
     // Start with the Moon up and sinking (an hour or so before it sets), then
     // compare with a 1 s scan over the same 24 h window.
     let mut from = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
-    let el = |t| Meeus.apparent(Body::Moon, t, &DENVER).el_deg;
+    let el = |t| Meeus.apparent(Body::Moon.into(), t, &DENVER).el_deg;
     while !(el(from) > 10.0 && el(from + Duration::from_secs(600)) < el(from)) {
         from += Duration::from_secs(600);
     }
     let day = Duration::from_secs(86_400);
-    let got = events::next_below(&Meeus, Body::Moon, &DENVER, from, day, 0.0).expect("moonset");
+    let got =
+        events::next_below(&Meeus, Body::Moon.into(), &DENVER, from, day, 0.0).expect("moonset");
     let want = scan(Body::Moon, &DENVER, from, 86_400, 0.0).expect("scan moonset");
     let diff = got
         .duration_since(want)
@@ -119,7 +128,7 @@ fn next_below_finds_moonset() {
     // Not found when the window ends before the set.
     let short = want.duration_since(from).unwrap() - Duration::from_secs(5);
     assert_eq!(
-        events::next_below(&Meeus, Body::Moon, &DENVER, from, short, 0.0),
+        events::next_below(&Meeus, Body::Moon.into(), &DENVER, from, short, 0.0),
         None
     );
 }
@@ -127,12 +136,12 @@ fn next_below_finds_moonset() {
 #[test]
 fn next_below_finds_a_planet_crossing_a_raised_limit() {
     let mut from = UNIX_EPOCH + Duration::from_secs(1_900_000_000);
-    let el = |t| Meeus.apparent(Body::Jupiter, t, &DENVER).el_deg;
+    let el = |t| Meeus.apparent(Body::Jupiter.into(), t, &DENVER).el_deg;
     while !(el(from) > 20.0 && el(from + Duration::from_secs(600)) < el(from)) {
         from += Duration::from_secs(600);
     }
     let day = Duration::from_secs(86_400);
-    let got = events::next_below(&Meeus, Body::Jupiter, &DENVER, from, day, 15.0).unwrap();
+    let got = events::next_below(&Meeus, Body::Jupiter.into(), &DENVER, from, day, 15.0).unwrap();
     let want = scan(Body::Jupiter, &DENVER, from, 86_400, 15.0).unwrap();
     let diff = got
         .duration_since(want)
@@ -144,12 +153,12 @@ fn next_below_finds_a_planet_crossing_a_raised_limit() {
 #[test]
 fn next_below_when_already_below_is_from() {
     let mut from = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
-    while Meeus.apparent(Body::Moon, from, &DENVER).el_deg > -10.0 {
+    while Meeus.apparent(Body::Moon.into(), from, &DENVER).el_deg > -10.0 {
         from += Duration::from_secs(600);
     }
     let day = Duration::from_secs(86_400);
     assert_eq!(
-        events::next_below(&Meeus, Body::Moon, &DENVER, from, day, 0.0),
+        events::next_below(&Meeus, Body::Moon.into(), &DENVER, from, day, 0.0),
         Some(from)
     );
 }

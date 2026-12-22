@@ -20,7 +20,7 @@ mod vsop87_data;
 
 use std::time::SystemTime;
 
-/// A pointing target with a known ephemeris.
+/// A solar-system body with a known ephemeris.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Body {
     Moon,
@@ -53,6 +53,61 @@ impl Body {
     }
 }
 
+/// Index into [`stars::STARS`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct StarId(pub u16);
+
+impl StarId {
+    pub fn star(self) -> &'static stars::Star {
+        &stars::STARS[self.0 as usize]
+    }
+}
+
+/// Something the telescope can be pointed at: a solar-system body or a
+/// catalog star.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Target {
+    Body(Body),
+    Star(StarId),
+}
+
+impl From<Body> for Target {
+    fn from(body: Body) -> Self {
+        Target::Body(body)
+    }
+}
+
+impl Target {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Target::Body(b) => b.name(),
+            Target::Star(s) => s.star().name,
+        }
+    }
+
+    /// Visual magnitude; `None` for bodies (it varies with phase and distance).
+    pub fn magnitude(&self) -> Option<f64> {
+        match self {
+            Target::Body(_) => None,
+            Target::Star(s) => Some(s.star().vmag),
+        }
+    }
+
+    /// Every catalog star, in catalog order.
+    pub fn stars() -> impl Iterator<Item = Target> {
+        (0..stars::STARS.len()).map(|i| Target::Star(StarId(i as u16)))
+    }
+
+    /// The target with exactly this name; bodies are tried before stars.
+    pub fn find(name: &str) -> Option<Target> {
+        Body::ALL
+            .iter()
+            .find(|b| b.name() == name)
+            .map(|&b| Target::Body(b))
+            .or_else(|| Target::stars().find(|t| t.name() == name))
+    }
+}
+
 /// Geodetic observer position. East longitude is positive.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Observer {
@@ -71,11 +126,11 @@ pub struct Horizontal {
 pub trait Ephemeris: Send + Sync {
     /// Apparent place (aberration, nutation, precession to date) as seen from
     /// `observer`, including topocentric parallax, without refraction.
-    fn topocentric(&self, body: Body, utc: SystemTime, observer: &Observer) -> Horizontal;
+    fn topocentric(&self, target: Target, utc: SystemTime, observer: &Observer) -> Horizontal;
 
     /// [`Ephemeris::topocentric`] with atmospheric refraction added to the elevation.
-    fn apparent(&self, body: Body, utc: SystemTime, observer: &Observer) -> Horizontal {
-        let h = self.topocentric(body, utc, observer);
+    fn apparent(&self, target: Target, utc: SystemTime, observer: &Observer) -> Horizontal {
+        let h = self.topocentric(target, utc, observer);
         Horizontal {
             az_deg: h.az_deg,
             el_deg: h.el_deg + refraction::refraction_deg(h.el_deg),
@@ -87,10 +142,16 @@ pub trait Ephemeris: Send + Sync {
 pub struct Meeus;
 
 impl Ephemeris for Meeus {
-    fn topocentric(&self, body: Body, utc: SystemTime, observer: &Observer) -> Horizontal {
+    fn topocentric(&self, target: Target, utc: SystemTime, observer: &Observer) -> Horizontal {
         let jd_ut = time::julian_day(utc);
         let jde = time::jde_from_jd_ut(jd_ut);
-        let (ra, dec, dist_au) = planets::apparent_ra_dec_dist(body, jde);
+        let (ra, dec, dist_au) = match target {
+            Target::Body(body) => planets::apparent_ra_dec_dist(body, jde),
+            Target::Star(id) => {
+                let (ra, dec) = stars::apparent_ra_dec(id.star(), jde);
+                (ra, dec, f64::INFINITY)
+            }
+        };
         let lst = coords::apparent_sidereal_deg(jd_ut, jde) + observer.lon_deg;
         let (ra_t, dec_t) =
             coords::topocentric_equatorial(ra, dec, dist_au, observer.lat_deg, observer.alt_m, lst);
@@ -162,10 +223,22 @@ mod tests {
     }
 
     #[test]
+    fn target_lookup() {
+        let vega = Target::find("Vega").unwrap();
+        assert!(matches!(vega, Target::Star(_)));
+        assert!(vega.magnitude().unwrap().abs() < 0.2);
+        assert_eq!(vega.name(), "Vega");
+        assert_eq!(Target::find("Jupiter"), Some(Target::Body(Body::Jupiter)));
+        assert_eq!(Target::Body(Body::Moon).magnitude(), None);
+        assert_eq!(Target::find("Nonesuch"), None);
+        assert_eq!(Target::stars().count(), 100);
+    }
+
+    #[test]
     fn apparent_adds_refraction() {
         let t = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
-        let top = Meeus.topocentric(Body::Moon, t, &OBS);
-        let app = Meeus.apparent(Body::Moon, t, &OBS);
+        let top = Meeus.topocentric(Body::Moon.into(), t, &OBS);
+        let app = Meeus.apparent(Body::Moon.into(), t, &OBS);
         assert_eq!(top.az_deg, app.az_deg);
         assert!((app.el_deg - top.el_deg - refraction::refraction_deg(top.el_deg)).abs() < 1e-12);
     }
@@ -184,7 +257,7 @@ mod tests {
             let lst = coords::apparent_sidereal_deg(jd_ut, jde) + OBS.lon_deg;
             let (_, geo_el) = coords::equatorial_to_horizontal(ra, dec, OBS.lat_deg, lst);
             if (0.5..3.0).contains(&geo_el) {
-                let topo = Meeus.topocentric(Body::Moon, t, &OBS).el_deg;
+                let topo = Meeus.topocentric(Body::Moon.into(), t, &OBS).el_deg;
                 let drop = geo_el - topo;
                 assert!(
                     (0.85..1.05).contains(&drop),
@@ -205,7 +278,7 @@ mod tests {
         let (mut min, mut max) = (f64::MAX, f64::MIN);
         for k in 0..(30 * 24) {
             let t = UNIX_EPOCH + Duration::from_secs(start + k * 3600);
-            let h = Meeus.topocentric(Body::Moon, t, &OBS);
+            let h = Meeus.topocentric(Body::Moon.into(), t, &OBS);
             assert!((0.0..360.0).contains(&h.az_deg));
             min = min.min(h.el_deg);
             max = max.max(h.el_deg);

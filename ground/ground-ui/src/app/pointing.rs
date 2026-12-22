@@ -84,7 +84,7 @@ fn sync(ui: &mut egui::Ui, snapshot: &Snapshot, intents: &mut Vec<Intent>) {
     ui.heading("Sync");
     let pointing = &snapshot.pointing;
     match pointing.tracking {
-        Some(body) => ui.label(format!("tracking {}", body.name())),
+        Some(target) => ui.label(format!("tracking {}", target.name())),
         None => ui.label(RichText::new("not following a body").weak()),
     };
     match pointing.sync {
@@ -99,7 +99,7 @@ fn sync(ui: &mut egui::Ui, snapshot: &Snapshot, intents: &mut Vec<Intent>) {
     };
     ui.horizontal(|ui| {
         let label = match pointing.tracking {
-            Some(body) => format!("Sync on {}", body.name()),
+            Some(target) => format!("Sync on {}", target.name()),
             None => "Sync".into(),
         };
         if button(
@@ -135,7 +135,7 @@ fn targets(ui: &mut egui::Ui, snapshot: &Snapshot, intents: &mut Vec<Intent>) {
                     let text = RichText::new(text).monospace();
                     if row.reachable { text } else { text.weak() }
                 };
-                ui.label(row.body.name());
+                ui.label(row.target.name());
                 ui.label(text(format!("el {:5.1}°", row.el_deg)));
                 ui.label(text(format!("az {:5.1}°", row.az_deg)));
                 if row.reachable {
@@ -149,7 +149,7 @@ fn targets(ui: &mut egui::Ui, snapshot: &Snapshot, intents: &mut Vec<Intent>) {
                     go_blocked(snapshot, row),
                     "go to it and follow it until it sets",
                 ) {
-                    intents.push(Intent::GoToBody(row.body));
+                    intents.push(Intent::GoToTarget(row.target));
                 }
                 ui.end_row();
             }

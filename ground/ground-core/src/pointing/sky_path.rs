@@ -1,10 +1,10 @@
-//! Sky paths: a body's apparent place turned into mount axis angles over time, with the sync
+//! Sky paths: a target's apparent place turned into mount axis angles over time, with the sync
 //! offset and the user's nudge added, and the azimuth axis angle kept continuous.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use ephemeris::{Body, Ephemeris, Horizontal, Observer};
+use ephemeris::{Ephemeris, Horizontal, Observer, Target};
 
 use super::model::{Orientation, sky_to_axis};
 use crate::tracker::path::{AxisTarget, Path};
@@ -27,11 +27,11 @@ const UNWRAP_MAX_TURN_DEG: f64 = 30.0;
 /// Steps are not halved below this.
 const UNWRAP_MIN_STEP: Duration = Duration::from_secs(1);
 
-/// Follows a body across the sky in axis angles.
+/// Follows a target across the sky in axis angles.
 #[derive(Clone)]
 pub struct SkyPath {
     eph: Arc<dyn Ephemeris>,
-    body: Body,
+    target: Target,
     observer: Observer,
     orientation: Orientation,
     sync: AxisOffset,
@@ -43,12 +43,12 @@ pub struct SkyPath {
 }
 
 impl SkyPath {
-    /// A path for `body` from `start`. At `start` the azimuth axis angle (sync included) is on
+    /// A path for `target` from `start`. At `start` the azimuth axis angle (sync included) is on
     /// the turn nearest `current_az_axis_deg`, so the slew to it is at most half a turn.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         eph: Arc<dyn Ephemeris>,
-        body: Body,
+        target: Target,
         observer: Observer,
         orientation: Orientation,
         sync: AxisOffset,
@@ -56,11 +56,11 @@ impl SkyPath {
         current_az_axis_deg: f64,
         end: Option<SystemTime>,
     ) -> Self {
-        let sky = eph.apparent(body, start, &observer);
+        let sky = eph.apparent(target, start, &observer);
         let az_ref_deg = sky_to_axis(&orientation, sky, current_az_axis_deg - sync.az_deg).az_deg;
         Self {
             eph,
-            body,
+            target,
             observer,
             orientation,
             sync,
@@ -79,9 +79,9 @@ impl SkyPath {
         }
     }
 
-    /// The body's apparent (refracted) place at `utc`.
+    /// The target's apparent (refracted) place at `utc`.
     pub fn sky(&self, utc: SystemTime) -> Horizontal {
-        self.eph.apparent(self.body, utc, &self.observer)
+        self.eph.apparent(self.target, utc, &self.observer)
     }
 
     /// The model's axis angles at `utc`, without sync or nudge.
@@ -226,7 +226,7 @@ pub fn settled_axes(samples: &[(AxisTarget, AxisTarget)], band_deg: f64) -> Opti
 /// A synthetic ephemeris for tests: the apparent place is a function of seconds since `t0`.
 #[cfg(test)]
 pub(crate) mod stub {
-    use ephemeris::{Body, Ephemeris, Horizontal, Observer};
+    use ephemeris::{Ephemeris, Horizontal, Observer, Target};
     use std::time::{Duration, SystemTime};
 
     pub fn t0() -> SystemTime {
@@ -258,7 +258,12 @@ pub(crate) mod stub {
     }
 
     impl Ephemeris for FnEphemeris {
-        fn topocentric(&self, _body: Body, utc: SystemTime, _observer: &Observer) -> Horizontal {
+        fn topocentric(
+            &self,
+            _target: Target,
+            utc: SystemTime,
+            _observer: &Observer,
+        ) -> Horizontal {
             let s = match utc.duration_since(t0()) {
                 Ok(d) => d.as_secs_f64(),
                 Err(e) => -e.duration().as_secs_f64(),
@@ -271,8 +276,8 @@ pub(crate) mod stub {
         }
 
         /// No refraction: the stub's place is the apparent place.
-        fn apparent(&self, body: Body, utc: SystemTime, observer: &Observer) -> Horizontal {
-            self.topocentric(body, utc, observer)
+        fn apparent(&self, target: Target, utc: SystemTime, observer: &Observer) -> Horizontal {
+            self.topocentric(target, utc, observer)
         }
     }
 }
@@ -281,6 +286,7 @@ pub(crate) mod stub {
 mod tests {
     use super::stub::{FnEphemeris, observer, secs, t0};
     use super::*;
+    use ephemeris::Body;
 
     fn level(heading_deg: f64) -> Orientation {
         Orientation {
@@ -311,7 +317,7 @@ mod tests {
     fn path(eph: Arc<dyn Ephemeris>, o: Orientation, current_az: f64) -> SkyPath {
         SkyPath::new(
             eph,
-            Body::Mars,
+            Body::Mars.into(),
             observer(),
             o,
             AxisOffset::default(),
@@ -407,7 +413,7 @@ mod tests {
         // Started at 1500 s; also asked before its start.
         let p = SkyPath::new(
             between_the_poles(o),
-            Body::Mars,
+            Body::Mars.into(),
             observer(),
             o,
             AxisOffset::default(),
@@ -443,7 +449,7 @@ mod tests {
         // The Moon from Denver over 8 h on the real ephemeris, minute by minute.
         let p = SkyPath::new(
             Arc::new(ephemeris::Meeus),
-            Body::Moon,
+            Body::Moon.into(),
             observer(),
             tilted(),
             AxisOffset::default(),
@@ -470,7 +476,7 @@ mod tests {
         // With a sync offset the turn is chosen for the synced angle.
         let p = SkyPath::new(
             crossing_north(),
-            Body::Mars,
+            Body::Mars.into(),
             observer(),
             level(30.0),
             AxisOffset {
@@ -498,7 +504,7 @@ mod tests {
         let end = Some(secs(900.0));
         let p = SkyPath::new(
             crossing_north(),
-            Body::Mars,
+            Body::Mars.into(),
             observer(),
             tilted(),
             sync,
@@ -538,7 +544,7 @@ mod tests {
         // A path with that sync points where the telescope was measured.
         let synced = SkyPath::new(
             crossing_north(),
-            Body::Mars,
+            Body::Mars.into(),
             observer(),
             tilted(),
             offset,

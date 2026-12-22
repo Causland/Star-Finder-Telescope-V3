@@ -1359,7 +1359,7 @@ mod pointing {
     use super::jog::{alive, hold_az_plus, is_manual_stop, logged_text};
     use super::track::{accept_splice, accept_track_start, appended, telescope_now};
     use super::*;
-    use ephemeris::{Body, Ephemeris, Meeus, Observer};
+    use ephemeris::{Body, Ephemeris, Meeus, Observer, Target};
     use ground_core::pointing::model::{HardIronFit, Orientation};
     use ground_core::pointing::{AxisOffset, FIRMWARE_DEFAULT_LIMITS, Oriented, plan_end};
     use ground_core::tracker::TrackPhase;
@@ -1372,7 +1372,7 @@ mod pointing {
     /// an hour.
     struct Site {
         observer: Observer,
-        body: Body,
+        target: Target,
     }
 
     fn site() -> Site {
@@ -1384,14 +1384,14 @@ mod pointing {
                     lon_deg: f64::from(lon),
                     alt_m: 0.0,
                 };
-                for body in Body::ALL {
-                    let el = Meeus.apparent(body, now, &observer).el_deg;
+                for target in Body::ALL.map(Target::Body) {
+                    let el = Meeus.apparent(target, now, &observer).el_deg;
                     let stays = || {
-                        plan_end(&Meeus, body, &observer, now, &FIRMWARE_DEFAULT_LIMITS)
+                        plan_end(&Meeus, target, &observer, now, &FIRMWARE_DEFAULT_LIMITS)
                             .is_none_or(|end| end > now + Duration::from_secs(3600))
                     };
                     if (25.0..65.0).contains(&el) && stays() {
-                        return Site { observer, body };
+                        return Site { observer, target };
                     }
                 }
             }
@@ -1497,15 +1497,15 @@ mod pointing {
     }
 
     /// Goes to `body` and waits until the controller shows it tracked; the points uploaded.
-    async fn go_to_body(
+    async fn go_to(
         controller: &ControllerHandle,
         fake: &mut Fake,
-        body: Body,
+        target: Target,
     ) -> Vec<starfinder_proto::TrajectoryPoint> {
-        controller.send(Intent::GoToBody(body));
+        controller.send(Intent::GoToTarget(target));
         let points = accept_track_start(fake).await;
         wait_snapshot(controller, |s| {
-            s.pointing.tracking == Some(body)
+            s.pointing.tracking == Some(target)
                 && s.track
                     .as_ref()
                     .is_some_and(|t| t.phase == TrackPhase::Tracking)
@@ -1527,7 +1527,7 @@ mod pointing {
         offset: AxisOffset,
     ) -> (f64, f64) {
         let estimate = controller.snapshot().borrow().time_sync.unwrap();
-        let place = Meeus.apparent(site.body, estimate.to_utc(point.t_us), &site.observer);
+        let place = Meeus.apparent(site.target, estimate.to_utc(point.t_us), &site.observer);
         (
             wrap_180(f64::from(point.az_deg) - place.az_deg - offset.az_deg),
             f64::from(point.el_deg) - place.el_deg - offset.el_deg,
@@ -1538,7 +1538,7 @@ mod pointing {
     async fn go_to_body_without_orientation_is_refused() {
         let site = site();
         let (controller, mut fake, _) = fix_ready(site.observer).await;
-        controller.send(Intent::GoToBody(site.body));
+        controller.send(Intent::GoToTarget(site.target));
         let snapshot = wait_snapshot(&controller, |s| logged_text(s, "not oriented")).await;
         assert!(snapshot.track.is_none());
         fake.expect_no_command(Duration::from_millis(100)).await;
@@ -1579,7 +1579,7 @@ mod pointing {
             el_deg: -0.25,
         };
         let (controller, mut fake, port) = oriented_ready(site.observer, Some(sync)).await;
-        go_to_body(&controller, &mut fake, site.body).await;
+        go_to(&controller, &mut fake, site.target).await;
 
         let mut lost = fixed(telescope_now(&controller), site.observer);
         lost.az.as_mut().unwrap().epoch = 1;
@@ -1601,7 +1601,7 @@ mod pointing {
             "axis turn count lost — orient again"
         ));
 
-        controller.send(Intent::GoToBody(site.body));
+        controller.send(Intent::GoToTarget(site.target));
         wait_snapshot(&controller, |s| logged_text(s, "not oriented")).await;
         fake.expect_no_command(Duration::from_millis(100)).await;
     }
@@ -1659,7 +1659,7 @@ mod pointing {
             el_deg: -0.25,
         };
         let (controller, mut fake, _) = oriented_ready(site.observer, Some(sync)).await;
-        let points = go_to_body(&controller, &mut fake, site.body).await;
+        let points = go_to(&controller, &mut fake, site.target).await;
         for point in [&points[0], points.last().unwrap()] {
             let (daz, del) = off_body(&controller, &site, point, sync);
             // The level base's axis angles are the sky's; f32 points.
@@ -1686,7 +1686,7 @@ mod pointing {
     async fn sync_on_settled_axes_replaces_the_path() {
         let site = site();
         let (controller, mut fake, port) = oriented_ready(site.observer, None).await;
-        go_to_body(&controller, &mut fake, site.body).await;
+        go_to(&controller, &mut fake, site.target).await;
         settle(&controller, port, site.observer).await;
         controller.send(Intent::Sync);
         let splice = accept_splice(&mut fake).await;
@@ -1699,7 +1699,7 @@ mod pointing {
             "off by az {daz} el {del}"
         );
         let estimate = snapshot.time_sync.unwrap();
-        let place = Meeus.apparent(site.body, estimate.to_utc(splice[0].t_us), &site.observer);
+        let place = Meeus.apparent(site.target, estimate.to_utc(splice[0].t_us), &site.observer);
         let to_measured = wrap_180(100.25 - place.az_deg - sync.az_deg);
         assert!(to_measured.abs() < 0.05, "az sync misses by {to_measured}");
         assert!((40.5 - place.el_deg - sync.el_deg).abs() < 0.05);
@@ -1713,7 +1713,7 @@ mod pointing {
         let mut lost = fixed(telescope_now(&controller), site.observer);
         lost.gps = None;
         send(&controller, port, lost).await;
-        controller.send(Intent::GoToBody(site.body));
+        controller.send(Intent::GoToTarget(site.target));
         let snapshot = wait_snapshot(&controller, |s| logged_text(s, "no GPS fix")).await;
         assert!(snapshot.track.is_none());
         fake.expect_no_command(Duration::from_millis(100)).await;
@@ -1723,7 +1723,7 @@ mod pointing {
     async fn sync_refused_while_a_stop_is_unconfirmed() {
         let site = site();
         let (controller, mut fake, _) = oriented_ready(site.observer, None).await;
-        go_to_body(&controller, &mut fake, site.body).await;
+        go_to(&controller, &mut fake, site.target).await;
         controller.send(Intent::Stop);
         assert!(is_abort(&next(&mut fake).await));
         fake.reject(starfinder_proto::RejectReason::Busy).await;
@@ -1740,7 +1740,7 @@ mod pointing {
     async fn sync_refused_while_unsettled() {
         let site = site();
         let (controller, mut fake, port) = oriented_ready(site.observer, None).await;
-        go_to_body(&controller, &mut fake, site.body).await;
+        go_to(&controller, &mut fake, site.target).await;
         // Measured az 100.25 el 40.5, a long way from the setpoint.
         for _ in 0..6 {
             let mut sample = fixed(telescope_now(&controller), site.observer);
@@ -1786,7 +1786,7 @@ mod pointing {
     async fn clear_sync_wins_over_a_sync_still_being_applied() {
         let site = site();
         let (controller, mut fake, port) = oriented_ready(site.observer, None).await;
-        go_to_body(&controller, &mut fake, site.body).await;
+        go_to(&controller, &mut fake, site.target).await;
         settle(&controller, port, site.observer).await;
         controller.send(Intent::Sync);
         // The synced path's first append, not answered yet.
@@ -1832,7 +1832,7 @@ mod pointing {
         use super::super::track::track_end_text;
         use ground_core::tracker::TrackEnd;
         assert_eq!(
-            track_end_text(&TrackEnd::Completed, Some(Body::Jupiter)),
+            track_end_text(&TrackEnd::Completed, Some(Body::Jupiter.into())),
             "Jupiter dropped below the reachable elevation — track ended"
         );
         assert_eq!(
@@ -1840,7 +1840,7 @@ mod pointing {
             "track ended: Completed"
         );
         assert_eq!(
-            track_end_text(&TrackEnd::Stopped, Some(Body::Jupiter)),
+            track_end_text(&TrackEnd::Stopped, Some(Body::Jupiter.into())),
             "track ended: Stopped"
         );
     }

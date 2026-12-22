@@ -12,7 +12,7 @@
 mod common;
 
 use common::{SimOptions, SimProcess, SimTruth, wait_for};
-use ephemeris::{Body, Ephemeris, Horizontal, Meeus, Observer, separation_deg};
+use ephemeris::{Body, Ephemeris, Horizontal, Meeus, Observer, Target, separation_deg};
 use ground_core::pointing::{
     AxisOffset, ELEVATION_MARGIN_DEG, FIRMWARE_DEFAULT_LIMITS, OrientConfig, Oriented, PLAN_WINDOW,
     SkyPath, check_plan, declination_deg, fetch_limits, orient, plan_end, settled_axes,
@@ -98,7 +98,7 @@ const SETTLE: Duration = Duration::from_secs(5);
 /// A GPS location with the targets reachable there now, best first.
 struct Site {
     observer: Observer,
-    bodies: Vec<Body>,
+    bodies: Vec<Target>,
 }
 
 /// `deg` in (-180, 180].
@@ -113,27 +113,28 @@ fn wrap_360(deg: f64) -> f64 {
 
 /// The bodies above the firmware's default reach and below `MAX_TARGET_EL_DEG` from `at` for
 /// `STAY_UP`: the Moon first if it is one, then the others highest first.
-fn reachable(eph: &dyn Ephemeris, observer: &Observer, at: SystemTime) -> Vec<Body> {
+fn reachable(eph: &dyn Ephemeris, observer: &Observer, at: SystemTime) -> Vec<Target> {
     let limits = FIRMWARE_DEFAULT_LIMITS;
-    let mut bodies: Vec<(Body, f64)> = Body::ALL
+    let mut bodies: Vec<(Target, f64)> = Body::ALL
         .into_iter()
-        .filter(|&body| {
-            plan_end(eph, body, observer, at, &limits).is_none_or(|end| end > at + STAY_UP)
+        .map(Target::Body)
+        .filter(|&target| {
+            plan_end(eph, target, observer, at, &limits).is_none_or(|end| end > at + STAY_UP)
         })
-        .filter(|&body| {
+        .filter(|&target| {
             (0..=STAY_UP.as_secs() / 60).all(|minute| {
                 let t = at + Duration::from_secs(minute * 60);
-                eph.apparent(body, t, observer).el_deg <= MAX_TARGET_EL_DEG
+                eph.apparent(target, t, observer).el_deg <= MAX_TARGET_EL_DEG
             })
         })
-        .map(|body| (body, eph.apparent(body, at, observer).el_deg))
+        .map(|target| (target, eph.apparent(target, at, observer).el_deg))
         .collect();
     bodies.sort_by(|a, b| {
-        (b.0 == Body::Moon)
-            .cmp(&(a.0 == Body::Moon))
+        (b.0 == Target::Body(Body::Moon))
+            .cmp(&(a.0 == Target::Body(Body::Moon)))
             .then(b.1.total_cmp(&a.1))
     });
-    bodies.into_iter().map(|(body, _)| body).collect()
+    bodies.into_iter().map(|(target, _)| target).collect()
 }
 
 /// The first of `LOCATIONS` with at least `need` reachable targets now. Never skips: panics if
@@ -147,7 +148,7 @@ fn choose_site(eph: &dyn Ephemeris, need: usize) -> Site {
             alt_m: ALT_M,
         };
         let bodies = reachable(eph, &observer, now);
-        let names: Vec<_> = bodies.iter().map(Body::name).collect();
+        let names: Vec<_> = bodies.iter().map(Target::name).collect();
         println!("site {lat_deg}°, {lon_deg}°: reachable {names:?}");
         if bodies.len() >= need {
             return Site { observer, bodies };
@@ -207,7 +208,7 @@ struct Tel {
 #[derive(Clone, Copy, Debug)]
 struct Pointing {
     utc: SystemTime,
-    /// The body's apparent place.
+    /// The target's apparent place.
     target: Horizontal,
     /// Where the tube points.
     truth: Horizontal,
@@ -403,17 +404,17 @@ impl Rig {
     }
 
     /// The targets reachable with the telescope's own limits whose 10 min plan passes, best first.
-    async fn targets(&self, oriented: &Oriented, need: usize) -> Vec<Body> {
+    async fn targets(&self, oriented: &Oriented, need: usize) -> Vec<Target> {
         let limits = fetch_limits(&self.session).await.expect("limits");
         let now = SystemTime::now();
         let current = self.latest().measured.az_deg;
-        let bodies: Vec<Body> = self
+        let bodies: Vec<Target> = self
             .site
             .bodies
             .iter()
             .copied()
-            .filter(|&body| {
-                let path = self.path(body, oriented, AxisOffset::default(), now, current, None);
+            .filter(|&target| {
+                let path = self.path(target, oriented, AxisOffset::default(), now, current, None);
                 let el = path.sky(now).el_deg;
                 el >= limits.horizon_limit_deg + ELEVATION_MARGIN_DEG
                     && check_plan(&path, now, PLAN_WINDOW, &limits).is_ok()
@@ -436,7 +437,7 @@ impl Rig {
 
     fn path(
         &self,
-        body: Body,
+        target: Target,
         oriented: &Oriented,
         sync: AxisOffset,
         start: SystemTime,
@@ -445,7 +446,7 @@ impl Rig {
     ) -> SkyPath {
         SkyPath::new(
             self.eph.clone(),
-            body,
+            target,
             self.site.observer,
             oriented.orientation,
             sync,
@@ -455,12 +456,17 @@ impl Rig {
         )
     }
 
-    /// Starts tracking `body` with `sync`, after checking the plan, and waits until the axes are
+    /// Starts tracking `target` with `sync`, after checking the plan, and waits until the axes are
     /// on the path.
-    async fn go_to(&self, body: Body, oriented: &Oriented, sync: AxisOffset) -> (SkyPath, Tracker) {
+    async fn go_to(
+        &self,
+        target: Target,
+        oriented: &Oriented,
+        sync: AxisOffset,
+    ) -> (SkyPath, Tracker) {
         let now = SystemTime::now();
         let path = self.path(
-            body,
+            target,
             oriented,
             sync,
             now,
@@ -478,7 +484,7 @@ impl Rig {
         println!(
             "[{}] on {} after {:.1} s",
             self.elapsed(),
-            body.name(),
+            target.name(),
             slew.as_secs_f64()
         );
         (path, tracker)
@@ -545,9 +551,9 @@ impl Rig {
             .collect()
     }
 
-    /// Every new truth datagram over `duration`, compared with `body`'s apparent place. Panics
+    /// Every new truth datagram over `duration`, compared with `target`'s apparent place. Panics
     /// if far fewer arrive than the 50 Hz stream should give.
-    async fn sample(&self, body: Body, duration: Duration) -> Vec<Pointing> {
+    async fn sample(&self, target: Target, duration: Duration) -> Vec<Pointing> {
         let deadline = Instant::now() + duration;
         let mut last_t_us = None;
         // Truth samples waiting for the telemetry sample after them.
@@ -569,7 +575,7 @@ impl Rig {
                     break;
                 }
                 pending.pop_front();
-                if let Some(pointing) = self.pointing(body, &truth) {
+                if let Some(pointing) = self.pointing(target, &truth) {
                     samples.push(pointing);
                 }
             }
@@ -583,7 +589,7 @@ impl Rig {
         samples
     }
 
-    fn pointing(&self, body: Body, truth: &SimTruth) -> Option<Pointing> {
+    fn pointing(&self, target: Target, truth: &SimTruth) -> Option<Pointing> {
         let tel = self.nearest(truth.t_us)?;
         let setpoint = tel.setpoint?;
         let estimate = self.session.state().borrow().time_sync?;
@@ -598,7 +604,7 @@ impl Rig {
         };
         Some(Pointing {
             utc,
-            target: self.eph.apparent(body, utc, &self.site.observer),
+            target: self.eph.apparent(target, utc, &self.site.observer),
             truth: tube,
             planned: Horizontal {
                 az_deg: wrap_360(tube.az_deg + follow.az_deg),
@@ -611,7 +617,7 @@ impl Rig {
     /// Orients, tracks the best target, centres it by nudging with `CENTRE_GAIN` of the truth error (at least
     /// once, then until the 5 s mean is below `CENTRED_DEG`) and syncs on it. Returns the
     /// orientation, the sync offset, and a second target.
-    async fn orient_and_sync(&mut self) -> (Oriented, AxisOffset, Body) {
+    async fn orient_and_sync(&mut self) -> (Oriented, AxisOffset, Target) {
         let oriented = self.orient().await;
         let targets = self.targets(&oriented, 2).await;
         let (a, b) = (targets[0], targets[1]);
@@ -741,21 +747,21 @@ async fn record(session: Session, telemetry: Arc<Mutex<VecDeque<Tel>>>) {
 async fn orient_then_go_to_moon_is_within_two_degrees() {
     let mut rig = Rig::start(1).await;
     let oriented = rig.orient().await;
-    let body = rig.targets(&oriented, 1).await[0];
-    println!("[{}] target: {}", rig.elapsed(), body.name());
-    let (_path, tracker) = rig.go_to(body, &oriented, AxisOffset::default()).await;
-    let samples = rig.sample(body, Duration::from_secs(30)).await;
+    let target = rig.targets(&oriented, 1).await[0];
+    println!("[{}] target: {}", rig.elapsed(), target.name());
+    let (_path, tracker) = rig.go_to(target, &oriented, AxisOffset::default()).await;
+    let samples = rig.sample(target, Duration::from_secs(30)).await;
     let stats = Stats::of(&samples);
     println!(
         "[{}] after Orient, {}: {stats:?}",
         rig.elapsed(),
-        body.name()
+        target.name()
     );
     assert!(
         stats.planned_max_deg < ORIENT_TOLERANCE_DEG,
         "planned pointing {:.3}° from {}",
         stats.planned_max_deg,
-        body.name()
+        target.name()
     );
     tracker.stop().await.unwrap();
 }
@@ -763,16 +769,20 @@ async fn orient_then_go_to_moon_is_within_two_degrees() {
 #[tokio::test(flavor = "multi_thread")]
 async fn sync_then_another_target_is_within_half_a_degree() {
     let mut rig = Rig::start(2).await;
-    let (oriented, sync, body) = rig.orient_and_sync().await;
-    let (_path, tracker) = rig.go_to(body, &oriented, sync).await;
-    let samples = rig.sample(body, Duration::from_secs(30)).await;
+    let (oriented, sync, target) = rig.orient_and_sync().await;
+    let (_path, tracker) = rig.go_to(target, &oriented, sync).await;
+    let samples = rig.sample(target, Duration::from_secs(30)).await;
     let stats = Stats::of(&samples);
-    println!("[{}] after sync, {}: {stats:?}", rig.elapsed(), body.name());
+    println!(
+        "[{}] after sync, {}: {stats:?}",
+        rig.elapsed(),
+        target.name()
+    );
     assert!(
         stats.planned_max_deg < SYNC_TOLERANCE_DEG,
         "planned pointing {:.3}° from {}",
         stats.planned_max_deg,
-        body.name()
+        target.name()
     );
     tracker.stop().await.unwrap();
 }
@@ -780,14 +790,14 @@ async fn sync_then_another_target_is_within_half_a_degree() {
 #[tokio::test(flavor = "multi_thread")]
 async fn tracking_two_minutes_stays_on_target() {
     let mut rig = Rig::start(2).await;
-    let (oriented, sync, body) = rig.orient_and_sync().await;
-    let (_path, tracker) = rig.go_to(body, &oriented, sync).await;
-    let samples = rig.sample(body, Duration::from_secs(120)).await;
+    let (oriented, sync, target) = rig.orient_and_sync().await;
+    let (_path, tracker) = rig.go_to(target, &oriented, sync).await;
+    let samples = rig.sample(target, Duration::from_secs(120)).await;
     let stats = Stats::of(&samples);
     println!(
         "[{}] tracking {} for 120 s: {stats:?}",
         rig.elapsed(),
-        body.name()
+        target.name()
     );
     // The following band is measured and printed above, and held to a fixed figure: the hold
     // band applies while tracking (the setpoint is slow), so each axis may rest up to about the
@@ -810,13 +820,13 @@ async fn tracking_two_minutes_stays_on_target() {
             truth < SYNC_TOLERANCE_DEG + FOLLOW_MAX_DEG,
             "truth {truth:.3}° from {} exceeds {SYNC_TOLERANCE_DEG}° + following band \
              {FOLLOW_MAX_DEG}°",
-            body.name()
+            target.name()
         );
         let planned = separation_deg(p.planned, p.target);
         assert!(
             planned < SYNC_TOLERANCE_DEG,
             "planned pointing {planned:.3}° from {}",
-            body.name()
+            target.name()
         );
     }
     tracker.stop().await.unwrap();
@@ -826,11 +836,11 @@ async fn tracking_two_minutes_stays_on_target() {
 async fn track_ends_when_the_target_sets() {
     let mut rig = Rig::start(1).await;
     let oriented = rig.orient().await;
-    let body = rig.targets(&oriented, 1).await[0];
+    let target = rig.targets(&oriented, 1).await[0];
     // Stands in for plan_end: the target "sets" 20 s from now.
     let end = SystemTime::now() + Duration::from_secs(20);
     let path = rig.path(
-        body,
+        target,
         &oriented,
         AxisOffset::default(),
         SystemTime::now(),
@@ -848,7 +858,11 @@ async fn track_ends_when_the_target_sets() {
     let ended = timeout(within, tracker.finished())
         .await
         .unwrap_or_else(|_| panic!("track did not end within {within:?}"));
-    println!("[{}] {} track ended: {ended:?}", rig.elapsed(), body.name());
+    println!(
+        "[{}] {} track ended: {ended:?}",
+        rig.elapsed(),
+        target.name()
+    );
     assert_eq!(ended, TrackEnd::Completed);
     // The telemetry showing it may arrive just after the tracker saw the end.
     wait_for(&mut rig.session.state(), Duration::from_secs(1), |s| {

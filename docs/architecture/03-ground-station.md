@@ -12,7 +12,7 @@ ephemeris (Meeus series, D37). Runs fully offline.
   bridge. egui redraws every frame, which suits live telemetry plots and camera frames.
 - **A pure-Rust ephemeris.** The Moon and the bright planets to about an arcminute,
   with no Python and no data files (D37, amending D3). Everything goes through the
-  `Ephemeris` trait, so Skyfield can return later for stars or satellites.
+  `Ephemeris` trait, so Skyfield can return later for satellites.
 - **Headless core.** All logic lives in `ground-core`; the UI is a thin shell. This is
   what makes end-to-end testing against the simulator possible.
 
@@ -202,12 +202,12 @@ the GPS location. Nothing about the telescope or mount crosses this boundary.
 
 The `Meeus` implementation (D37): truncated ELP-2000/82 for the Moon, truncated VSOP87D
 for the planets, ΔT, nutation, aberration, topocentric parallax and Saemundsson's
-refraction, with UTC taken as UT1. It is within 1′ of Skyfield (DE440s) over
+refraction, with UTC taken as UT1. Named bright stars (D37, 2026-12-22) use the same
+pipeline from a compiled-in catalog. It is within 1′ of Skyfield (DE440s) over
 2000–2100, checked against a committed reference table (`ephemeris/tests/reference.rs`;
 the table is made once by `ephemeris/tools/make_reference.py`, not in CI).
 
-A Skyfield implementation (PyO3, JPL ephemeris files, Hipparcos stars, satellites from
-TLEs) can come later behind the same trait.
+A Skyfield implementation (PyO3, JPL ephemeris files, satellites from TLEs) can come later behind the same trait.
 
 ## Packaging (offline)
 

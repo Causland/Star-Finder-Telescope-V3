@@ -422,7 +422,10 @@ review; change freely.
   degrees, the sync to about 0.5°, so Skyfield's accuracy would go unused. The crate
   is checked against Skyfield (DE440s) within 1′ over 2000–2100, from a reference
   table generated once and committed (`ephemeris/tools/make_reference.py`, not run in
-  CI). Skyfield (stars, satellites) can return behind the same `Ephemeris` trait.
+  CI). Skyfield (satellites) can return behind the same `Ephemeris` trait.
+- **Update (2026-12-22):** 100 named bright stars (IAU names, from Hipparcos) use the
+  pure-Rust ephemeris too, as `Target::Star`: proper motion, precession, aberration and
+  nutation, no parallax. They are checked against Skyfield in the same reference table.
 
 ### D38. Azimuth axis positive turns the tube clockwise from above — Decided
 

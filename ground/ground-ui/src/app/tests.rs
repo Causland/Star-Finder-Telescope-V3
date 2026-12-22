@@ -13,7 +13,7 @@ use crate::controller::{
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use ephemeris::Body;
+use ephemeris::{Body, Target};
 use starfinder_proto::{
     AxisState, FaultReason, GpsFix, ImuState, LinkStats, Mode, SystemState, Telemetry,
     TrajectoryState, Vec3, fault_reason,
@@ -905,10 +905,11 @@ fn oriented_view() -> OrientationView {
 
 fn target(body: Body, el_deg: f64, reachable: bool) -> TargetRow {
     TargetRow {
-        body,
+        target: body.into(),
         az_deg: 141.0,
         el_deg,
         reachable,
+        magnitude: None,
     }
 }
 
@@ -947,7 +948,10 @@ fn pointing_page_lists_targets_and_greys_unreachable() {
     harness.run();
     let intents = &harness.state().intents;
     assert!(
-        matches!(intents.as_slice(), [Intent::GoToBody(Body::Moon)]),
+        matches!(
+            intents.as_slice(),
+            [Intent::GoToTarget(Target::Body(Body::Moon))]
+        ),
         "{intents:?}"
     );
 }
@@ -986,7 +990,7 @@ fn header_shows_utc_warning() {
 fn sync_is_disabled_while_a_stop_is_unconfirmed() {
     use ground_core::tracker::{TrackPhase, TrackerStatus};
     let mut snapshot = pointing_snapshot(oriented_view(), vec![target(Body::Moon, 38.2, true)]);
-    snapshot.pointing.tracking = Some(Body::Moon);
+    snapshot.pointing.tracking = Some(Body::Moon.into());
     snapshot.track = Some(TrackerStatus {
         phase: TrackPhase::Tracking,
         trajectory_id: 1,

@@ -12,7 +12,7 @@
 
 use super::track::{EventPath, Followed, Loan, Offset, maybe_applied, rejected, take};
 use super::{Controller, LogKind, MotionEvent};
-use ephemeris::{Body, Ephemeris, Meeus, Observer};
+use ephemeris::{Body, Ephemeris, Meeus, Observer, Target};
 use ground_core::pointing::{
     AxisOffset, ELEVATION_MARGIN_DEG, FIRMWARE_DEFAULT_LIMITS, OrientPhase, Oriented, PLAN_WINDOW,
     PointingError, PointingLimits, SkyPath, check_plan, fetch_limits, orient, plan_end,
@@ -31,7 +31,7 @@ pub struct PointingView {
     /// Every body, as seen from the GPS fix now; empty without a fix.
     pub targets: Vec<TargetRow>,
     /// The body this app's track follows.
-    pub tracking: Option<Body>,
+    pub tracking: Option<Target>,
     /// The sync offset added to every go-to-body path.
     pub sync: Option<AxisOffset>,
     /// GPS UTC and this computer's UTC differ by more than `UTC_WARNING_S`.
@@ -61,14 +61,16 @@ impl Default for OrientationView {
     }
 }
 
-/// A body's apparent place now.
+/// A target's apparent place now.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TargetRow {
-    pub body: Body,
+    pub target: Target,
     pub az_deg: f64,
     pub el_deg: f64,
     /// At or above the reachable elevation (horizon limit plus margin).
     pub reachable: bool,
+    /// Visual magnitude; `None` for bodies.
+    pub magnitude: Option<f64>,
 }
 
 /// GPS and laptop UTC may differ by this much before the header warns.
@@ -132,7 +134,7 @@ impl Default for Pointing {
 }
 
 impl Pointing {
-    pub fn view(&self, tracking: Option<Body>) -> PointingView {
+    pub fn view(&self, tracking: Option<Target>) -> PointingView {
         let orientation = match (&self.orienting, &self.oriented) {
             (Some(orienting), _) => OrientationView::Orienting(orienting.phase.clone()),
             (None, Some(oriented)) => OrientationView::Oriented {
@@ -269,8 +271,8 @@ fn minutes(duration: Duration) -> u64 {
 
 impl Controller {
     /// The body this app's track follows.
-    pub(super) fn tracking_body(&self) -> Option<Body> {
-        self.track.as_ref().and_then(|track| track.body)
+    pub(super) fn tracking_target(&self) -> Option<Target> {
+        self.track.as_ref().and_then(|track| track.target)
     }
 
     /// Moves are refused while Orient runs: Orient's own spin must not be replaced.
@@ -337,7 +339,7 @@ impl Controller {
         self.pointing.sync = None;
         self.pointing.discarded = Some(reason.to_string());
         self.log(LogKind::Warning, reason);
-        if self.tracking_body().is_some() {
+        if self.tracking_target().is_some() {
             self.stop();
         }
     }
@@ -363,12 +365,14 @@ impl Controller {
         self.pointing.targets = Body::ALL
             .iter()
             .map(|&body| {
-                let place = self.pointing.eph.apparent(body, now, &observer);
+                let target = Target::Body(body);
+                let place = self.pointing.eph.apparent(target, now, &observer);
                 TargetRow {
-                    body,
+                    target,
                     az_deg: place.az_deg,
                     el_deg: place.el_deg,
                     reachable: place.el_deg >= reachable_deg,
+                    magnitude: None,
                 }
             })
             .collect();
@@ -437,12 +441,12 @@ impl Controller {
         });
     }
 
-    /// Goes to `body` and follows it: refused without an orientation or a current GPS fix,
+    /// Goes to `target` and follows it: refused without an orientation or a current GPS fix,
     /// while a jog is held, a stop is unconfirmed, Orient or a track runs, or when the plan
     /// is refused (the refusal's text as is) or the body leaves the reachable elevation
     /// within `MIN_TIME_UP`. The path ends when it does.
-    pub(super) fn go_to_body(&mut self, body: Body) {
-        let what = format!("go to {}", body.name());
+    pub(super) fn go_to_target(&mut self, target: Target) {
+        let what = format!("go to {}", target.name());
         if !self.connected_for(&what)
             || self.jog_held_for(&what)
             || self.stop_pending_for(&what)
@@ -487,10 +491,19 @@ impl Controller {
         let limits = self.pointing.limits.unwrap_or(FIRMWARE_DEFAULT_LIMITS);
         let eph = self.pointing.eph.clone();
         let now = SystemTime::now();
-        let end = plan_end(eph.as_ref(), body, &observer, now, &limits);
+        let end = plan_end(eph.as_ref(), target, &observer, now, &limits);
         let sync = self.pointing.sync.unwrap_or_default();
         let current_az = f64::from(az.angle_deg);
-        let path = SkyPath::new(eph, body, observer, orientation, sync, now, current_az, end);
+        let path = SkyPath::new(
+            eph,
+            target,
+            observer,
+            orientation,
+            sync,
+            now,
+            current_az,
+            end,
+        );
         if let Err(refusal) = check_plan(&path, now, PLAN_WINDOW, &limits) {
             self.log(LogKind::Warning, format!("{what} refused: {refusal}"));
             return;
@@ -503,7 +516,7 @@ impl Controller {
                 LogKind::Warning,
                 format!(
                     "{what} refused: {} sets in {} min",
-                    body.name(),
+                    target.name(),
                     minutes(left)
                 ),
             );
@@ -524,7 +537,7 @@ impl Controller {
                 sky.az_deg, sky.el_deg, sync.az_deg, sync.el_deg
             ),
         );
-        self.start_track(now, Arc::new(path.clone()), Some((body, path)));
+        self.start_track(now, Arc::new(path.clone()), Some((target, path)));
     }
 
     /// Syncs on the body followed: the sync offset that makes its path go through the axis
@@ -537,10 +550,10 @@ impl Controller {
         {
             return;
         }
-        let Some((id, followed, body)) = self.running_sky_track("sync") else {
+        let Some((id, followed, target)) = self.running_sky_track("sync") else {
             return;
         };
-        let what = format!("sync on {}", body.name());
+        let what = format!("sync on {}", target.name());
         let Some(sky) = followed.lock().unwrap().sky.clone() else {
             return;
         };
@@ -594,7 +607,7 @@ impl Controller {
         let current_az = sky.model_axes(now).az_deg + offset.az_deg;
         let synced = SkyPath::new(
             self.pointing.eph.clone(),
-            body,
+            target,
             oriented.observer,
             oriented.orientation,
             offset,
@@ -626,11 +639,11 @@ impl Controller {
         let running = self
             .track
             .as_ref()
-            .filter(|t| t.started() && !t.stopping && t.body.is_some());
+            .filter(|t| t.started() && !t.stopping && t.target.is_some());
         let Some(track) = running else {
             return;
         };
-        let (id, followed, body) = (track.id, track.followed.clone(), track.body.unwrap());
+        let (id, followed, target) = (track.id, track.followed.clone(), track.target.unwrap());
         let Some(sky) = followed.lock().unwrap().sky.clone() else {
             return;
         };
@@ -641,7 +654,7 @@ impl Controller {
         let current_az = sky.model_axes(now).az_deg;
         let unsynced = SkyPath::new(
             self.pointing.eph.clone(),
-            body,
+            target,
             oriented.observer,
             oriented.orientation,
             AxisOffset::default(),
@@ -657,12 +670,12 @@ impl Controller {
     fn running_sky_track(
         &mut self,
         what: &str,
-    ) -> Option<(u64, Arc<std::sync::Mutex<Followed>>, Body)> {
+    ) -> Option<(u64, Arc<std::sync::Mutex<Followed>>, Target)> {
         let running = self
             .track
             .as_ref()
             .filter(|t| t.started() && !t.stopping)
-            .and_then(|t| Some((t.id, t.followed.clone(), t.body?)));
+            .and_then(|t| Some((t.id, t.followed.clone(), t.target?)));
         if running.is_none() {
             self.log(LogKind::Warning, format!("{what}: not following a body"));
         }

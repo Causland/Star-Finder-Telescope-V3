@@ -371,7 +371,7 @@ fn stop_wins(intents: Vec<Intent>) -> Vec<Intent> {
                     | Intent::TrackSweep { .. }
                     | Intent::Nudge { .. }
                     | Intent::Orient
-                    | Intent::GoToBody(_)
+                    | Intent::GoToTarget(_)
                     | Intent::Sync
             )
         })

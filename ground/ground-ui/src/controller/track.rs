@@ -8,7 +8,7 @@
 use super::jog::Prelude;
 use super::series::{PathSegment, build_series, trim_segments};
 use super::{Controller, LogKind, MotionEvent};
-use ephemeris::Body;
+use ephemeris::Target;
 use ground_core::pointing::SkyPath;
 use ground_core::session::{Session, SessionError};
 use ground_core::tracker::path::{AxisTarget, Path, Sweep};
@@ -28,11 +28,11 @@ pub(super) fn take(slot: &TrackerSlot) -> Option<Tracker> {
 
 /// What the log says when a track ends: a track that follows `body` completes only where its
 /// path ends, when the body drops below the reachable elevation.
-pub(super) fn track_end_text(end: &TrackEnd, body: Option<Body>) -> String {
-    match (end, body) {
-        (TrackEnd::Completed, Some(body)) => format!(
+pub(super) fn track_end_text(end: &TrackEnd, target: Option<Target>) -> String {
+    match (end, target) {
+        (TrackEnd::Completed, Some(target)) => format!(
             "{} dropped below the reachable elevation — track ended",
-            body.name()
+            target.name()
         ),
         _ => format!("track ended: {end:?}"),
     }
@@ -85,7 +85,7 @@ pub(super) struct Track {
     status: Option<watch::Receiver<TrackerStatus>>,
     pub followed: Arc<Mutex<Followed>>,
     /// The body followed, for a go-to-body track.
-    pub body: Option<Body>,
+    pub target: Option<Target>,
     /// Telescope time the path starts being plotted at.
     since_us: u64,
     /// A stop or a move is ending the track: no more nudges.
@@ -304,14 +304,14 @@ impl Controller {
         &mut self,
         now: SystemTime,
         path: Arc<dyn Path>,
-        sky: Option<(Body, SkyPath)>,
+        sky: Option<(Target, SkyPath)>,
     ) {
         let (Some(session), Some(estimate)) = (self.session.clone(), self.time_sync) else {
             return;
         };
         self.track_ids += 1;
         let id = self.track_ids;
-        let (body, sky) = sky.unzip();
+        let (target, sky) = sky.unzip();
         self.track = Some(Track {
             id,
             status: None,
@@ -323,7 +323,7 @@ impl Controller {
                     el_deg: 0.0,
                 },
             })),
-            body,
+            target,
             since_us: estimate.to_telescope_us(now),
             stopping: false,
             was_moving: self.manual_moved,
@@ -549,8 +549,8 @@ impl Controller {
             TrackEnd::Completed | TrackEnd::Stopped => LogKind::Info,
             _ => LogKind::Warning,
         };
-        let body = self.track.as_ref().and_then(|track| track.body);
-        self.log(kind, track_end_text(&end, body));
+        let target = self.track.as_ref().and_then(|track| track.target);
+        self.log(kind, track_end_text(&end, target));
         let now_us = self.telescope_now_us();
         self.close_segment(now_us);
         self.last_track_end = Some(end);

@@ -20,7 +20,7 @@ use self::pointing::{Pointing, PointingEvent};
 pub use self::series::{AxisSeries, PlotSeries};
 use self::track::{Track, TrackEvent, TrackerSlot};
 use crate::sim::SimProcess;
-use ephemeris::Body;
+use ephemeris::Target;
 use ground_core::pointing::OrientConfig;
 #[cfg(test)]
 use ground_core::pointing::{AxisOffset, Oriented, PointingLimits};
@@ -113,7 +113,7 @@ pub enum Intent {
     /// Run the Orient procedure (spin, quiet reading); Stop cancels it.
     Orient,
     /// Go to the body and follow it until it sets.
-    GoToBody(Body),
+    GoToTarget(Target),
     /// Sync on the body followed.
     Sync,
     ClearSync,
@@ -437,7 +437,7 @@ impl Controller {
             } => self.track_sweep(az_rate_dps, el_rate_dps, duration),
             Intent::Nudge { daz_deg, del_deg } => self.nudge(daz_deg, del_deg),
             Intent::Orient => self.orient(),
-            Intent::GoToBody(body) => self.go_to_body(body),
+            Intent::GoToTarget(target) => self.go_to_target(target),
             Intent::Sync => self.sync(),
             Intent::ClearSync => self.clear_sync(),
             #[cfg(test)]
@@ -461,7 +461,7 @@ impl Controller {
             track: self.track.as_ref().map(Track::status),
             last_track_end: self.last_track_end.clone(),
             series: self.series.clone(),
-            pointing: self.pointing.view(self.tracking_body()),
+            pointing: self.pointing.view(self.tracking_target()),
             log: self.log.iter().cloned().collect(),
         };
         self.snapshot.send_replace(Arc::new(snapshot));

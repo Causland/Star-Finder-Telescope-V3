@@ -3,7 +3,7 @@
 
 use std::time::{Duration, SystemTime};
 
-use ephemeris::{Body, Ephemeris, Observer};
+use ephemeris::{Ephemeris, Observer, Target};
 
 use ephemeris::events::next_below;
 use starfinder_proto::{AxisConfig, ConfigGet, ConfigGetReply, request, response};
@@ -111,19 +111,19 @@ pub async fn fetch_limits(session: &Session) -> Result<PointingLimits, PointingE
     })
 }
 
-/// When `body`'s apparent elevation first drops below the reachable elevation
+/// When `target`'s apparent elevation first drops below the reachable elevation
 /// (`horizon_limit_deg + ELEVATION_MARGIN_DEG`) within 24 h of `from`; `Some(from)` if it already
 /// is, `None` if it stays reachable for 24 h.
 pub fn plan_end(
     eph: &dyn Ephemeris,
-    body: Body,
+    target: Target,
     observer: &Observer,
     from: SystemTime,
     limits: &PointingLimits,
 ) -> Option<SystemTime> {
     next_below(
         eph,
-        body,
+        target,
         observer,
         from,
         Duration::from_secs(24 * 3600),
@@ -218,6 +218,7 @@ mod tests {
     use super::super::sky_path::stub::{FnEphemeris, observer, secs, t0};
     use super::*;
     use crate::test_support::connected;
+    use ephemeris::Body;
     use ephemeris::Horizontal;
     use starfinder_proto::{Config, SupervisorConfig};
     use std::sync::Arc;
@@ -250,7 +251,7 @@ mod tests {
     fn sky_path(f: impl Fn(f64) -> Horizontal + Send + Sync + 'static) -> SkyPath {
         SkyPath::new(
             Arc::new(FnEphemeris::new(f)),
-            Body::Jupiter,
+            Body::Jupiter.into(),
             observer(),
             level(),
             AxisOffset::default(),
@@ -282,7 +283,7 @@ mod tests {
                 az_deg: 120.0,
                 el_deg: 11.5,
             })),
-            Body::Jupiter,
+            Body::Jupiter.into(),
             observer(),
             Orientation {
                 el_offset_deg: -3.0,
@@ -368,12 +369,18 @@ mod tests {
             az_deg: 250.0,
             el_deg: 30.0 - 0.01 * s,
         });
-        let end = plan_end(&eph, Body::Saturn, &observer(), t0(), &limits()).unwrap();
+        let end = plan_end(&eph, Body::Saturn.into(), &observer(), t0(), &limits()).unwrap();
         let s = end.duration_since(t0()).unwrap().as_secs_f64();
         assert!((s - 1800.0).abs() <= 1.0, "{s}");
         // Already below: now.
         assert_eq!(
-            plan_end(&eph, Body::Saturn, &observer(), secs(2000.0), &limits()),
+            plan_end(
+                &eph,
+                Body::Saturn.into(),
+                &observer(),
+                secs(2000.0),
+                &limits()
+            ),
             Some(secs(2000.0))
         );
         // Never sets within 24 h.
@@ -382,7 +389,7 @@ mod tests {
             el_deg: 60.0,
         });
         assert_eq!(
-            plan_end(&up, Body::Saturn, &observer(), t0(), &limits()),
+            plan_end(&up, Body::Saturn.into(), &observer(), t0(), &limits()),
             None
         );
     }
