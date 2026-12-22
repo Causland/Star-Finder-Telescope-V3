@@ -7,6 +7,7 @@ publish = false
 
 [dependencies]
 eframe.workspace = true
+ephemeris = { path = "../ephemeris" }
 egui_plot.workspace = true
 ground-core = { path = "../ground-core" }
 starfinder-proto = { path = "../proto" }

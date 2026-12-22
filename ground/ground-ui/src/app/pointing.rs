@@ -1,0 +1,230 @@
+//! The Pointing page: the orientation and Orient, and the sync, on the left; the targets
+//! with a Go for each on the right.
+//!
+//! A button the controller would refuse is greyed, and its hover says why.
+
+use super::track_running;
+use crate::controller::{ConnectionView, Intent, OrientationView, Snapshot, TargetRow};
+use eframe::egui::{self, Color32, RichText};
+use ground_core::pointing::OrientPhase;
+use ground_core::tracker::TrackPhase;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot) -> Vec<Intent> {
+    let mut intents = Vec::new();
+    egui::Panel::left("pointing-left")
+        .resizable(false)
+        .exact_size(360.0)
+        .show(ui, |ui| {
+            ui.group(|ui| {
+                ui.set_width(ui.available_width());
+                orientation(ui, snapshot, &mut intents);
+            });
+            ui.group(|ui| {
+                ui.set_width(ui.available_width());
+                sync(ui, snapshot, &mut intents);
+            });
+        });
+    egui::CentralPanel::default().show(ui, |ui| {
+        ui.group(|ui| {
+            ui.set_width(ui.available_width());
+            targets(ui, snapshot, &mut intents);
+        });
+    });
+    intents
+}
+
+fn orientation(ui: &mut egui::Ui, snapshot: &Snapshot, intents: &mut Vec<Intent>) {
+    ui.heading("Orientation");
+    match &snapshot.pointing.orientation {
+        OrientationView::NotOriented { reason: None } => {
+            ui.label("not oriented");
+        }
+        OrientationView::NotOriented {
+            reason: Some(reason),
+        } => {
+            ui.colored_label(Color32::YELLOW, format!("not oriented: {reason}"));
+        }
+        OrientationView::Orienting(phase) => {
+            ui.label(orient_phase_text(phase));
+        }
+        OrientationView::Oriented {
+            heading_deg,
+            pitch_deg,
+            roll_deg,
+            bias_residual_ut,
+            at,
+        } => {
+            ui.label(format!("oriented {} UTC", time_of_day(*at)));
+            ui.label(
+                RichText::new(format!(
+                    "heading {heading_deg:.1}°  tilt {:.1}° (pitch {pitch_deg:+.1}° roll \
+                     {roll_deg:+.1}°)",
+                    pitch_deg.hypot(*roll_deg)
+                ))
+                .monospace(),
+            );
+            ui.label(RichText::new(format!("bias fit ±{bias_residual_ut:.1} µT")).monospace());
+        }
+    }
+    ui.horizontal(|ui| {
+        if button(
+            ui,
+            "Orient",
+            orient_blocked(snapshot),
+            "spin a full turn in azimuth, then take a quiet reading; Stop cancels",
+        ) {
+            intents.push(Intent::Orient);
+        }
+        ui.label(RichText::new("(spin + quiet reading)").weak());
+    });
+}
+
+fn sync(ui: &mut egui::Ui, snapshot: &Snapshot, intents: &mut Vec<Intent>) {
+    ui.heading("Sync");
+    let pointing = &snapshot.pointing;
+    match pointing.tracking {
+        Some(body) => ui.label(format!("tracking {}", body.name())),
+        None => ui.label(RichText::new("not following a body").weak()),
+    };
+    match pointing.sync {
+        Some(sync) => ui.label(
+            RichText::new(format!(
+                "offsets az {:+.2}°  el {:+.2}°",
+                sync.az_deg, sync.el_deg
+            ))
+            .monospace(),
+        ),
+        None => ui.label(RichText::new("no sync").weak()),
+    };
+    ui.horizontal(|ui| {
+        let label = match pointing.tracking {
+            Some(body) => format!("Sync on {}", body.name()),
+            None => "Sync".into(),
+        };
+        if button(
+            ui,
+            &label,
+            sync_blocked(snapshot),
+            "centre the body (nudges), then sync: the offset applies to every target",
+        ) {
+            intents.push(Intent::Sync);
+        }
+        let clear = pointing
+            .sync
+            .is_none()
+            .then(|| "no sync to clear".to_string());
+        if button(ui, "Clear sync", clear, "drop the sync offset") {
+            intents.push(Intent::ClearSync);
+        }
+    });
+}
+
+fn targets(ui: &mut egui::Ui, snapshot: &Snapshot, intents: &mut Vec<Intent>) {
+    ui.heading("Targets");
+    if snapshot.pointing.targets.is_empty() {
+        ui.label(RichText::new("no GPS fix: the targets need the location").weak());
+        return;
+    }
+    egui::Grid::new("pointing-targets")
+        .num_columns(5)
+        .striped(true)
+        .show(ui, |ui| {
+            for row in &snapshot.pointing.targets {
+                let text = |text: String| {
+                    let text = RichText::new(text).monospace();
+                    if row.reachable { text } else { text.weak() }
+                };
+                ui.label(row.body.name());
+                ui.label(text(format!("el {:5.1}°", row.el_deg)));
+                ui.label(text(format!("az {:5.1}°", row.az_deg)));
+                if row.reachable {
+                    ui.label("");
+                } else {
+                    ui.label(RichText::new("below reach").weak());
+                }
+                if button(
+                    ui,
+                    "Go",
+                    go_blocked(snapshot, row),
+                    "go to it and follow it until it sets",
+                ) {
+                    intents.push(Intent::GoToBody(row.body));
+                }
+                ui.end_row();
+            }
+        });
+}
+
+/// A button, greyed with `blocked` as its hover when that is set.
+fn button(ui: &mut egui::Ui, text: &str, blocked: Option<String>, hover: &str) -> bool {
+    let response = ui.add_enabled(blocked.is_none(), egui::Button::new(text));
+    let response = match &blocked {
+        Some(reason) => response.on_disabled_hover_text(reason),
+        None => response.on_hover_text(hover),
+    };
+    response.clicked()
+}
+
+/// Why nothing that moves the mount may start now, if so.
+fn move_blocked(snapshot: &Snapshot) -> Option<String> {
+    let reason = if !matches!(snapshot.connection, ConnectionView::Connected { .. }) {
+        "not connected"
+    } else if !snapshot.jog.held.is_empty() {
+        "release the jog first"
+    } else if snapshot.stop_unconfirmed.is_some() {
+        "stop not confirmed yet"
+    } else if matches!(snapshot.pointing.orientation, OrientationView::Orienting(_)) {
+        "Orient is running"
+    } else if track_running(snapshot) {
+        "a track is running — Stop it first"
+    } else {
+        return None;
+    };
+    Some(reason.into())
+}
+
+pub(super) fn orient_blocked(snapshot: &Snapshot) -> Option<String> {
+    move_blocked(snapshot).or_else(|| {
+        let fix = snapshot.telemetry.as_ref().is_some_and(|t| t.gps.is_some());
+        (!fix).then(|| "no GPS fix".into())
+    })
+}
+
+pub(super) fn go_blocked(snapshot: &Snapshot, row: &TargetRow) -> Option<String> {
+    move_blocked(snapshot).or_else(|| match &snapshot.pointing.orientation {
+        OrientationView::Oriented { .. } if row.reachable => None,
+        OrientationView::Oriented { .. } => Some("below the telescope's reach".into()),
+        OrientationView::NotOriented {
+            reason: Some(reason),
+        } => Some(format!("not oriented: {reason}")),
+        _ => Some("not oriented — Orient first".into()),
+    })
+}
+
+pub(super) fn sync_blocked(snapshot: &Snapshot) -> Option<String> {
+    if snapshot.pointing.tracking.is_none() {
+        return Some("not following a body".into());
+    }
+    let tracking = snapshot
+        .track
+        .as_ref()
+        .is_some_and(|t| t.phase == TrackPhase::Tracking);
+    (!tracking).then(|| "the track is not running yet".into())
+}
+
+pub(super) fn orient_phase_text(phase: &OrientPhase) -> String {
+    match phase {
+        OrientPhase::Spinning { turned_deg } => {
+            format!("orienting: spinning, {:.0}° turned", turned_deg.abs())
+        }
+        OrientPhase::Settling => "orienting: settling".into(),
+        OrientPhase::Reading => "orienting: quiet reading".into(),
+    }
+}
+
+/// HH:MM in UTC.
+pub(super) fn time_of_day(at: SystemTime) -> String {
+    let secs = at.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    format!("{:02}:{:02}", secs / 3600 % 24, secs / 60 % 60)
+}

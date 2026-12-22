@@ -13,11 +13,14 @@ use super::sky_path::SkyPath;
 use crate::session::{Session, SessionError};
 use crate::tracker::path::Path;
 
-/// One axis's supervisor caps (`AxisConfig.max_rate_dps`, `max_accel_dps2`).
+/// One axis's supervisor caps (`AxisConfig.max_rate_dps`, `max_accel_dps2`), and its hold
+/// band.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AxisCaps {
     pub max_rate_dps: f64,
     pub max_accel_dps2: f64,
+    /// `AxisConfig.hold_band_deg`: how far from a slow setpoint the axis may rest, in degrees.
+    pub hold_band_deg: f64,
 }
 
 /// The telescope's limits that a pointing plan must respect.
@@ -66,10 +69,12 @@ pub const FIRMWARE_DEFAULT_LIMITS: PointingLimits = PointingLimits {
     az: AxisCaps {
         max_rate_dps: 90.0,
         max_accel_dps2: 180.0,
+        hold_band_deg: 3.0,
     },
     el: AxisCaps {
         max_rate_dps: 30.0,
         max_accel_dps2: 60.0,
+        hold_band_deg: 3.0,
     },
     horizon_limit_deg: 10.0,
 };
@@ -92,6 +97,7 @@ pub async fn fetch_limits(session: &Session) -> Result<PointingLimits, PointingE
         AxisCaps {
             max_rate_dps: axis.max_rate_dps.unwrap_or(default.max_rate_dps),
             max_accel_dps2: axis.max_accel_dps2.unwrap_or(default.max_accel_dps2),
+            hold_band_deg: axis.hold_band_deg.unwrap_or(default.hold_band_deg),
         }
     };
     let d = FIRMWARE_DEFAULT_LIMITS;
@@ -221,10 +227,12 @@ mod tests {
             az: AxisCaps {
                 max_rate_dps: 30.0,
                 max_accel_dps2: 60.0,
+                hold_band_deg: 0.4,
             },
             el: AxisCaps {
                 max_rate_dps: 5.0,
                 max_accel_dps2: 1.0,
+                hold_band_deg: 0.4,
             },
             horizon_limit_deg: 10.0,
         }
@@ -393,6 +401,7 @@ mod tests {
                     az: Some(AxisConfig {
                         max_rate_dps: Some(12.0),
                         max_accel_dps2: Some(24.0),
+                        hold_band_deg: Some(0.4),
                         ..Default::default()
                     }),
                     // No caps for elevation: the firmware defaults.
@@ -412,11 +421,13 @@ mod tests {
             PointingLimits {
                 az: AxisCaps {
                     max_rate_dps: 12.0,
-                    max_accel_dps2: 24.0
+                    max_accel_dps2: 24.0,
+                    hold_band_deg: 0.4,
                 },
                 el: AxisCaps {
                     max_rate_dps: 30.0,
-                    max_accel_dps2: 60.0
+                    max_accel_dps2: 60.0,
+                    hold_band_deg: 3.0,
                 },
                 horizon_limit_deg: 15.0,
             }

@@ -3,15 +3,17 @@
 
 use super::log::LogState;
 use super::{
-    EXIT_MARGIN, GroundApp, HeaderState, MotionState, header, log, motion, overview, stop_wins,
-    telemetry,
+    EXIT_MARGIN, GroundApp, HeaderState, MotionState, header, log, motion, overview, pointing,
+    stop_wins, telemetry,
 };
 use crate::controller::{
-    ConnectionView, ControllerHandle, Counters, Dir, Intent, JogMode, LogEntry, LogKind, Snapshot,
+    ConnectionView, ControllerHandle, Counters, Dir, Intent, JogMode, LogEntry, LogKind,
+    OrientationView, PointingView, Snapshot, TargetRow,
 };
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use ephemeris::Body;
 use starfinder_proto::{
     AxisState, FaultReason, GpsFix, ImuState, LinkStats, Mode, SystemState, Telemetry,
     TrajectoryState, Vec3, fault_reason,
@@ -836,4 +838,117 @@ fn log_filter_button_selects_kind() {
     assert_eq!(harness.state().state.filter, Some(LogKind::Command));
     assert!(harness.query_by_label("info-one").is_none());
     harness.get_by_label("command-one");
+}
+
+/// Connected, with a fix, and the given orientation and targets.
+fn pointing_snapshot(orientation: OrientationView, targets: Vec<TargetRow>) -> Snapshot {
+    Snapshot {
+        connection: ConnectionView::Connected {
+            telescope: "127.0.0.1:4500".parse().unwrap(),
+        },
+        telemetry: Some(Telemetry {
+            mode: Mode::Hold as i32,
+            gps: Some(GpsFix {
+                lat_deg: 40.0,
+                lon_deg: -100.0,
+                ..GpsFix::default()
+            }),
+            ..Telemetry::default()
+        }),
+        pointing: PointingView {
+            orientation,
+            targets,
+            ..PointingView::default()
+        },
+        ..Snapshot::default()
+    }
+}
+
+fn oriented_view() -> OrientationView {
+    OrientationView::Oriented {
+        heading_deg: 20.4,
+        pitch_deg: 1.5,
+        roll_deg: -1.0,
+        bias_residual_ut: 0.3,
+        at: UNIX_EPOCH + Duration::from_secs(75_840),
+    }
+}
+
+fn target(body: Body, el_deg: f64, reachable: bool) -> TargetRow {
+    TargetRow {
+        body,
+        az_deg: 141.0,
+        el_deg,
+        reachable,
+    }
+}
+
+fn pointing_harness(snapshot: Snapshot) -> Harness<'static, Collected<()>> {
+    Harness::builder()
+        .with_size([1200.0, 800.0])
+        .build_ui_state(
+            move |ui, collected: &mut Collected<()>| {
+                collected.intents.extend(pointing::show(ui, &snapshot));
+            },
+            Collected::new(()),
+        )
+}
+
+/// Whether each Go button, top to bottom, is enabled.
+fn go_enabled(harness: &Harness<'_, Collected<()>>) -> Vec<bool> {
+    harness
+        .query_all_by_label("Go")
+        .map(|node| !node.accesskit_node().is_disabled())
+        .collect()
+}
+
+#[test]
+fn pointing_page_lists_targets_and_greys_unreachable() {
+    let targets = vec![
+        target(Body::Moon, 38.2, true),
+        target(Body::Mars, -12.0, false),
+    ];
+    let mut harness = pointing_harness(pointing_snapshot(oriented_view(), targets));
+    harness.run();
+    harness.get_by_label("Moon");
+    harness.get_by_label("Mars");
+    harness.get_by_label("below reach");
+    assert_eq!(go_enabled(&harness), [true, false]);
+    harness.query_all_by_label("Go").next().unwrap().click();
+    harness.run();
+    let intents = &harness.state().intents;
+    assert!(
+        matches!(intents.as_slice(), [Intent::GoToBody(Body::Moon)]),
+        "{intents:?}"
+    );
+}
+
+#[test]
+fn go_is_disabled_until_oriented() {
+    let targets = vec![
+        target(Body::Moon, 38.2, true),
+        target(Body::Jupiter, 52.9, true),
+    ];
+    let snapshot = pointing_snapshot(OrientationView::NotOriented { reason: None }, targets);
+    let mut harness = pointing_harness(snapshot);
+    harness.run();
+    assert_eq!(go_enabled(&harness), [false, false]);
+    assert!(
+        !harness
+            .get_by_label("Orient")
+            .accesskit_node()
+            .is_disabled()
+    );
+    let sync = harness.get_by_role_and_label(egui::accesskit::Role::Button, "Sync");
+    assert!(sync.accesskit_node().is_disabled());
+}
+
+#[test]
+fn header_shows_utc_warning() {
+    let warning = "GPS time is 5.0 s ahead of this computer's clock";
+    let mut snapshot = Snapshot::default();
+    snapshot.pointing.utc_warning = Some(warning.into());
+    let mut harness = header_harness(snapshot);
+    harness.run();
+    harness.get_by_label(warning);
 }

@@ -294,7 +294,10 @@ impl Controller {
     }
 
     pub(super) fn jog_pressed(&mut self, dir: Dir) {
-        if self.jog.view.mode == JogMode::Rate && self.connected_for("jog") {
+        if self.jog.view.mode == JogMode::Rate
+            && self.connected_for("jog")
+            && !self.orienting_for("jog")
+        {
             let command = self.jog.press(dir);
             self.jog_command(command);
         }
@@ -351,7 +354,10 @@ impl Controller {
     }
 
     pub(super) fn step(&mut self, dir: Dir) {
-        if !self.connected_for("step") || self.jog_held_for("step") || self.stop_pending_for("step")
+        if !self.connected_for("step")
+            || self.jog_held_for("step")
+            || self.stop_pending_for("step")
+            || self.orienting_for("step")
         {
             return;
         }
@@ -369,6 +375,7 @@ impl Controller {
         if self.connected_for("go-to")
             && !self.jog_held_for("go-to")
             && !self.stop_pending_for("go-to")
+            && !self.orienting_for("go-to")
         {
             self.jog.go_to(az_deg, el_deg);
             self.send_move(MoveKind::GoTo, Move::GoTo(az_deg, el_deg));

@@ -5,6 +5,7 @@
 mod connection;
 mod jog;
 mod motion;
+mod pointing;
 mod series;
 #[cfg(test)]
 mod tests;
@@ -14,9 +15,15 @@ use self::connection::StopEvent;
 use self::jog::Jog;
 pub use self::jog::JogView;
 use self::motion::{MotionTask, MoveEvent};
+pub use self::pointing::{OrientationView, PointingView, TargetRow};
+use self::pointing::{Pointing, PointingEvent};
 pub use self::series::{AxisSeries, PlotSeries};
 use self::track::{Track, TrackEvent, TrackerSlot};
 use crate::sim::SimProcess;
+use ephemeris::Body;
+use ground_core::pointing::OrientConfig;
+#[cfg(test)]
+use ground_core::pointing::{AxisOffset, Oriented, PointingLimits};
 use ground_core::session::{Session, SessionError, SessionState};
 use ground_core::telemetry_store::TelemetryStore;
 use ground_core::time_sync::TimeSyncEstimate;
@@ -44,6 +51,13 @@ pub struct ControllerConfig {
     pub log_capacity: usize,
     /// The simulator `StartSim` runs; `None` looks for it (`sim::find_binary`).
     pub sim_binary: Option<std::path::PathBuf>,
+    /// How Orient runs.
+    pub orient: OrientConfig,
+    /// Sync needs every measured axis angle over its window within the axes' hold band
+    /// (`hold_band_deg` from the `ConfigGet` at Orient, the larger of az and el) plus this
+    /// of its setpoint, in degrees: the overshoot of a catch-up burst. The geared simulator
+    /// scenario's 0.4° band gives 0.6°.
+    pub sync_overshoot_deg: f64,
 }
 
 impl Default for ControllerConfig {
@@ -55,6 +69,8 @@ impl Default for ControllerConfig {
             history_window: Duration::from_secs(120),
             log_capacity: 500,
             sim_binary: None,
+            orient: OrientConfig::default(),
+            sync_overshoot_deg: 0.2,
         }
     }
 }
@@ -94,6 +110,20 @@ pub enum Intent {
     },
     FocusLost,
     PageChanged,
+    /// Run the Orient procedure (spin, quiet reading); Stop cancels it.
+    Orient,
+    /// Go to the body and follow it until it sets.
+    GoToBody(Body),
+    /// Sync on the body followed.
+    Sync,
+    ClearSync,
+    /// For tests: take this orientation, limits and sync as if Orient had run.
+    #[cfg(test)]
+    TestPointing {
+        oriented: Box<Oriented>,
+        limits: PointingLimits,
+        sync: Option<AxisOffset>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,6 +155,7 @@ pub struct Snapshot {
     pub track: Option<TrackerStatus>,
     pub last_track_end: Option<TrackEnd>,
     pub series: PlotSeries,
+    pub pointing: PointingView,
     /// Newest last.
     pub log: Vec<LogEntry>,
 }
@@ -170,6 +201,9 @@ pub enum LogKind {
 }
 
 type Repaint = Arc<dyn Fn() + Send + Sync>;
+
+/// How often the target table is refreshed (and emptied without a session or a fix).
+const TARGETS_PERIOD: Duration = Duration::from_secs(1);
 
 /// The UI's side of the controller.
 pub struct ControllerHandle {
@@ -277,6 +311,8 @@ struct Controller {
     segments: Vec<series::PathSegment>,
     /// Telemetry or the path changed since the series were built.
     series_dirty: bool,
+
+    pointing: Pointing,
 }
 
 impl Controller {
@@ -315,10 +351,13 @@ impl Controller {
             series: PlotSeries::default(),
             segments: Vec::new(),
             series_dirty: false,
+            pointing: Pointing::default(),
         }
     }
 
     async fn run(mut self, mut intents: mpsc::UnboundedReceiver<Intent>) {
+        let mut targets = tokio::time::interval(TARGETS_PERIOD);
+        targets.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             // The jog watchdog: armed while a jog is held, it fires once the UI has sent no
             // intent for `heartbeat_timeout`.
@@ -354,7 +393,9 @@ impl Controller {
                     MotionEvent::Stop(event) => self.stop_event(generation, event),
                     MotionEvent::Move(event) => self.move_event(generation, event),
                     MotionEvent::Track(event) => self.track_event(generation, event),
+                    MotionEvent::Pointing(event) => self.pointing_event(event),
                 },
+                _ = targets.tick() => self.refresh_targets(),
                 alive = track::status_changed(&mut self.track), if self.track_started() => {
                     self.track_status_changed(alive);
                 }
@@ -395,6 +436,16 @@ impl Controller {
                 duration,
             } => self.track_sweep(az_rate_dps, el_rate_dps, duration),
             Intent::Nudge { daz_deg, del_deg } => self.nudge(daz_deg, del_deg),
+            Intent::Orient => self.orient(),
+            Intent::GoToBody(body) => self.go_to_body(body),
+            Intent::Sync => self.sync(),
+            Intent::ClearSync => self.clear_sync(),
+            #[cfg(test)]
+            Intent::TestPointing {
+                oriented,
+                limits,
+                sync,
+            } => self.test_pointing(*oriented, limits, sync),
         }
     }
 
@@ -410,6 +461,7 @@ impl Controller {
             track: self.track.as_ref().map(Track::status),
             last_track_end: self.last_track_end.clone(),
             series: self.series.clone(),
+            pointing: self.pointing.view(self.tracking_body()),
             log: self.log.iter().cloned().collect(),
         };
         self.snapshot.send_replace(Arc::new(snapshot));
@@ -453,6 +505,7 @@ enum MotionEvent {
     Stop(StopEvent),
     Move(MoveEvent),
     Track(TrackEvent),
+    Pointing(PointingEvent),
 }
 
 impl From<StopEvent> for MotionEvent {

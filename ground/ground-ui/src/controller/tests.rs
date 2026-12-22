@@ -862,7 +862,7 @@ mod track {
         (controller, fake, port)
     }
 
-    fn appended(command: &request::Command) -> Option<&[TrajectoryPoint]> {
+    pub(super) fn appended(command: &request::Command) -> Option<&[TrajectoryPoint]> {
         match command {
             request::Command::TrajectoryAppend(append) => Some(&append.points),
             _ => None,
@@ -871,7 +871,7 @@ mod track {
 
     /// Accepts the tracker's start: the clearing abort, the appends, `TrajectoryStart`.
     /// The points uploaded, in order.
-    async fn accept_track_start(fake: &mut Fake) -> Vec<TrajectoryPoint> {
+    pub(super) async fn accept_track_start(fake: &mut Fake) -> Vec<TrajectoryPoint> {
         assert!(is_abort(&next(fake).await));
         fake.accept().await;
         let mut points = Vec::new();
@@ -1160,7 +1160,7 @@ mod track {
     }
 
     /// Accepts a splice's appends (one batch or more); its points.
-    async fn accept_splice(fake: &mut Fake) -> Vec<TrajectoryPoint> {
+    pub(super) async fn accept_splice(fake: &mut Fake) -> Vec<TrajectoryPoint> {
         let mut points = Vec::new();
         let mut command = next(fake).await;
         loop {
@@ -1175,7 +1175,7 @@ mod track {
     }
 
     /// The telescope clock now, by the controller's time sync.
-    fn telescope_now(controller: &ControllerHandle) -> u64 {
+    pub(super) fn telescope_now(controller: &ControllerHandle) -> u64 {
         let estimate = controller.snapshot().borrow().time_sync.unwrap();
         estimate.to_telescope_us(std::time::SystemTime::now())
     }
@@ -1352,5 +1352,399 @@ mod track {
             logged_text(s, "nudge accepted: offset az +0.500")
         })
         .await;
+    }
+}
+
+mod pointing {
+    use super::jog::{is_manual_stop, logged_text};
+    use super::track::{accept_splice, accept_track_start, telescope_now};
+    use super::*;
+    use ephemeris::{Body, Ephemeris, Meeus, Observer};
+    use ground_core::pointing::model::{HardIronFit, Orientation};
+    use ground_core::pointing::{AxisOffset, FIRMWARE_DEFAULT_LIMITS, Oriented, plan_end};
+    use ground_core::tracker::TrackPhase;
+    use starfinder_proto::{
+        AxisState, Config, ConfigGetReply, GpsFix, ManualMove, manual_move, response,
+    };
+    use std::time::UNIX_EPOCH;
+
+    /// A place, and a body there that is between 25° and 65° up now and stays reachable for
+    /// an hour.
+    struct Site {
+        observer: Observer,
+        body: Body,
+    }
+
+    fn site() -> Site {
+        let now = SystemTime::now();
+        for lat_deg in [0.0, 40.0, -40.0] {
+            for lon in (-180..180).step_by(15) {
+                let observer = Observer {
+                    lat_deg,
+                    lon_deg: f64::from(lon),
+                    alt_m: 0.0,
+                };
+                for body in Body::ALL {
+                    let el = Meeus.apparent(body, now, &observer).el_deg;
+                    let stays = || {
+                        plan_end(&Meeus, body, &observer, now, &FIRMWARE_DEFAULT_LIMITS)
+                            .is_none_or(|end| end > now + Duration::from_secs(3600))
+                    };
+                    if (25.0..65.0).contains(&el) && stays() {
+                        return Site { observer, body };
+                    }
+                }
+            }
+        }
+        panic!("no body up anywhere");
+    }
+
+    fn unix_ms(t: SystemTime) -> i64 {
+        i64::try_from(t.duration_since(UNIX_EPOCH).unwrap().as_millis()).unwrap()
+    }
+
+    /// Hold telemetry at `time_us` with a fresh fix at `observer` (UTC now), the axes at az
+    /// 100.25 el 40.5, epoch 0, outputs off.
+    fn fixed(time_us: u64, observer: Observer) -> Telemetry {
+        let axis = |angle: f32| AxisState {
+            angle_deg: angle,
+            feedback_ok: true,
+            ..Default::default()
+        };
+        Telemetry {
+            telescope_time_us: time_us,
+            mode: Mode::Hold as i32,
+            az: Some(axis(100.25)),
+            el: Some(axis(40.5)),
+            gps: Some(GpsFix {
+                lat_deg: observer.lat_deg,
+                lon_deg: observer.lon_deg,
+                alt_m: observer.alt_m as f32,
+                utc_unix_ms: unix_ms(SystemTime::now()),
+                age_us: 0,
+            }),
+            ..Default::default()
+        }
+    }
+
+    /// Sends `telemetry` and waits until the controller has it.
+    async fn send(controller: &ControllerHandle, port: u16, telemetry: Telemetry) {
+        let time_us = telemetry.telescope_time_us;
+        send_telemetry_to(port, telemetry).await;
+        wait_snapshot(controller, |s| {
+            s.telemetry
+                .as_ref()
+                .is_some_and(|t| t.telescope_time_us == time_us)
+        })
+        .await;
+    }
+
+    fn oriented(observer: Observer) -> Oriented {
+        Oriented {
+            orientation: Orientation {
+                base_heading_deg: 0.0,
+                base_pitch_deg: 0.0,
+                base_roll_deg: 0.0,
+                el_offset_deg: 0.0,
+            },
+            fit: HardIronFit {
+                bias_ut: [0.0; 3],
+                axis_in_tube: [0.0, 0.0, 1.0],
+                residual_ut: 0.3,
+            },
+            accel_spread_g: 0.001,
+            mag_spread_ut: 0.2,
+            observer,
+            declination_deg: 0.0,
+            epochs: (0, 0),
+            at: SystemTime::now(),
+        }
+    }
+
+    fn is_oriented(snapshot: &Snapshot) -> bool {
+        matches!(
+            snapshot.pointing.orientation,
+            OrientationView::Oriented { .. }
+        )
+    }
+
+    /// Connected and time-synced, with a fresh fix received.
+    async fn fix_ready(observer: Observer) -> (ControllerHandle, Fake, u16) {
+        let (controller, fake, port) = connected().await;
+        wait_snapshot(&controller, |s| s.time_sync.is_some()).await;
+        send(
+            &controller,
+            port,
+            fixed(telescope_now(&controller), observer),
+        )
+        .await;
+        (controller, fake, port)
+    }
+
+    /// `fix_ready`, then oriented (without the procedure) with `sync`.
+    async fn oriented_ready(
+        observer: Observer,
+        sync: Option<AxisOffset>,
+    ) -> (ControllerHandle, Fake, u16) {
+        let (controller, fake, port) = fix_ready(observer).await;
+        controller.send(Intent::TestPointing {
+            oriented: Box::new(oriented(observer)),
+            limits: FIRMWARE_DEFAULT_LIMITS,
+            sync,
+        });
+        wait_snapshot(&controller, |s| is_oriented(s)).await;
+        (controller, fake, port)
+    }
+
+    /// Goes to `body` and waits until the controller shows it tracked; the points uploaded.
+    async fn go_to_body(
+        controller: &ControllerHandle,
+        fake: &mut Fake,
+        body: Body,
+    ) -> Vec<starfinder_proto::TrajectoryPoint> {
+        controller.send(Intent::GoToBody(body));
+        let points = accept_track_start(fake).await;
+        wait_snapshot(controller, |s| {
+            s.pointing.tracking == Some(body)
+                && s.track
+                    .as_ref()
+                    .is_some_and(|t| t.phase == TrackPhase::Tracking)
+        })
+        .await;
+        points
+    }
+
+    /// An angle step in (-180, 180].
+    fn wrap_180(deg: f64) -> f64 {
+        180.0 - (180.0 - deg).rem_euclid(360.0)
+    }
+
+    /// How far `point` is from `body`'s place plus `offset` at its time, on each axis.
+    fn off_body(
+        controller: &ControllerHandle,
+        site: &Site,
+        point: &starfinder_proto::TrajectoryPoint,
+        offset: AxisOffset,
+    ) -> (f64, f64) {
+        let estimate = controller.snapshot().borrow().time_sync.unwrap();
+        let place = Meeus.apparent(site.body, estimate.to_utc(point.t_us), &site.observer);
+        (
+            wrap_180(f64::from(point.az_deg) - place.az_deg - offset.az_deg),
+            f64::from(point.el_deg) - place.el_deg - offset.el_deg,
+        )
+    }
+
+    #[tokio::test]
+    async fn go_to_body_without_orientation_is_refused() {
+        let site = site();
+        let (controller, mut fake, _) = fix_ready(site.observer).await;
+        controller.send(Intent::GoToBody(site.body));
+        let snapshot = wait_snapshot(&controller, |s| logged_text(s, "not oriented")).await;
+        assert!(snapshot.track.is_none());
+        fake.expect_no_command(Duration::from_millis(100)).await;
+    }
+
+    #[tokio::test]
+    async fn orient_without_gps_fix_is_refused() {
+        let (controller, mut fake, port) = connected().await;
+        wait_snapshot(&controller, |s| s.time_sync.is_some()).await;
+        send(&controller, port, hold(telescope_now(&controller))).await;
+        controller.send(Intent::Orient);
+        let snapshot = wait_snapshot(&controller, |s| logged_text(s, "no GPS fix")).await;
+        assert!(matches!(
+            snapshot.pointing.orientation,
+            OrientationView::NotOriented { .. }
+        ));
+        fake.expect_no_command(Duration::from_millis(100)).await;
+    }
+
+    #[tokio::test]
+    async fn utc_warning_when_gps_is_five_seconds_off() {
+        let site = site();
+        let (controller, _fake, port) = fix_ready(site.observer).await;
+        assert_eq!(controller.snapshot().borrow().pointing.utc_warning, None);
+        let mut ahead = fixed(telescope_now(&controller), site.observer);
+        ahead.gps.as_mut().unwrap().utc_unix_ms += 5_000;
+        send(&controller, port, ahead).await;
+        let snapshot = controller.snapshot().borrow().clone();
+        let warning = snapshot.pointing.utc_warning.as_deref().unwrap_or("");
+        assert!(warning.contains("5.0 s"), "{warning:?}");
+    }
+
+    #[tokio::test]
+    async fn epoch_change_discards_orientation_and_stops_the_sky_track() {
+        let site = site();
+        let sync = AxisOffset {
+            az_deg: 0.5,
+            el_deg: -0.25,
+        };
+        let (controller, mut fake, port) = oriented_ready(site.observer, Some(sync)).await;
+        go_to_body(&controller, &mut fake, site.body).await;
+
+        let mut lost = fixed(telescope_now(&controller), site.observer);
+        lost.az.as_mut().unwrap().epoch = 1;
+        send_telemetry_to(port, lost).await;
+        assert!(is_abort(&next(&mut fake).await));
+        fake.accept().await;
+        let snapshot = wait_snapshot(&controller, |s| s.track.is_none()).await;
+        let OrientationView::NotOriented { reason } = &snapshot.pointing.orientation else {
+            panic!("{:?}", snapshot.pointing.orientation)
+        };
+        assert_eq!(
+            reason.as_deref(),
+            Some("axis turn count lost — orient again")
+        );
+        assert_eq!(snapshot.pointing.sync, None);
+        assert_eq!(snapshot.pointing.tracking, None);
+        assert!(logged_text(
+            &snapshot,
+            "axis turn count lost — orient again"
+        ));
+
+        controller.send(Intent::GoToBody(site.body));
+        wait_snapshot(&controller, |s| logged_text(s, "not oriented")).await;
+        fake.expect_no_command(Duration::from_millis(100)).await;
+    }
+
+    #[tokio::test]
+    async fn stop_cancels_orient_and_stops_the_mount() {
+        let site = site();
+        let (controller, mut fake, _) = fix_ready(site.observer).await;
+        controller.send(Intent::Orient);
+        let command = next(&mut fake).await;
+        assert!(
+            matches!(command, request::Command::ConfigGet(_)),
+            "{command:?}"
+        );
+        fake.reply(response::Result::ConfigGet(ConfigGetReply {
+            config: Some(Config::default()),
+        }))
+        .await;
+        let command = next(&mut fake).await;
+        let request::Command::ManualMove(ManualMove {
+            r#move: Some(manual_move::Move::Rate(_)),
+        }) = command
+        else {
+            panic!("not the spin: {command:?}")
+        };
+        fake.accept().await;
+        wait_snapshot(&controller, |s| {
+            matches!(s.pointing.orientation, OrientationView::Orienting(_))
+        })
+        .await;
+
+        controller.send(Intent::Stop);
+        // The procedure's own stop and the Stop's, in either order.
+        assert!(is_manual_stop(&next(&mut fake).await));
+        fake.accept().await;
+        while let Ok(Some(command)) =
+            timeout(Duration::from_millis(200), fake.try_next_command()).await
+        {
+            assert!(is_manual_stop(&command), "{command:?}");
+            fake.accept().await;
+        }
+        let snapshot = wait_snapshot(&controller, |s| {
+            matches!(s.pointing.orientation, OrientationView::NotOriented { .. })
+                && s.stop_unconfirmed.is_none()
+        })
+        .await;
+        assert!(logged_text(&snapshot, "orient cancelled"));
+    }
+
+    #[tokio::test]
+    async fn go_to_body_follows_it_with_the_sync() {
+        let site = site();
+        let sync = AxisOffset {
+            az_deg: 0.5,
+            el_deg: -0.25,
+        };
+        let (controller, mut fake, _) = oriented_ready(site.observer, Some(sync)).await;
+        let points = go_to_body(&controller, &mut fake, site.body).await;
+        for point in [&points[0], points.last().unwrap()] {
+            let (daz, del) = off_body(&controller, &site, point, sync);
+            // The level base's axis angles are the sky's; f32 points.
+            assert!(
+                daz.abs() < 1e-3 && del.abs() < 1e-3,
+                "off by az {daz} el {del}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn sync_on_settled_axes_replaces_the_path() {
+        let site = site();
+        let (controller, mut fake, port) = oriented_ready(site.observer, None).await;
+        go_to_body(&controller, &mut fake, site.body).await;
+        // Settled on az 100.25 el 40.5, wherever the body is.
+        for _ in 0..6 {
+            let mut sample = fixed(telescope_now(&controller), site.observer);
+            sample.mode = Mode::Trajectory as i32;
+            sample.az.as_mut().unwrap().setpoint_deg = Some(100.3);
+            sample.el.as_mut().unwrap().setpoint_deg = Some(40.4);
+            send(&controller, port, sample).await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        controller.send(Intent::Sync);
+        let splice = accept_splice(&mut fake).await;
+        let snapshot = wait_snapshot(&controller, |s| s.pointing.sync.is_some()).await;
+        let sync = snapshot.pointing.sync.unwrap();
+        // The synced path goes through the measured angles.
+        let (daz, del) = off_body(&controller, &site, &splice[0], sync);
+        assert!(
+            daz.abs() < 1e-3 && del.abs() < 1e-3,
+            "off by az {daz} el {del}"
+        );
+        let estimate = snapshot.time_sync.unwrap();
+        let place = Meeus.apparent(site.body, estimate.to_utc(splice[0].t_us), &site.observer);
+        let to_measured = wrap_180(100.25 - place.az_deg - sync.az_deg);
+        assert!(to_measured.abs() < 0.05, "az sync misses by {to_measured}");
+        assert!((40.5 - place.el_deg - sync.el_deg).abs() < 0.05);
+        assert!(logged_text(&snapshot, "following with sync offsets"));
+    }
+
+    #[tokio::test]
+    async fn sync_refused_while_unsettled() {
+        let site = site();
+        let (controller, mut fake, port) = oriented_ready(site.observer, None).await;
+        go_to_body(&controller, &mut fake, site.body).await;
+        // Measured az 100.25 el 40.5, a long way from the setpoint.
+        for _ in 0..6 {
+            let mut sample = fixed(telescope_now(&controller), site.observer);
+            sample.mode = Mode::Trajectory as i32;
+            sample.az.as_mut().unwrap().setpoint_deg = Some(10.0);
+            sample.el.as_mut().unwrap().setpoint_deg = Some(20.0);
+            send(&controller, port, sample).await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        controller.send(Intent::Sync);
+        let snapshot = wait_snapshot(&controller, |s| logged_text(s, "not settled")).await;
+        assert_eq!(snapshot.pointing.sync, None);
+        fake.expect_no_command(Duration::from_millis(100)).await;
+    }
+
+    #[tokio::test]
+    async fn new_session_discards_orientation_and_sync() {
+        let site = site();
+        let sync = AxisOffset {
+            az_deg: 0.5,
+            el_deg: -0.25,
+        };
+        let (controller, mut first, port) = oriented_ready(site.observer, Some(sync)).await;
+        assert_eq!(controller.snapshot().borrow().pointing.sync, Some(sync));
+        let second = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let telescope = second.local_addr().unwrap();
+        controller.send(Intent::Connect {
+            telescope,
+            telemetry: local(port),
+        });
+        assert!(is_abort(&next(&mut first).await));
+        first.accept().await;
+        let (_second, _) = accept_fake(&second, 1).await;
+        let snapshot = wait_snapshot(&controller, |s| {
+            s.connection == ConnectionView::Connected { telescope }
+        })
+        .await;
+        assert!(!is_oriented(&snapshot), "{:?}", snapshot.pointing);
+        assert_eq!(snapshot.pointing.sync, None);
     }
 }

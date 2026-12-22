@@ -192,6 +192,7 @@ impl Controller {
                 drop(take(&self.tracker));
                 self.telemetry = None;
                 self.counters = Counters::default();
+                self.pointing_new_session();
                 self.session_state = Some(session.state());
                 self.session = Some(session);
                 self.session_changed(true);
@@ -230,8 +231,10 @@ impl Controller {
             return;
         };
         let state = receiver.borrow_and_update().clone();
+        let new_telemetry =
+            state.telemetry.is_some() && state.telemetry_count != self.counters.telemetry_count;
         if let Some(received) = &state.telemetry
-            && state.telemetry_count != self.counters.telemetry_count
+            && new_telemetry
         {
             self.store.push(received.message.clone());
             self.series_dirty = true;
@@ -246,6 +249,7 @@ impl Controller {
             out_of_order: state.telemetry_out_of_order,
             clock_resets: state.clock_resets,
         };
+        self.pointing_session_changed(new_telemetry, state.clock_resets);
         let reason = match state.link {
             LinkState::Closed { reason } => reason,
             LinkState::Connected if alive => return,

@@ -1,0 +1,839 @@
+//! Pointing: Orient, the target table, going to a body and following it, and the sync
+//! offset.
+//!
+//! Orient runs as a motion task, so Stop cancels it like any move (the procedure stops the
+//! mount when dropped, and the Stop sends its own stop). It does not hold the session's
+//! tracking flag: the interlock is here. Orient is refused while a track runs, and every
+//! move (jog, step, go-to, sweep, go to a body) while Orient runs.
+//!
+//! The orientation is only good for the axis angles it was measured with: a new session, a
+//! telescope reboot or a turn count lost on either axis (`epoch`) discards it and the sync,
+//! and stops a track that follows a body.
+
+use super::track::{EventPath, Followed, Loan, Offset, maybe_applied, rejected, take};
+use super::{Controller, LogKind, MotionEvent};
+use ephemeris::{Body, Ephemeris, Meeus, Observer};
+use ground_core::pointing::{
+    AxisOffset, ELEVATION_MARGIN_DEG, FIRMWARE_DEFAULT_LIMITS, OrientPhase, Oriented, PLAN_WINDOW,
+    PointingError, PointingLimits, SkyPath, check_plan, fetch_limits, orient, plan_end,
+    settled_axes, sync_offset,
+};
+use ground_core::time_sync::TimeSyncEstimate;
+use ground_core::tracker::path::{AxisTarget, Path};
+use starfinder_proto::{Mode, Telemetry};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// The pointing state, as published.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PointingView {
+    pub orientation: OrientationView,
+    /// Every body, as seen from the GPS fix now; empty without a fix.
+    pub targets: Vec<TargetRow>,
+    /// The body this app's track follows.
+    pub tracking: Option<Body>,
+    /// The sync offset added to every go-to-body path.
+    pub sync: Option<AxisOffset>,
+    /// GPS UTC and this computer's UTC differ by more than `UTC_WARNING_S`.
+    pub utc_warning: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum OrientationView {
+    /// `reason` says why the last orientation was discarded.
+    NotOriented {
+        reason: Option<String>,
+    },
+    Orienting(OrientPhase),
+    Oriented {
+        heading_deg: f64,
+        pitch_deg: f64,
+        roll_deg: f64,
+        /// RMS residual of the hard-iron fit.
+        bias_residual_ut: f64,
+        at: SystemTime,
+    },
+}
+
+impl Default for OrientationView {
+    fn default() -> Self {
+        OrientationView::NotOriented { reason: None }
+    }
+}
+
+/// A body's apparent place now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TargetRow {
+    pub body: Body,
+    pub az_deg: f64,
+    pub el_deg: f64,
+    /// At or above the reachable elevation (horizon limit plus margin).
+    pub reachable: bool,
+}
+
+/// GPS and laptop UTC may differ by this much before the header warns.
+pub const UTC_WARNING_S: f64 = 2.0;
+
+/// The window of telemetry Sync averages.
+pub const SYNC_WINDOW: Duration = Duration::from_secs(1);
+
+/// A go to a body is refused when the body leaves the reachable elevation sooner than this.
+pub const MIN_TIME_UP: Duration = Duration::from_secs(5 * 60);
+
+/// What `axis turn count lost` and the other discards say, and log.
+const EPOCH_LOST: &str = "axis turn count lost — orient again";
+const REBOOTED: &str = "telescope rebooted — orient again";
+const NEW_SESSION: &str = "new session — orient again";
+
+/// The controller's pointing state.
+pub(super) struct Pointing {
+    eph: Arc<dyn Ephemeris>,
+    oriented: Option<Oriented>,
+    /// Read with ConfigGet at the start of the last Orient.
+    limits: Option<PointingLimits>,
+    /// Why the last orientation was discarded; cleared by the next.
+    discarded: Option<String>,
+    orienting: Option<Orienting>,
+    orient_ids: u64,
+    sync: Option<AxisOffset>,
+    targets: Vec<TargetRow>,
+    utc_warning: Option<String>,
+    /// The session's count of telescope reboots seen so far.
+    clock_resets: u32,
+}
+
+struct Orienting {
+    id: u64,
+    phase: OrientPhase,
+}
+
+impl Default for Pointing {
+    fn default() -> Self {
+        Pointing {
+            eph: Arc::new(Meeus),
+            oriented: None,
+            limits: None,
+            discarded: None,
+            orienting: None,
+            orient_ids: 0,
+            sync: None,
+            targets: Vec::new(),
+            utc_warning: None,
+            clock_resets: 0,
+        }
+    }
+}
+
+impl Pointing {
+    pub fn view(&self, tracking: Option<Body>) -> PointingView {
+        let orientation = match (&self.orienting, &self.oriented) {
+            (Some(orienting), _) => OrientationView::Orienting(orienting.phase.clone()),
+            (None, Some(oriented)) => OrientationView::Oriented {
+                heading_deg: oriented.orientation.base_heading_deg,
+                pitch_deg: oriented.orientation.base_pitch_deg,
+                roll_deg: oriented.orientation.base_roll_deg,
+                bias_residual_ut: oriented.fit.residual_ut,
+                at: oriented.at,
+            },
+            (None, None) => OrientationView::NotOriented {
+                reason: self.discarded.clone(),
+            },
+        };
+        PointingView {
+            orientation,
+            targets: self.targets.clone(),
+            tracking,
+            sync: self.sync,
+            utc_warning: self.utc_warning.clone(),
+        }
+    }
+
+    fn reachable_deg(&self) -> f64 {
+        self.limits
+            .unwrap_or(FIRMWARE_DEFAULT_LIMITS)
+            .horizon_limit_deg
+            + ELEVATION_MARGIN_DEG
+    }
+}
+
+/// Progress of Orient, and of a sync or a cleared sync replacing a running path.
+#[derive(Debug)]
+pub(super) enum PointingEvent {
+    OrientPhase {
+        id: u64,
+        phase: OrientPhase,
+    },
+    Oriented {
+        id: u64,
+        result: Result<(Box<Oriented>, PointingLimits), String>,
+    },
+    /// Orient was cancelled (by a stop, or the session closing) before it finished.
+    OrientCancelled {
+        id: u64,
+    },
+    /// Track `id` follows `path` (with `sync`, and the nudges as before or reset) from about
+    /// telescope time `at_us`. `uncertain` as for a nudge.
+    Rebased {
+        id: u64,
+        sync: Option<AxisOffset>,
+        path: EventPath,
+        at_us: Option<u64>,
+        uncertain: Option<String>,
+    },
+    RebaseFailed {
+        what: &'static str,
+        error: String,
+        rejected: bool,
+    },
+}
+
+impl From<PointingEvent> for MotionEvent {
+    fn from(event: PointingEvent) -> Self {
+        MotionEvent::Pointing(event)
+    }
+}
+
+type Events = tokio::sync::mpsc::UnboundedSender<(u64, MotionEvent)>;
+
+/// Sends `OrientCancelled` when dropped before Orient finished, also if never polled.
+struct OrientGuard {
+    id: u64,
+    generation: u64,
+    events: Events,
+    finished: bool,
+}
+
+impl OrientGuard {
+    fn send(mut self, event: PointingEvent) {
+        self.finished = true;
+        let _ = self.events.send((self.generation, event.into()));
+    }
+}
+
+impl Drop for OrientGuard {
+    fn drop(&mut self) {
+        if !self.finished {
+            let event = PointingEvent::OrientCancelled { id: self.id };
+            let _ = self.events.send((self.generation, event.into()));
+        }
+    }
+}
+
+/// The azimuth and elevation axis epochs of `telemetry`.
+fn epochs(telemetry: &Telemetry) -> (u32, u32) {
+    (
+        telemetry.az.map_or(0, |a| a.epoch),
+        telemetry.el.map_or(0, |a| a.epoch),
+    )
+}
+
+/// The warning when the GPS fix's UTC and this computer's differ by more than
+/// `UTC_WARNING_S`. The fix's UTC is advanced by its age; this computer's UTC at the sample
+/// is the time sync's mapping of the sample's telescope time, else now.
+pub(super) fn utc_warning(
+    telemetry: &Telemetry,
+    estimate: Option<&TimeSyncEstimate>,
+) -> Option<String> {
+    let gps = telemetry.gps.as_ref()?;
+    let gps_s = gps.utc_unix_ms as f64 / 1e3 + gps.age_us as f64 / 1e6;
+    let laptop = match estimate {
+        Some(estimate) => estimate.to_utc(telemetry.telescope_time_us),
+        None => SystemTime::now(),
+    };
+    let laptop_s = laptop.duration_since(UNIX_EPOCH).ok()?.as_secs_f64();
+    let ahead_s = gps_s - laptop_s;
+    if ahead_s.abs() <= UTC_WARNING_S {
+        return None;
+    }
+    let side = if ahead_s > 0.0 { "ahead of" } else { "behind" };
+    Some(format!(
+        "GPS time is {:.1} s {side} this computer's clock",
+        ahead_s.abs()
+    ))
+}
+
+/// Minutes, rounded up.
+fn minutes(duration: Duration) -> u64 {
+    duration.as_secs().div_ceil(60)
+}
+
+impl Controller {
+    /// The body this app's track follows.
+    pub(super) fn tracking_body(&self) -> Option<Body> {
+        self.track.as_ref().and_then(|track| track.body)
+    }
+
+    /// Moves are refused while Orient runs: Orient's own spin must not be replaced.
+    pub(super) fn orienting_for(&mut self, what: &str) -> bool {
+        let orienting = self.pointing.orienting.is_some();
+        if orienting {
+            self.log(
+                LogKind::Warning,
+                format!("{what}: Orient is running — Stop it first"),
+            );
+        }
+        orienting
+    }
+
+    /// A new session: nothing measured before applies.
+    pub(super) fn pointing_new_session(&mut self) {
+        let had = self.pointing.oriented.is_some() || self.pointing.sync.is_some();
+        let eph = self.pointing.eph.clone();
+        self.pointing = super::Pointing {
+            eph,
+            discarded: had.then(|| NEW_SESSION.to_string()),
+            ..super::Pointing::default()
+        };
+    }
+
+    /// Takes in the session state after a change: the UTC check and the epochs of new
+    /// telemetry, and the telescope reboots counted.
+    pub(super) fn pointing_session_changed(&mut self, new_telemetry: bool, clock_resets: u32) {
+        let rebooted = clock_resets > self.pointing.clock_resets;
+        self.pointing.clock_resets = clock_resets;
+        if rebooted {
+            self.discard_orientation(REBOOTED);
+        }
+        if !new_telemetry {
+            return;
+        }
+        let Some(telemetry) = self.telemetry.as_ref() else {
+            return;
+        };
+        self.pointing.utc_warning = utc_warning(telemetry, self.time_sync.as_ref());
+        let now = epochs(telemetry);
+        if self
+            .pointing
+            .oriented
+            .as_ref()
+            .is_some_and(|oriented| oriented.epochs != now)
+        {
+            self.discard_orientation(EPOCH_LOST);
+        }
+    }
+
+    /// Drops the orientation and the sync, saying why, and stops a track that follows a
+    /// body.
+    fn discard_orientation(&mut self, reason: &str) {
+        if self.pointing.oriented.is_none() && self.pointing.sync.is_none() {
+            return;
+        }
+        self.pointing.oriented = None;
+        self.pointing.sync = None;
+        self.pointing.discarded = Some(reason.to_string());
+        self.log(LogKind::Warning, reason);
+        if self.tracking_body().is_some() {
+            self.stop();
+        }
+    }
+
+    /// The target table, from the latest telemetry's fix; empty without one or without a
+    /// session.
+    pub(super) fn refresh_targets(&mut self) {
+        let live = self.session.is_some();
+        let fix = live
+            .then(|| self.telemetry.as_ref().and_then(|telemetry| telemetry.gps))
+            .flatten();
+        let Some(gps) = fix else {
+            self.pointing.targets.clear();
+            return;
+        };
+        let observer = Observer {
+            lat_deg: gps.lat_deg,
+            lon_deg: gps.lon_deg,
+            alt_m: f64::from(gps.alt_m),
+        };
+        let now = SystemTime::now();
+        let reachable_deg = self.pointing.reachable_deg();
+        self.pointing.targets = Body::ALL
+            .iter()
+            .map(|&body| {
+                let place = self.pointing.eph.apparent(body, now, &observer);
+                TargetRow {
+                    body,
+                    az_deg: place.az_deg,
+                    el_deg: place.el_deg,
+                    reachable: place.el_deg >= reachable_deg,
+                }
+            })
+            .collect();
+    }
+
+    /// Starts Orient: limits by ConfigGet, then the procedure. Refused without a fix, while a
+    /// jog is held, a stop is unconfirmed, a track runs, or Orient already runs.
+    pub(super) fn orient(&mut self) {
+        let what = "orient";
+        if !self.connected_for(what) || self.jog_held_for(what) || self.stop_pending_for(what) {
+            return;
+        }
+        if self.pointing.orienting.is_some() {
+            self.log(LogKind::Warning, "orient: already running");
+            return;
+        }
+        if self.track.is_some() {
+            self.log(
+                LogKind::Warning,
+                "orient: a track is running — Stop it first",
+            );
+            return;
+        }
+        if self.telemetry.as_ref().and_then(|t| t.gps).is_none() {
+            self.log(LogKind::Warning, "orient: no GPS fix");
+            return;
+        }
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        self.pointing.orient_ids += 1;
+        let id = self.pointing.orient_ids;
+        self.pointing.orienting = Some(Orienting {
+            id,
+            phase: OrientPhase::Spinning { turned_deg: 0.0 },
+        });
+        // The spin is a manual move: a stop meanwhile is a manual stop.
+        self.manual_moved = true;
+        self.log(
+            LogKind::Command,
+            "orient: a full turn in azimuth, then a quiet reading",
+        );
+        let config = self.config.orient.clone();
+        let events = self.events.clone();
+        self.spawn_motion(false, move |generation| {
+            let guard = OrientGuard {
+                id,
+                generation,
+                events: events.clone(),
+                finished: false,
+            };
+            async move {
+                let progress = move |phase| {
+                    let event = PointingEvent::OrientPhase { id, phase };
+                    let _ = events.send((generation, event.into()));
+                };
+                let result = async {
+                    let limits = fetch_limits(&session).await?;
+                    let oriented = orient(&session, config, progress).await?;
+                    Ok::<_, PointingError>((Box::new(oriented), limits))
+                }
+                .await
+                .map_err(|error| error.to_string());
+                guard.send(PointingEvent::Oriented { id, result });
+            }
+        });
+    }
+
+    /// Goes to `body` and follows it: refused without an orientation, while a jog is held,
+    /// a stop is unconfirmed, Orient or a track runs, or when the plan is refused (the
+    /// refusal's text as is) or the body leaves the reachable elevation within
+    /// `MIN_TIME_UP`. The path ends when it does.
+    pub(super) fn go_to_body(&mut self, body: Body) {
+        let what = format!("go to {}", body.name());
+        if !self.connected_for(&what)
+            || self.jog_held_for(&what)
+            || self.stop_pending_for(&what)
+            || self.orienting_for(&what)
+        {
+            return;
+        }
+        if self.track.is_some() {
+            self.log(
+                LogKind::Warning,
+                format!("{what}: a track is running — Stop it first"),
+            );
+            return;
+        }
+        let Some(oriented) = self.pointing.oriented.as_ref() else {
+            let text = match &self.pointing.discarded {
+                Some(reason) => format!("{what}: not oriented ({reason})"),
+                None => format!("{what}: not oriented — orient first"),
+            };
+            self.log(LogKind::Warning, text);
+            return;
+        };
+        let (observer, orientation) = (oriented.observer, oriented.orientation);
+        let Some(az) = self.telemetry.as_ref().and_then(|t| t.az) else {
+            self.log(
+                LogKind::Warning,
+                format!("{what}: no telemetry to start from"),
+            );
+            return;
+        };
+        if self.time_sync.is_none() {
+            self.log(
+                LogKind::Warning,
+                format!("{what}: no time sync with the telescope"),
+            );
+            return;
+        }
+        let limits = self.pointing.limits.unwrap_or(FIRMWARE_DEFAULT_LIMITS);
+        let eph = self.pointing.eph.clone();
+        let now = SystemTime::now();
+        let end = plan_end(eph.as_ref(), body, &observer, now, &limits);
+        let sync = self.pointing.sync.unwrap_or_default();
+        let current_az = f64::from(az.angle_deg);
+        let path = SkyPath::new(eph, body, observer, orientation, sync, now, current_az, end);
+        if let Err(refusal) = check_plan(&path, now, PLAN_WINDOW, &limits) {
+            self.log(LogKind::Warning, format!("{what} refused: {refusal}"));
+            return;
+        }
+        if let Some(end) = end
+            && end < now + MIN_TIME_UP
+        {
+            let left = end.duration_since(now).unwrap_or_default();
+            self.log(
+                LogKind::Warning,
+                format!(
+                    "{what} refused: {} sets in {} min",
+                    body.name(),
+                    minutes(left)
+                ),
+            );
+            return;
+        }
+        let sky = path.sky(now);
+        let lasting = match end {
+            Some(end) => format!(
+                "until it sets in {} min",
+                minutes(end.duration_since(now).unwrap_or_default())
+            ),
+            None => "without end".into(),
+        };
+        self.log(
+            LogKind::Command,
+            format!(
+                "{what}: az {:.2} el {:.2} °, sync az {:+.3} el {:+.3} °, {lasting}",
+                sky.az_deg, sky.el_deg, sync.az_deg, sync.el_deg
+            ),
+        );
+        self.start_track(now, Arc::new(path.clone()), Some((body, path)));
+    }
+
+    /// Syncs on the body followed: the sync offset that makes its path go through the axis
+    /// angles measured over the last `SYNC_WINDOW`, once settled within the hold band plus
+    /// `sync_overshoot_deg` of their setpoints. The running path is replaced with the synced one; the nudges are in
+    /// the measured angles, so they start again from zero.
+    pub(super) fn sync(&mut self) {
+        let Some((id, followed, body)) = self.running_sky_track("sync") else {
+            return;
+        };
+        let what = format!("sync on {}", body.name());
+        let Some(sky) = followed.lock().unwrap().sky.clone() else {
+            return;
+        };
+        let (Some(estimate), Some(latest)) = (self.time_sync, self.store.latest()) else {
+            self.log(LogKind::Warning, format!("{what}: no telemetry"));
+            return;
+        };
+        let from_us = latest
+            .telescope_time_us
+            .saturating_sub(SYNC_WINDOW.as_micros() as u64);
+        let window: Vec<(u64, AxisTarget, AxisTarget)> = self
+            .store
+            .samples()
+            .filter(|t| t.telescope_time_us >= from_us && t.mode() == Mode::Trajectory)
+            .filter_map(|t| {
+                let (az, el) = (t.az?, t.el?);
+                let measured = AxisTarget {
+                    az_deg: az.angle_deg.into(),
+                    el_deg: el.angle_deg.into(),
+                };
+                let setpoint = AxisTarget {
+                    az_deg: az.setpoint_deg?.into(),
+                    el_deg: el.setpoint_deg?.into(),
+                };
+                Some((t.telescope_time_us, measured, setpoint))
+            })
+            .collect();
+        let pairs: Vec<_> = window.iter().map(|&(_, m, s)| (m, s)).collect();
+        let limits = self.pointing.limits.unwrap_or(FIRMWARE_DEFAULT_LIMITS);
+        let band =
+            limits.az.hold_band_deg.max(limits.el.hold_band_deg) + self.config.sync_overshoot_deg;
+        let Some(measured) = settled_axes(&pairs, band) else {
+            self.log(
+                LogKind::Warning,
+                format!(
+                    "{what} refused: the axes have not settled within {band:.1}° of the path \
+                     ({} samples in the last {} s)",
+                    pairs.len(),
+                    SYNC_WINDOW.as_secs_f64()
+                ),
+            );
+            return;
+        };
+        let Some(oriented) = self.pointing.oriented.as_ref() else {
+            return;
+        };
+        let mid_us = (window[0].0 + window[window.len() - 1].0) / 2;
+        let offset = sync_offset(&sky, estimate.to_utc(mid_us), measured);
+        let now = SystemTime::now();
+        // On the turn of the path it replaces.
+        let current_az = sky.model_axes(now).az_deg + offset.az_deg;
+        let synced = SkyPath::new(
+            self.pointing.eph.clone(),
+            body,
+            oriented.observer,
+            oriented.orientation,
+            offset,
+            now,
+            current_az,
+            sky.end(),
+        );
+        self.log(
+            LogKind::Command,
+            format!(
+                "{what}: offsets az {:+.3} el {:+.3} °",
+                offset.az_deg, offset.el_deg
+            ),
+        );
+        self.rebase(id, followed, synced, true, "sync");
+    }
+
+    /// Clears the sync; a track that follows a body goes on without it (and with its
+    /// nudges).
+    pub(super) fn clear_sync(&mut self) {
+        if self.pointing.sync.take().is_none() {
+            return;
+        }
+        self.log(LogKind::Info, "sync cleared");
+        let running = self
+            .track
+            .as_ref()
+            .filter(|t| t.started() && !t.stopping && t.body.is_some());
+        let Some(track) = running else {
+            return;
+        };
+        let (id, followed, body) = (track.id, track.followed.clone(), track.body.unwrap());
+        let Some(sky) = followed.lock().unwrap().sky.clone() else {
+            return;
+        };
+        let Some(oriented) = self.pointing.oriented.as_ref() else {
+            return;
+        };
+        let now = SystemTime::now();
+        let current_az = sky.model_axes(now).az_deg;
+        let unsynced = SkyPath::new(
+            self.pointing.eph.clone(),
+            body,
+            oriented.observer,
+            oriented.orientation,
+            AxisOffset::default(),
+            now,
+            current_az,
+            sky.end(),
+        );
+        self.rebase(id, followed, unsynced, false, "clearing the sync");
+    }
+
+    /// The running track that follows a body: its id, what it follows and the body.
+    #[allow(clippy::type_complexity)]
+    fn running_sky_track(
+        &mut self,
+        what: &str,
+    ) -> Option<(u64, Arc<std::sync::Mutex<Followed>>, Body)> {
+        let running = self
+            .track
+            .as_ref()
+            .filter(|t| t.started() && !t.stopping)
+            .and_then(|t| Some((t.id, t.followed.clone(), t.body?)));
+        if running.is_none() {
+            self.log(LogKind::Warning, format!("{what}: not following a body"));
+        }
+        running
+    }
+
+    /// Replaces the running path's base with `sky`, the nudges reset to zero if
+    /// `reset_nudges`, else kept.
+    fn rebase(
+        &mut self,
+        id: u64,
+        followed: Arc<std::sync::Mutex<Followed>>,
+        sky: SkyPath,
+        reset_nudges: bool,
+        what: &'static str,
+    ) {
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        let slot = self.tracker.clone();
+        let events = self.events.clone();
+        self.spawn_motion(false, move |generation| async move {
+            let loan = Loan {
+                tracker: take(&slot),
+                slot,
+            };
+            // No tracker: the track is ending; its end shows in its status.
+            let Some(tracker) = &loan.tracker else {
+                return;
+            };
+            let offset = if reset_nudges {
+                AxisTarget {
+                    az_deg: 0.0,
+                    el_deg: 0.0,
+                }
+            } else {
+                followed.lock().unwrap().offset
+            };
+            let base: Arc<dyn Path> = Arc::new(sky.clone());
+            let path: Arc<dyn Path> = Arc::new(Offset(base.clone(), offset));
+            let result = tracker.replace_path(path.clone()).await;
+            let event = match result {
+                Ok(()) => Ok(None),
+                Err(error) if maybe_applied(&error) => Ok(Some(error.to_string())),
+                Err(error) => Err(error),
+            };
+            let event = match event {
+                Ok(uncertain) => {
+                    let sync = sky.sync();
+                    *followed.lock().unwrap() = Followed {
+                        base,
+                        sky: Some(sky),
+                        offset,
+                    };
+                    let estimate = session.state().borrow().time_sync;
+                    PointingEvent::Rebased {
+                        id,
+                        sync: (sync != AxisOffset::default()).then_some(sync),
+                        path: EventPath(path),
+                        at_us: estimate.map(|e| e.to_telescope_us(SystemTime::now())),
+                        uncertain,
+                    }
+                }
+                Err(error) => PointingEvent::RebaseFailed {
+                    what,
+                    rejected: rejected(&error),
+                    error: error.to_string(),
+                },
+            };
+            let _ = events.send((generation, event.into()));
+        });
+    }
+
+    pub(super) fn pointing_event(&mut self, event: PointingEvent) {
+        let current = |pointing: &super::Pointing, id: u64| {
+            pointing
+                .orienting
+                .as_ref()
+                .is_some_and(|orienting| orienting.id == id)
+        };
+        match event {
+            PointingEvent::OrientPhase { id, phase } => {
+                if let Some(orienting) = self.pointing.orienting.as_mut().filter(|o| o.id == id) {
+                    orienting.phase = phase;
+                }
+            }
+            PointingEvent::OrientCancelled { id } => {
+                if current(&self.pointing, id) {
+                    self.pointing.orienting = None;
+                    self.log(LogKind::Info, "orient cancelled");
+                }
+            }
+            PointingEvent::Oriented { id, result } => {
+                if !current(&self.pointing, id) {
+                    return;
+                }
+                self.pointing.orienting = None;
+                match result {
+                    Ok((oriented, limits)) => self.oriented(*oriented, limits),
+                    Err(error) => {
+                        let kept = if self.pointing.oriented.is_some() {
+                            " (the orientation before is kept)"
+                        } else {
+                            ""
+                        };
+                        self.log(LogKind::Warning, format!("orient failed: {error}{kept}"));
+                    }
+                }
+            }
+            PointingEvent::Rebased {
+                id,
+                sync,
+                path,
+                at_us,
+                uncertain,
+            } => {
+                let text = match sync {
+                    Some(sync) => format!(
+                        "sync offsets az {:+.3} el {:+.3} °",
+                        sync.az_deg, sync.el_deg
+                    ),
+                    None => "no sync".into(),
+                };
+                match uncertain {
+                    None => self.log(LogKind::Info, format!("following with {text}")),
+                    Some(error) => self.log(
+                        LogKind::Warning,
+                        format!("the path may have been replaced ({error}): taken as {text}"),
+                    ),
+                }
+                // Not after the orientation was discarded meanwhile.
+                if sync.is_some() && self.pointing.oriented.is_some() {
+                    self.pointing.sync = sync;
+                }
+                self.path_replaced(id, path.0, at_us);
+            }
+            PointingEvent::RebaseFailed {
+                what,
+                error,
+                rejected,
+            } => {
+                let kind = if rejected {
+                    LogKind::Rejected
+                } else {
+                    LogKind::Warning
+                };
+                self.log(kind, format!("{what} not accepted: {error}"));
+            }
+        }
+    }
+
+    /// Orient succeeded: its orientation replaces any before, and the sync is cleared.
+    fn oriented(&mut self, oriented: Oriented, limits: PointingLimits) {
+        // The procedure has stopped the mount.
+        self.manual_moved = false;
+        let lost = self
+            .telemetry
+            .as_ref()
+            .is_some_and(|t| epochs(t) != oriented.epochs);
+        if lost {
+            self.log(
+                LogKind::Warning,
+                format!("orient: {EPOCH_LOST} (an axis lost its turn count meanwhile)"),
+            );
+            return;
+        }
+        let o = oriented.orientation;
+        self.log(
+            LogKind::Info,
+            format!(
+                "oriented: heading {:.2}° pitch {:+.2}° roll {:+.2}°, bias fit ±{:.2} µT, \
+                 declination {:+.2}°",
+                o.base_heading_deg,
+                o.base_pitch_deg,
+                o.base_roll_deg,
+                oriented.fit.residual_ut,
+                oriented.declination_deg
+            ),
+        );
+        if self.pointing.sync.take().is_some() {
+            self.log(LogKind::Info, "sync cleared by Orient");
+        }
+        self.pointing.oriented = Some(oriented);
+        self.pointing.limits = Some(limits);
+        self.pointing.discarded = None;
+        self.refresh_targets();
+    }
+
+    /// For tests: an orientation without the procedure.
+    #[cfg(test)]
+    pub(super) fn test_pointing(
+        &mut self,
+        oriented: Oriented,
+        limits: PointingLimits,
+        sync: Option<AxisOffset>,
+    ) {
+        self.pointing.oriented = Some(oriented);
+        self.pointing.limits = Some(limits);
+        self.pointing.sync = sync;
+        self.pointing.discarded = None;
+    }
+}

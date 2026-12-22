@@ -7,6 +7,7 @@ pub mod log;
 pub mod motion;
 pub mod overview;
 mod plots;
+pub mod pointing;
 pub mod telemetry;
 #[cfg(test)]
 mod tests;
@@ -29,6 +30,7 @@ const TELEMETRY_KEY: &str = "telemetry_addr";
 pub enum Page {
     #[default]
     Overview,
+    Pointing,
     Motion,
     Telemetry,
     Log,
@@ -36,11 +38,18 @@ pub enum Page {
 
 impl Page {
     /// The pages in the tab bar.
-    const TABS: [Page; 4] = [Page::Overview, Page::Motion, Page::Telemetry, Page::Log];
+    const TABS: [Page; 5] = [
+        Page::Overview,
+        Page::Pointing,
+        Page::Motion,
+        Page::Telemetry,
+        Page::Log,
+    ];
 
     fn title(self) -> &'static str {
         match self {
             Page::Overview => "Overview",
+            Page::Pointing => "Pointing",
             Page::Motion => "Motion",
             Page::Telemetry => "Telemetry",
             Page::Log => "Log",
@@ -170,6 +179,7 @@ impl eframe::App for GroundApp {
         });
         egui::CentralPanel::default().show(ui, |ui| match self.page {
             Page::Overview => intents.extend(overview::show(ui, &snapshot)),
+            Page::Pointing => intents.extend(pointing::show(ui, &snapshot)),
             Page::Motion => intents.extend(motion::show(ui, &snapshot, &mut self.motion)),
             Page::Telemetry => telemetry::show(ui, &snapshot),
             Page::Log => intents.extend(log::show(ui, &snapshot, &mut self.log)),
@@ -360,6 +370,9 @@ fn stop_wins(intents: Vec<Intent>) -> Vec<Intent> {
                     | Intent::GoTo { .. }
                     | Intent::TrackSweep { .. }
                     | Intent::Nudge { .. }
+                    | Intent::Orient
+                    | Intent::GoToBody(_)
+                    | Intent::Sync
             )
         })
         .collect()

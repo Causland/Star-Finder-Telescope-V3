@@ -1448,6 +1448,7 @@ dependencies = [
  "eframe",
  "egui_kittest",
  "egui_plot",
+ "ephemeris",
  "ground-core",
  "starfinder-proto",
  "tempfile",

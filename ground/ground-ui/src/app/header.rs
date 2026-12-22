@@ -1,7 +1,8 @@
 //! The header on every page: addresses and connect, link and telescope state, and Stop.
 
+use super::pointing::{orient_phase_text, time_of_day};
 use super::{fault_text, live, mode_name, value};
-use crate::controller::{ConnectionView, Intent, Snapshot};
+use crate::controller::{ConnectionView, Intent, OrientationView, Snapshot};
 use eframe::egui::{self, Color32, RichText};
 use ground_core::session::{SessionConfig, TelemetryBind};
 use std::net::SocketAddr;
@@ -143,8 +144,35 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut HeaderState) -> 
             ui.separator();
             ui.label("simulator running");
         }
+        ui.separator();
+        orientation_label(ui, snapshot);
+        if let Some(warning) = &snapshot.pointing.utc_warning {
+            ui.separator();
+            ui.colored_label(Color32::YELLOW, warning);
+        }
     });
     intents
+}
+
+/// Not oriented, orienting, oriented, or stale (with why, on hover).
+fn orientation_label(ui: &mut egui::Ui, snapshot: &Snapshot) {
+    match &snapshot.pointing.orientation {
+        OrientationView::NotOriented { reason: None } => {
+            ui.label(RichText::new("not oriented").weak());
+        }
+        OrientationView::NotOriented {
+            reason: Some(reason),
+        } => {
+            ui.colored_label(Color32::YELLOW, "orientation stale")
+                .on_hover_text(reason);
+        }
+        OrientationView::Orienting(phase) => {
+            ui.label(orient_phase_text(phase));
+        }
+        OrientationView::Oriented { at, .. } => {
+            ui.label(format!("oriented {} UTC", time_of_day(*at)));
+        }
+    }
 }
 
 /// Consumes this frame's presses of `key`; true if one of them was a fresh press (not a
