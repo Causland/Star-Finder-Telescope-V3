@@ -362,14 +362,28 @@ async fn run(
             }
         }
 
+        // Settle: `settle` of telemetry that stays in Hold with every output off. A sample that
+        // is not quiet starts the wait for quiet over, and with it the settling time. Readings
+        // from the settling time are not used.
         progress(OrientPhase::Settling);
-        if Instant::now() + config.settle >= deadline {
-            tokio::time::sleep_until(deadline).await;
-            return Err(PointingError::Unsettled);
+        let settled_at = Instant::now() + config.settle;
+        loop {
+            let Some(sample) = next_sample(&mut state, &mut seen, settled_at.min(deadline)).await?
+            else {
+                if settled_at < deadline {
+                    break;
+                }
+                return Err(PointingError::Unsettled);
+            };
+            let t = &sample.message;
+            check_epochs(t, epochs)?;
+            match t.mode() {
+                Mode::Fault => return Err(fault(t)),
+                Mode::Hold if outputs_off(t) => {}
+                Mode::Hold => continue 'quiet,
+                _ => return Err(PointingError::Stopped),
+            }
         }
-        tokio::time::sleep(config.settle).await;
-        // Readings from the settling time are not used.
-        seen = state.borrow_and_update().telemetry_count;
 
         progress(OrientPhase::Reading);
         let mut window: Vec<(ReceivedTelemetry, [f64; 3], [f64; 3])> = Vec::new();
@@ -730,6 +744,42 @@ mod tests {
         assert!(
             commands.last().is_some_and(is_stop),
             "no stop on the way out: {commands:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_output_pulse_while_settling_restarts_the_settling_time() {
+        let mut state = mount_state();
+        // One tick (5 ms) of azimuth output about 50 ms into a 200 ms settle.
+        state.hold_pulse_after_ticks = Some(10);
+        let (session, mount) = mount(state).await;
+        let reading_at = Arc::new(Mutex::new(None));
+        let progress = {
+            let reading_at = reading_at.clone();
+            move |phase| {
+                if phase == OrientPhase::Reading {
+                    reading_at
+                        .lock()
+                        .unwrap()
+                        .get_or_insert_with(std::time::Instant::now);
+                }
+            }
+        };
+        let settle = Duration::from_millis(200);
+        let config = OrientConfig { settle, ..fast() };
+        let oriented = orient(&session, config, progress).await;
+        assert!(oriented.is_ok(), "{oriented:?}");
+        let pulse_at = mount
+            .state
+            .lock()
+            .unwrap()
+            .hold_pulse_at
+            .expect("no pulse sent");
+        let reading_at = reading_at.lock().unwrap().expect("no reading");
+        let quiet = reading_at.duration_since(pulse_at);
+        assert!(
+            reading_at > pulse_at && quiet >= settle,
+            "first reading {quiet:?} after the pulse; settle is {settle:?}"
         );
     }
 

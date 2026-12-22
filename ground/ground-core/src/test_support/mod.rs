@@ -209,6 +209,11 @@ pub struct MountState {
     pub hold_mag_jitter_ut: f64,
     /// Enter Fault once a manual move has turned the azimuth this far.
     pub fault_after_turn_deg: Option<f64>,
+    /// Turn the azimuth output on for one tick after this many ticks in Hold (once).
+    pub hold_pulse_after_ticks: Option<u32>,
+    /// When that pulse was sent.
+    pub hold_pulse_at: Option<Instant>,
+    hold_ticks: u32,
     turned_deg: f64,
     stopping_ticks: u32,
     jitter_sign: f64,
@@ -232,6 +237,9 @@ impl MountState {
             hold_az_output_us: None,
             hold_mag_jitter_ut: 0.0,
             fault_after_turn_deg: None,
+            hold_pulse_after_ticks: None,
+            hold_pulse_at: None,
+            hold_ticks: 0,
             turned_deg: 0.0,
             stopping_ticks: 0,
             jitter_sign: 1.0,
@@ -270,6 +278,17 @@ impl MountState {
                 });
             }
         }
+        let pulse = self.mode == Mode::Hold
+            && self.hold_pulse_at.is_none()
+            && self.hold_pulse_after_ticks == Some(self.hold_ticks);
+        if pulse {
+            self.hold_pulse_at = Some(Instant::now());
+        }
+        self.hold_ticks = if self.mode == Mode::Hold {
+            self.hold_ticks + 1
+        } else {
+            0
+        };
         let truth = geometry::truth(&self.base, self.az_deg, self.el_deg + self.el_offset_deg);
         let mut accel = truth.accel_g;
         let mut mag = [
@@ -297,7 +316,7 @@ impl MountState {
             az: Some(AxisState {
                 angle_deg: self.az_deg as f32,
                 epoch: self.epochs.0,
-                output_pulse_us: self.az_output_us(),
+                output_pulse_us: self.az_output_us().or(pulse.then_some(1500)),
                 feedback_ok: true,
                 ..Default::default()
             }),
