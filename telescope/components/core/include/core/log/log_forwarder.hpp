@@ -36,9 +36,10 @@ public:
 
 /// Fire and forget: lines are sent only while a command client exists, and nothing is stored.
 ///
-/// Lines come from the platform's `LogSource` and from `push`. With the link `DISCONNECTED`
-/// (the state until the first `step` says otherwise) they are discarded without counting them as
-/// dropped. Not thread-safe: network task only.
+/// Lines come from the platform's `LogSource` and from `push`, which always queues (dropping the
+/// oldest and counting it when full). `step` sends queued lines, or with the link `DISCONNECTED`
+/// discards them without counting them as dropped; so a line pushed just before the first
+/// `step` with a client is sent. Not thread-safe: network task only.
 class LogForwarder
 {
 public:
@@ -78,7 +79,6 @@ private:
   std::size_t m_head{};                           ///< Index of the oldest line.
   std::size_t m_count{};                          ///< Lines waiting.
   uint32_t m_queueDrops{};                        ///< Lines dropped from a full queue.
-  bool m_clientPresent{};                         ///< Link state seen by the last step.
 };
 
 } // namespace core

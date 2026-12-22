@@ -78,18 +78,14 @@ TEST(LogForwarder, DiscardsWithoutClient)
   EXPECT_TRUE(sink.texts.empty());
 }
 
-TEST(LogForwarder, DoesNotCountDropsWhileNoClient)
+TEST(LogForwarder, PushedBeforeFirstConnectedStepIsSent)
 {
   test::FakeLogSource source;
   LogForwarder forwarder(source, LogLevel::VERBOSE, 16);
   RecordingSink sink;
-  forwarder.step(LinkState::DISCONNECTED, sink);
-  for (int i = 0; i < 100; ++i)
-  {
-    forwarder.push(line("x"));
-  }
-  EXPECT_EQ(forwarder.depth(), 0U);
-  EXPECT_EQ(forwarder.dropped(), 0U);
+  forwarder.push(line("link connected"));
+  forwarder.step(LinkState::CONNECTED, sink);
+  EXPECT_EQ(sink.texts, (std::vector<std::string>{"link connected"}));
 }
 
 TEST(LogForwarder, SendsWhileSilent)
@@ -157,6 +153,18 @@ TEST(LogLine, TruncationAndNewline)
   const auto exactNl = makeLogLine(LogLevel::INFO, std::string(199, 'a') + "\n");
   EXPECT_EQ(exactNl.length, 199U);
   EXPECT_FALSE(exactNl.truncated);
+}
+
+TEST(LogLine, TruncationKeepsUtf8Whole)
+{
+  // 198 ASCII bytes then a 3-byte character straddling byte 199.
+  const auto cut = makeLogLine(LogLevel::INFO, std::string(198, 'a') + "\xE2\x82\xAC");
+  EXPECT_EQ(cut.length, 198U);
+  EXPECT_TRUE(cut.truncated);
+  // 196 ASCII bytes then the character fits exactly in 199.
+  const auto fits = makeLogLine(LogLevel::INFO, std::string(196, 'a') + "\xE2\x82\xAC");
+  EXPECT_EQ(fits.length, 199U);
+  EXPECT_FALSE(fits.truncated);
 }
 
 TEST(LogLine, LevelLetters)

@@ -32,10 +32,15 @@ LogLine_t makeLogLine(LogLevel level, std::string_view text)
   {
     text.remove_suffix(1);
   }
-  LogLine_t line{.level = level,
-                 .text = {},
-                 .length = std::min(text.size(), LOG_TEXT_MAX),
-                 .truncated = text.size() > LOG_TEXT_MAX};
+  std::size_t keep = std::min(text.size(), LOG_TEXT_MAX);
+  // Never cut a UTF-8 sequence: back off to the code-point boundary before the cut.
+  while (keep < text.size() && keep > 0 &&
+         (static_cast<unsigned char>(text.at(keep)) & 0xC0U) == 0x80U)
+  {
+    --keep;
+  }
+  LogLine_t line{
+      .level = level, .text = {}, .length = keep, .truncated = text.size() > LOG_TEXT_MAX};
   std::copy_n(text.begin(), line.length, line.text.begin());
   return line;
 }
@@ -53,9 +58,8 @@ void LogForwarder::push(const LogLine_t& line)
 
 void LogForwarder::step(LinkState link, LogSink& sink)
 {
-  m_clientPresent = link != LinkState::DISCONNECTED;
   drainSource();
-  if (!m_clientPresent)
+  if (link == LinkState::DISCONNECTED)
   {
     m_head = 0;
     m_count = 0;
@@ -96,7 +100,7 @@ void LogForwarder::drainSource()
 
 void LogForwarder::enqueue(const LogLine_t& line)
 {
-  if (!m_clientPresent || line.level > m_minLevel)
+  if (line.level > m_minLevel)
   {
     return;
   }
