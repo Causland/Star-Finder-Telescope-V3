@@ -29,6 +29,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 use tokio::time::{Instant, sleep, timeout};
 
+/// Serializes Orient across the tests in this binary (see `Rig::orient`).
+static ORIENT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Servo shaft turns per axis turn, on az and el, in the sim's mount and the firmware config.
 const GEAR_RATIO: f64 = 6.0;
 /// The firmware's hold band and settle tolerance on az and el, in axis degrees.
@@ -323,10 +326,18 @@ impl Rig {
     }
 
     /// Runs Orient and calibrates the truth-to-firmware axis offset with the mount still.
+    ///
+    /// Orient runs one test at a time. The spin is the only phase that checks the axes'
+    /// epochs, and the firmware bumps an epoch when two pulse samples are more than 200 ms
+    /// apart, so a sim descheduled while four tests spin at once fails the run. Tracking
+    /// phases still overlap.
     async fn orient(&mut self) -> Oriented {
-        let oriented = orient(&self.session, OrientConfig::default(), |_| {})
-            .await
-            .expect("orient");
+        let oriented = {
+            let _one_at_a_time = ORIENT.lock().await;
+            orient(&self.session, OrientConfig::default(), |_| {})
+                .await
+                .expect("orient")
+        };
         let o = oriented.orientation;
         println!(
             "[{}] oriented: heading {:.3}° (sim {BASE_HEADING_DEG}°), pitch {:.3}° \
