@@ -71,6 +71,14 @@ closing when the simulator exits. They read the simulator path from `TELESCOPE_S
 (default `telescope/build/host/sim/telescope-sim`) and fail, never skip, when it is
 missing.
 
+`ground/ground-ui` has two kinds of tests. The controller is tested headless: its
+jog, stop, track and nudge logic against a scripted session, and the whole app side
+against `telescope-sim` (`ground-ui/tests`, which start the simulator the same way and
+fail, never skip, without it). The pages are tested with `egui_kittest`: each render
+function is driven with a hand-built `Snapshot`, and the test checks the labels shown and
+the intents returned (Stop, arrow-key jogs, Space not pressing a focused button, the log
+filter). No test draws to a real display.
+
 `ground/ground-core/tests/tracker_sim.rs` checks the trajectory tracker the same way,
 with a small config (`step` 0.5 s, `lead` 6 s, `refill_below` 3 s) and paths built from
 the measured angles. Measured angles are held to 4°, not the 3° hold band: the axis holds

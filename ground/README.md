@@ -7,6 +7,7 @@ The laptop side of Star Finder: a Cargo workspace in Rust. See
 | --- | --- |
 | [`proto/`](proto/) | `starfinder-proto`: Rust types generated from [`../proto`](../proto) at build time |
 | [`ground-core/`](ground-core/) | The session with the telescope: command link, idle pings, time sync, telemetry; `Session::track` follows a path with a rolling trajectory |
+| [`ground-ui/`](ground-ui/) | `ground-ui`: the egui app (Overview, Motion, Telemetry, Log) over a controller that owns the session |
 
 ## Prerequisites
 
@@ -19,6 +20,18 @@ The laptop side of Star Finder: a Cargo workspace in Rust. See
   ```sh
   cd telescope && cmake -S host -B build/host -G Ninja && cmake --build build/host --target telescope-sim
   ```
+
+## Running the app
+
+```sh
+cargo run -p ground-ui
+```
+
+The header takes the telescope's address and the telemetry port; **Start simulator** starts
+`telescope-sim` on free ports and fills them in, so the app can be tried without hardware.
+The simulator is found at `TELESCOPE_SIM`, else `telescope/build/host/sim/telescope-sim`;
+build it with the command above. Space stops motion from any page; arrow keys jog on the
+Motion page. A held jog also stops by itself if the UI sends no heartbeat for 250 ms.
 
 ## Checks
 

@@ -3,13 +3,16 @@
 //! the egui thread.
 
 pub mod header;
+pub mod log;
 pub mod motion;
 pub mod overview;
 mod plots;
+pub mod telemetry;
 #[cfg(test)]
 mod tests;
 
 pub use self::header::HeaderState;
+pub use self::log::LogState;
 pub use self::motion::MotionState;
 use crate::controller::{
     ConnectionView, ControllerConfig, ControllerHandle, Intent, LogEntry, LogKind, Snapshot,
@@ -29,15 +32,13 @@ pub enum Page {
     #[default]
     Overview,
     Motion,
-    /// Not in the tab bar yet.
     Telemetry,
-    /// Not in the tab bar yet.
     Log,
 }
 
 impl Page {
     /// The pages in the tab bar.
-    const TABS: [Page; 2] = [Page::Overview, Page::Motion];
+    const TABS: [Page; 4] = [Page::Overview, Page::Motion, Page::Telemetry, Page::Log];
 
     fn title(self) -> &'static str {
         match self {
@@ -61,6 +62,7 @@ pub struct GroundApp {
     page: Page,
     header: HeaderState,
     motion: MotionState,
+    log: LogState,
     focused: bool,
     exit_stop_wait: Duration,
     exiting: Option<Exiting>,
@@ -87,6 +89,7 @@ impl GroundApp {
             page: Page::default(),
             header,
             motion: MotionState::default(),
+            log: LogState::default(),
             focused: true,
             exit_stop_wait: ControllerConfig::default().exit_stop_wait,
             exiting: None,
@@ -160,8 +163,8 @@ impl eframe::App for GroundApp {
         egui::CentralPanel::default().show(ui, |ui| match self.page {
             Page::Overview => intents.extend(overview::show(ui, &snapshot)),
             Page::Motion => intents.extend(motion::show(ui, &snapshot, &mut self.motion)),
-            // Not reachable from the tab bar until these pages are written.
-            Page::Telemetry | Page::Log => {}
+            Page::Telemetry => telemetry::show(ui, &snapshot),
+            Page::Log => intents.extend(log::show(ui, &snapshot, &mut self.log)),
         });
 
         let mut intents = stop_wins(intents);

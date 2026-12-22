@@ -1,11 +1,17 @@
 //! Smoke tests of the pages: each render function is driven with a hand-built snapshot and
 //! the intents it returns are collected.
 
-use super::{HeaderState, MotionState, header, motion, overview, stop_wins};
-use crate::controller::{Dir, Intent, Snapshot};
+use super::log::LogState;
+use super::{HeaderState, MotionState, header, log, motion, overview, stop_wins, telemetry};
+use crate::controller::{ConnectionView, Counters, Dir, Intent, LogEntry, LogKind, Snapshot};
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use starfinder_proto::{
+    AxisState, FaultReason, GpsFix, ImuState, Mode, SystemState, Telemetry, TrajectoryState,
+    fault_reason,
+};
+use std::time::{Duration, UNIX_EPOCH};
 
 /// What a test harness keeps between frames: the page's own state and every intent it
 /// returned so far.
@@ -302,4 +308,201 @@ fn mouse_held_jog_is_ignored_while_the_window_is_unfocused() {
         "{:?}",
         harness.state().intents
     );
+}
+
+fn full_telemetry() -> Telemetry {
+    let axis = |angle: f32| AxisState {
+        angle_deg: angle,
+        setpoint_deg: Some(angle + 1.0),
+        output_pulse_us: Some(1600),
+        feedback_ok: true,
+        ..AxisState::default()
+    };
+    let mut telemetry = Telemetry {
+        az: Some(axis(10.0)),
+        el: Some(axis(20.0)),
+        focus: Some(axis(30.0)),
+        horizon_limited: true,
+        fault: Some(FaultReason {
+            kind: fault_reason::Kind::FeedbackLost as i32,
+            axis: starfinder_proto::Axis::Az as i32,
+        }),
+        trajectory: Some(TrajectoryState {
+            trajectory_id: 7,
+            points_buffered: 12,
+            index: 3,
+            time_to_end_us: 4_000_000,
+        }),
+        gps: Some(GpsFix {
+            lat_deg: 51.5,
+            lon_deg: -0.25,
+            alt_m: 35.0,
+            utc_unix_ms: 0,
+            age_us: 2_000_000,
+        }),
+        imu: Some(ImuState {
+            tube_elevation_deg: 44.5,
+            plausible: true,
+            ..ImuState::default()
+        }),
+        system: Some(SystemState {
+            firmware_version: "fw-1.2.3".into(),
+            free_heap_bytes: 123 * 1024,
+            ..SystemState::default()
+        }),
+        ..Telemetry::default()
+    };
+    telemetry.set_mode(Mode::Fault);
+    telemetry
+}
+
+fn connected(telemetry: Option<Telemetry>) -> Snapshot {
+    Snapshot {
+        connection: ConnectionView::Connected {
+            telescope: "127.0.0.1:8000".parse().unwrap(),
+        },
+        telemetry,
+        counters: Counters {
+            telemetry_count: 11,
+            decode_errors: 2,
+            receive_errors: 3,
+            out_of_order: 4,
+            clock_resets: 5,
+        },
+        ..Snapshot::default()
+    }
+}
+
+fn telemetry_harness(snapshot: Snapshot) -> Harness<'static> {
+    Harness::builder()
+        .with_size([1200.0, 800.0])
+        .build_ui(move |ui| telemetry::show(ui, &snapshot))
+}
+
+#[test]
+fn telemetry_page_lists_every_field() {
+    let mut harness = telemetry_harness(connected(Some(full_telemetry())));
+    harness.run();
+    for label in [
+        "mode",
+        "fault",
+        "horizon limited",
+        "az angle",
+        "az setpoint",
+        "az pulse",
+        "az feedback",
+        "az limits",
+        "el angle",
+        "el setpoint",
+        "el pulse",
+        "el feedback",
+        "el limits",
+        "focus angle",
+        "focus setpoint",
+        "focus pulse",
+        "focus feedback",
+        "focus limits",
+        "trajectory id",
+        "trajectory buffered",
+        "trajectory index",
+        "trajectory time to end",
+        "GPS latitude",
+        "GPS longitude",
+        "GPS altitude",
+        "GPS fix age",
+        "IMU elevation",
+        "IMU plausible",
+        "firmware",
+        "free heap",
+        "telemetry count",
+        "decode errors",
+        "receive errors",
+        "out of order",
+        "clock resets",
+    ] {
+        harness.get_by_label(label);
+    }
+    harness.get_by_label("FAULT");
+    harness.get_by_label("fw-1.2.3");
+    harness.get_by_label("123 kB");
+    harness.get_by_label("11");
+}
+
+#[test]
+fn gps_absent_is_shown() {
+    let mut telemetry = full_telemetry();
+    telemetry.gps = None;
+    let mut harness = telemetry_harness(connected(Some(telemetry)));
+    harness.run();
+    harness.get_by_label("no fix");
+}
+
+#[test]
+fn telemetry_page_renders_without_telemetry() {
+    let mut harness = telemetry_harness(Snapshot::default());
+    harness.run();
+    harness.get_by_label("mode");
+}
+
+fn entry(kind: LogKind, text: &str, secs: u64) -> LogEntry {
+    LogEntry {
+        at: UNIX_EPOCH + Duration::from_secs(secs),
+        kind,
+        text: text.into(),
+    }
+}
+
+fn log_snapshot() -> Snapshot {
+    Snapshot {
+        log: vec![
+            entry(LogKind::Info, "info-one", 1),
+            entry(LogKind::Rejected, "rejected-one", 2),
+            entry(LogKind::Command, "command-one", 3),
+            entry(LogKind::Rejected, "rejected-two", 4),
+        ],
+        ..Snapshot::default()
+    }
+}
+
+fn log_harness(filter: Option<LogKind>) -> Harness<'static, Collected<LogState>> {
+    let snapshot = log_snapshot();
+    Harness::builder()
+        .with_size([1200.0, 800.0])
+        .build_ui_state(
+            move |ui, collected: &mut Collected<LogState>| {
+                let intents = log::show(ui, &snapshot, &mut collected.state);
+                collected.intents.extend(intents);
+            },
+            Collected::new(LogState { filter }),
+        )
+}
+
+#[test]
+fn log_filter_hides_other_kinds() {
+    let mut harness = log_harness(Some(LogKind::Rejected));
+    harness.run();
+    harness.get_by_label("rejected-one");
+    harness.get_by_label("rejected-two");
+    assert!(harness.query_by_label("info-one").is_none());
+    assert!(harness.query_by_label("command-one").is_none());
+}
+
+#[test]
+fn log_without_filter_shows_everything() {
+    let mut harness = log_harness(None);
+    harness.run();
+    for text in ["info-one", "rejected-one", "command-one", "rejected-two"] {
+        harness.get_by_label(text);
+    }
+}
+
+#[test]
+fn log_filter_button_selects_kind() {
+    let mut harness = log_harness(None);
+    harness.run();
+    harness.get_by_label("Command").click();
+    harness.run();
+    assert_eq!(harness.state().state.filter, Some(LogKind::Command));
+    assert!(harness.query_by_label("info-one").is_none());
+    harness.get_by_label("command-one");
 }

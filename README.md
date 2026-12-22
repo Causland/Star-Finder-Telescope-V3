@@ -15,7 +15,8 @@ loop, command dispatcher, link, telemetry, IMU, config store, GPS) is implemente
 host-tested, and runs on hardware through bench apps and the firmware composition root.
 Camera, log forwarding, and OTA are not built yet. The ground station has its first
 slice: a `ground-core` session (link, time sync, telemetry, manual moves) tested against
-the simulator; its UI and the hardware are planned.
+the simulator, and an egui app on top of it (jogs, go-to, test tracks, telemetry and log
+pages) that can start the simulator itself; the hardware is not tried yet.
 
 ## Repository
 
@@ -23,7 +24,7 @@ the simulator; its UI and the hardware are planned.
 | --- | --- |
 | [`telescope/`](telescope/) | ESP32 firmware (ESP-IDF, C++26) and its host build: unit tests, simulator |
 | [`docs/architecture/`](docs/architecture/) | Architecture, decision log, diagrams |
-| [`ground/`](ground/) | Ground station, Rust: `ground-core` session and generated protocol types (egui UI planned) |
+| [`ground/`](ground/) | Ground station, Rust: `ground-core` session and generated protocol types egui app `ground-ui` |
 | [`proto/`](proto/) | Protobuf messages shared by telescope and ground station |
 | `hardware/` | Mount CAD, wiring, BOM (planned) |
 
