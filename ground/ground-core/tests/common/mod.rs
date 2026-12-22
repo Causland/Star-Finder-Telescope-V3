@@ -5,24 +5,128 @@ use std::io::{BufRead, BufReader};
 use std::net::{SocketAddr, UdpSocket};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 use tokio::sync::watch;
 
 const BUILD_HINT: &str = "build it with `cd telescope && cmake --build build/host --target telescope-sim`, or set TELESCOPE_SIM";
 
+/// What a simulator starts with besides its defaults.
+#[derive(Clone, Debug, Default)]
+pub struct SimOptions {
+    /// The scenario file's contents (`telescope/host/sim/src/scenario.cpp`); none for the
+    /// defaults.
+    pub scenario: Option<String>,
+    /// The settings file's contents: a protobuf-encoded `Config`, as the firmware saves it
+    /// (`telescope/host/sim/src/file_settings_store.cpp`); none for nothing stored.
+    pub settings: Option<Vec<u8>>,
+}
+
+/// One truth datagram (`telescope/host/sim/include/sim/truth_publisher.hpp`).
+#[allow(dead_code)] // Not every test binary reads the truth.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SimTruth {
+    /// Telescope time, in µs: the clock telemetry is stamped with.
+    pub t_us: u64,
+    /// True azimuth of the tube's sky end, clockwise from true north, in degrees.
+    pub tube_az_deg: f64,
+    /// True elevation of the tube, in degrees.
+    pub tube_el_deg: f64,
+    pub gps_fix: bool,
+    /// True azimuth axis angle, in degrees.
+    pub az_axis_deg: f64,
+    /// True elevation axis angle, in degrees.
+    pub el_axis_deg: f64,
+}
+
+impl SimTruth {
+    /// Parses the datagram's JSON; `None` if a field is missing or null.
+    fn parse(json: &str) -> Option<SimTruth> {
+        let az = object(json, "az")?;
+        let el = object(json, "el")?;
+        Some(SimTruth {
+            t_us: value(json, "t_us")?.parse().ok()?,
+            tube_az_deg: value(json, "tube_az_deg")?.parse().ok()?,
+            tube_el_deg: value(json, "tube_el_deg")?.parse().ok()?,
+            gps_fix: value(json, "gps_fix")? == "true",
+            az_axis_deg: value(az, "axis_deg")?.parse().ok()?,
+            el_axis_deg: value(el, "axis_deg")?.parse().ok()?,
+        })
+    }
+}
+
+/// The first `"key":value` scalar in `json` (no nesting is crossed for the value itself).
+fn value<'a>(json: &'a str, key: &str) -> Option<&'a str> {
+    let start = json.find(&format!("\"{key}\":"))? + key.len() + 3;
+    let rest = &json[start..];
+    let end = rest.find([',', '}'])?;
+    Some(rest[..end].trim())
+}
+
+/// The text of the `"key":{...}` object in `json` (the truth's axis objects hold no objects).
+fn object<'a>(json: &'a str, key: &str) -> Option<&'a str> {
+    let start = json.find(&format!("\"{key}\":{{"))? + key.len() + 3;
+    let rest = &json[start..];
+    Some(&rest[..=rest.find('}')?])
+}
+
+/// Keeps the latest truth datagram, read on a thread of its own.
+struct TruthReader {
+    latest: Arc<Mutex<Option<SimTruth>>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl TruthReader {
+    fn start(socket: UdpSocket) -> TruthReader {
+        let latest = Arc::new(Mutex::new(None));
+        let stop = Arc::new(AtomicBool::new(false));
+        socket
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let (latest_w, stop_r) = (latest.clone(), stop.clone());
+        std::thread::spawn(move || {
+            let mut buffer = [0u8; 2048];
+            while !stop_r.load(Ordering::Relaxed) {
+                let Ok(n) = socket.recv(&mut buffer) else {
+                    continue;
+                };
+                let parsed = std::str::from_utf8(&buffer[..n])
+                    .ok()
+                    .and_then(SimTruth::parse);
+                if let Some(truth) = parsed {
+                    *latest_w.lock().unwrap() = Some(truth);
+                }
+            }
+        });
+        TruthReader { latest, stop }
+    }
+}
+
+impl Drop for TruthReader {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
 /// A running simulator on free ports; killed when dropped.
 pub struct SimProcess {
     pub command: SocketAddr,
     child: Child,
-    _settings: tempfile::TempDir,
-    _truth: UdpSocket,
+    _files: tempfile::TempDir,
+    truth: TruthReader,
 }
 
 impl SimProcess {
-    /// Starts the simulator and returns it with the bound telemetry socket it sends to.
-    /// Panics (never skips) when the binary is missing.
+    /// Starts the simulator with its defaults and returns it with the bound telemetry socket
+    /// it sends to. Panics (never skips) when the binary is missing.
+    #[allow(dead_code)] // Not every test binary uses the defaults.
     pub fn start() -> (SimProcess, UdpSocket) {
+        Self::start_with(SimOptions::default())
+    }
+
+    /// [`SimProcess::start`] with a scenario and stored settings.
+    pub fn start_with(options: SimOptions) -> (SimProcess, UdpSocket) {
         let binary = std::env::var_os("TELESCOPE_SIM")
             .map(PathBuf::from)
             .unwrap_or_else(|| {
@@ -39,8 +143,18 @@ impl SimProcess {
 
         let telemetry = UdpSocket::bind("127.0.0.1:0").unwrap();
         let truth = UdpSocket::bind("127.0.0.1:0").unwrap();
-        let settings = tempfile::tempdir().unwrap();
-        let mut child = Command::new(&binary)
+        let files = tempfile::tempdir().unwrap();
+        let settings_path = files.path().join("settings.bin");
+        if let Some(settings) = &options.settings {
+            std::fs::write(&settings_path, settings).unwrap();
+        }
+        let mut command = Command::new(&binary);
+        if let Some(scenario) = &options.scenario {
+            let scenario_path = files.path().join("scenario.ini");
+            std::fs::write(&scenario_path, scenario).unwrap();
+            command.arg("--scenario").arg(scenario_path);
+        }
+        let mut child = command
             .arg("--port")
             .arg("0")
             .arg("--telemetry-port")
@@ -48,7 +162,7 @@ impl SimProcess {
             .arg("--truth-port")
             .arg(truth.local_addr().unwrap().port().to_string())
             .arg("--settings")
-            .arg(settings.path().join("settings.txt"))
+            .arg(&settings_path)
             // Kept open: the simulator reads scenario events and fault commands from it.
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -77,10 +191,16 @@ impl SimProcess {
         let sim = SimProcess {
             command: SocketAddr::from(([127, 0, 0, 1], port)),
             child,
-            _settings: settings,
-            _truth: truth,
+            _files: files,
+            truth: TruthReader::start(truth),
         };
         (sim, telemetry)
+    }
+
+    /// The latest truth datagram, if one has arrived; does not wait.
+    #[allow(dead_code)] // Not every test binary reads the truth.
+    pub fn truth(&self) -> Option<SimTruth> {
+        *self.truth.latest.lock().unwrap()
     }
 
     pub fn kill(&mut self) {
