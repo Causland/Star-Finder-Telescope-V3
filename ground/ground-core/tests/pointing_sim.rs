@@ -281,6 +281,7 @@ impl Rig {
         let site = choose_site(eph.as_ref(), need);
         let (sim, telemetry) = SimProcess::start_with(SimOptions {
             scenario: Some(scenario(&site.observer)),
+            telemetry_port: None,
             settings: Some(settings()),
         });
         let session = Session::connect(SessionConfig {

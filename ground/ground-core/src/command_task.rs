@@ -3,10 +3,13 @@
 //! link drops it redials, keeping the session, its time sync and its telemetry task.
 
 use crate::framing::{encode_request, read_response};
-use crate::session::{HelloInfo, LinkState, Reconnect, SessionError, SessionState, check_rejected};
-use crate::time_sync::{DEFAULT_WINDOW, Sample, TimeSync};
+use crate::session::{
+    HelloInfo, LinkState, PendingStop, Reconnect, SessionError, SessionState, check_rejected,
+};
+use crate::time_sync::{DEFAULT_WINDOW, Sample, TimeSync, rebooted_across};
 use starfinder_proto::{
-    Hello, HelloReply, Ping, ProtocolVersion, Request, Response, request, response,
+    Hello, HelloReply, ManualMove, Ping, ProtocolVersion, Request, Response, TrajectoryAbort,
+    manual_move, request, response,
 };
 use std::future::Future;
 use std::net::SocketAddr;
@@ -48,6 +51,11 @@ pub(crate) struct CommandTask {
     reconnect_period: Duration,
     state: watch::Sender<SessionState>,
     time_sync: TimeSync,
+    /// The latest time sync sample: the last before a drop when a reconnect begins.
+    last_sample: Option<Sample>,
+    pending_stop: PendingStop,
+    /// A stop was pending when the link came back: sent before anything else.
+    stop_first: bool,
     last_exchange: Instant,
     stop_on_close: Option<JoinHandle<()>>,
 }
@@ -60,6 +68,7 @@ impl CommandTask {
         request_timeout: Duration,
         reconnect_period: Duration,
         state: watch::Sender<SessionState>,
+        pending_stop: PendingStop,
     ) -> Self {
         CommandTask {
             stream: Some(stream),
@@ -69,6 +78,9 @@ impl CommandTask {
             reconnect_period,
             state,
             time_sync: TimeSync::new(DEFAULT_WINDOW),
+            last_sample: None,
+            pending_stop,
+            stop_first: false,
             last_exchange: Instant::now(),
             stop_on_close: None,
         }
@@ -110,6 +122,7 @@ impl CommandTask {
             telescope_us: response.telescope_time_us,
         };
         self.time_sync.record(sample);
+        self.last_sample = Some(sample);
         let (estimate, resets) = (self.time_sync.estimate(), self.time_sync.resets());
         self.state.send_modify(|state| {
             state.time_sync = estimate;
@@ -171,6 +184,14 @@ impl CommandTask {
     /// The connected phase: serves commands and idle pings until the link drops or the
     /// session ends.
     async fn serve(&mut self, commands: &mut mpsc::Receiver<Envelope>, shutdown: &Notify) -> Ended {
+        if self.stop_first {
+            self.stop_first = false;
+            if let Err(error) = self.send_stop().await {
+                // Still wanted: the next reconnect sends it.
+                *self.pending_stop.lock() = true;
+                return Ended::Lost(format!("stop after reconnecting failed: {error}"));
+            }
+        }
         loop {
             let idle_deadline = tokio::time::Instant::from_std(self.last_exchange + self.idle_ping);
             tokio::select! {
@@ -206,6 +227,18 @@ impl CommandTask {
         }
     }
 
+    /// `TrajectoryAbort`, then a manual stop: the abort is accepted in every mode and
+    /// the stop ends a manual move. A rejection is no failure; only the link can fail.
+    async fn send_stop(&mut self) -> Result<(), SessionError> {
+        self.exchange(request::Command::TrajectoryAbort(TrajectoryAbort {}))
+            .await?;
+        self.exchange(request::Command::ManualMove(ManualMove {
+            r#move: Some(manual_move::Move::Stop(manual_move::Stop {})),
+        }))
+        .await?;
+        Ok(())
+    }
+
     /// Redials until connected. Returns `None` once connected again, or the reason the
     /// session must close (shutdown, every `Session` dropped, or a protocol mismatch).
     /// Requests that arrive meanwhile fail at once with `Reconnecting`.
@@ -220,6 +253,8 @@ impl CommandTask {
         let since = SystemTime::now();
         let down = Instant::now();
         let mut attempts = 0u32;
+        let before = self.last_sample;
+        let resets_before = self.time_sync.resets();
         loop {
             attempts += 1;
             self.state.send_modify(|state| {
@@ -237,6 +272,22 @@ impl CommandTask {
             match outcome {
                 Ok(hello) => {
                     let down_for = down.elapsed();
+                    // The `Hello` exchange recorded a sample. The clock going backwards
+                    // already cleared the window; a clock that is higher than before but
+                    // short of the laptop's advance is cleared here.
+                    let after = self.last_sample;
+                    let mut rebooted = self.time_sync.resets() != resets_before;
+                    if let (Some(before), Some(after)) = (&before, after)
+                        && !rebooted
+                        && rebooted_across(before, &after)
+                    {
+                        self.time_sync.restart(after);
+                        rebooted = true;
+                    }
+                    let (estimate, resets) = (self.time_sync.estimate(), self.time_sync.resets());
+                    // Taken and published as one step under the lock.
+                    let mut pending = self.pending_stop.lock();
+                    self.stop_first = std::mem::take(&mut *pending);
                     self.state.send_modify(|state| {
                         state.link = LinkState::Connected;
                         state.hello = HelloInfo {
@@ -244,11 +295,15 @@ impl CommandTask {
                             firmware_version: hello.firmware_version,
                         };
                         state.reconnects += 1;
-                        state.last_reconnect = Some(Reconnect {
-                            down_for,
-                            rebooted: false,
-                        });
+                        state.last_reconnect = Some(Reconnect { down_for, rebooted });
+                        if rebooted {
+                            state.time_sync = estimate;
+                            state.clock_resets = resets;
+                            state.telemetry = None;
+                            state.telemetry_after_reboot = estimate;
+                        }
                     });
+                    drop(pending);
                     return None;
                 }
                 Err(DialError::Fatal(error)) => return Some(error.to_string()),

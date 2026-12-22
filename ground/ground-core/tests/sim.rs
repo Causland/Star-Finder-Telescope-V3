@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{SimProcess, wait_for};
+use common::{SimOptions, SimProcess, wait_for};
 use ground_core::session::{
     LinkState, Session, SessionConfig, SessionError, SessionState, TelemetryBind,
 };
@@ -236,6 +236,50 @@ async fn severed_link_reconnects_and_telemetry_continues() {
         .request(request::Command::Ping(Ping {}))
         .await
         .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restarted_sim_is_detected_as_rebooted() {
+    let (mut sim, telemetry) = SimProcess::start();
+    let telemetry_port = telemetry.local_addr().unwrap().port();
+    let relay = Relay::start(sim.command).await;
+    let session = Session::connect(SessionConfig {
+        telescope: relay.addr(),
+        telemetry: TelemetryBind::Socket(telemetry),
+        ..SessionConfig::default()
+    })
+    .await
+    .expect("connect through the relay");
+    wait_for(&mut session.state(), Duration::from_secs(2), |s| {
+        s.telemetry_count >= 3
+    })
+    .await;
+    // Let the first sim's clock run past the reboot tolerance.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    relay.refuse(true);
+    sim.kill();
+    relay.sever();
+    wait_for(&mut session.state(), Duration::from_secs(5), |s| {
+        matches!(s.link, LinkState::Reconnecting { .. })
+    })
+    .await;
+    let resets = session.state().borrow().clock_resets;
+    let restarted = SimProcess::restart_to(SimOptions {
+        telemetry_port: Some(telemetry_port),
+        ..SimOptions::default()
+    });
+    relay.set_upstream(restarted.command);
+    relay.refuse(false);
+    let state = wait_for(&mut session.state(), Duration::from_secs(10), |s| {
+        s.link == LinkState::Connected
+    })
+    .await;
+    assert!(state.last_reconnect.unwrap().rebooted, "{state:#?}");
+    assert_eq!(state.clock_resets, resets + 1);
+    wait_for(&mut session.state(), Duration::from_secs(5), |s| {
+        s.telemetry.is_some()
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

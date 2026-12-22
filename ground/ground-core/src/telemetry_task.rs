@@ -76,6 +76,17 @@ pub(crate) fn apply(
         state.telemetry_decode_errors += 1;
         return true;
     };
+    if let Some(boot) = &state.telemetry_after_reboot {
+        let ceiling = boot
+            .to_telescope_us(received)
+            .saturating_add(REORDER_WINDOW_US);
+        if message.telescope_time_us > ceiling {
+            // From before the drop: the telescope has since restarted.
+            state.telemetry_out_of_order += 1;
+            return true;
+        }
+        state.telemetry_after_reboot = None;
+    }
     if let Some(latest) = &state.telemetry {
         let held = latest.message.telescope_time_us;
         let behind = held.saturating_sub(message.telescope_time_us);

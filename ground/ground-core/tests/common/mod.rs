@@ -21,6 +21,10 @@ pub struct SimOptions {
     /// The settings file's contents: a protobuf-encoded `Config`, as the firmware saves it
     /// (`telescope/host/sim/src/file_settings_store.cpp`); none for nothing stored.
     pub settings: Option<Vec<u8>>,
+    /// Send telemetry to this existing port instead of a socket of its own: a restarted
+    /// simulator reaches the session that is already bound there (see
+    /// [`SimProcess::restart_to`]).
+    pub telemetry_port: Option<u16>,
 }
 
 /// One truth datagram (`telescope/host/sim/include/sim/truth_publisher.hpp`).
@@ -127,6 +131,24 @@ impl SimProcess {
 
     /// [`SimProcess::start`] with a scenario and stored settings.
     pub fn start_with(options: SimOptions) -> (SimProcess, UdpSocket) {
+        assert!(
+            options.telemetry_port.is_none(),
+            "a telemetry port is for restart_to"
+        );
+        let telemetry = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let sim = Self::launch(options, telemetry.local_addr().unwrap().port());
+        (sim, telemetry)
+    }
+
+    /// Starts a simulator that sends telemetry to `options.telemetry_port`, a port someone
+    /// else holds; a fresh boot of the telescope the session already talks to.
+    #[allow(dead_code)] // Only the restart test uses it.
+    pub fn restart_to(options: SimOptions) -> SimProcess {
+        let port = options.telemetry_port.expect("restart_to needs a port");
+        Self::launch(options, port)
+    }
+
+    fn launch(options: SimOptions, telemetry_port: u16) -> SimProcess {
         let binary = std::env::var_os("TELESCOPE_SIM")
             .map(PathBuf::from)
             .unwrap_or_else(|| {
@@ -141,7 +163,6 @@ impl SimProcess {
             binary.display()
         );
 
-        let telemetry = UdpSocket::bind("127.0.0.1:0").unwrap();
         let truth = UdpSocket::bind("127.0.0.1:0").unwrap();
         let files = tempfile::tempdir().unwrap();
         let settings_path = files.path().join("settings.bin");
@@ -158,7 +179,7 @@ impl SimProcess {
             .arg("--port")
             .arg("0")
             .arg("--telemetry-port")
-            .arg(telemetry.local_addr().unwrap().port().to_string())
+            .arg(telemetry_port.to_string())
             .arg("--truth-port")
             .arg(truth.local_addr().unwrap().port().to_string())
             .arg("--settings")
@@ -188,13 +209,12 @@ impl SimProcess {
                 panic!("telescope-sim did not report its port within 10 s");
             }
         };
-        let sim = SimProcess {
+        SimProcess {
             command: SocketAddr::from(([127, 0, 0, 1], port)),
             child,
             _files: files,
             truth: TruthReader::start(truth),
-        };
-        (sim, telemetry)
+        }
     }
 
     /// The latest truth datagram, if one has arrived; does not wait.
