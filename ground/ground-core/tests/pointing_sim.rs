@@ -435,6 +435,42 @@ impl Rig {
         bodies
     }
 
+    /// The catalog star to go to after the body leg: reachable with the telescope's own limits
+    /// for `STAY_UP`, at or below `MAX_TARGET_EL_DEG` over `STAY_UP`, and whose 10 min plan passes
+    /// `check_plan` now; the highest first. Never skips: panics with the candidates if none.
+    async fn star_target(&self, oriented: &Oriented) -> Target {
+        let limits = fetch_limits(&self.session).await.expect("limits");
+        let now = SystemTime::now();
+        let current = self.latest().measured.az_deg;
+        let observer = &self.site.observer;
+        let mut stars: Vec<(Target, f64)> = Target::stars()
+            .filter(|&star| {
+                plan_end(self.eph.as_ref(), star, observer, now, &limits)
+                    .is_none_or(|end| end > now + STAY_UP)
+            })
+            .filter(|&star| {
+                (0..=STAY_UP.as_secs() / 60).all(|minute| {
+                    let t = now + Duration::from_secs(minute * 60);
+                    self.eph.apparent(star, t, observer).el_deg <= MAX_TARGET_EL_DEG
+                })
+            })
+            .filter(|&star| {
+                let path = self.path(star, oriented, AxisOffset::default(), now, current, None);
+                path.sky(now).el_deg >= limits.horizon_limit_deg + ELEVATION_MARGIN_DEG
+                    && check_plan(&path, now, PLAN_WINDOW, &limits).is_ok()
+            })
+            .map(|star| (star, self.eph.apparent(star, now, observer).el_deg))
+            .collect();
+        stars.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let report: Vec<_> = stars
+            .iter()
+            .map(|(star, el)| format!("{} el {el:.1}°", star.name()))
+            .collect();
+        println!("[{}] star candidates: {report:?}", self.elapsed());
+        assert!(!stars.is_empty(), "no reachable star with a passing plan");
+        stars[0].0
+    }
+
     fn path(
         &self,
         target: Target,
@@ -784,6 +820,39 @@ async fn sync_then_another_target_is_within_half_a_degree() {
         stats.planned_max_deg,
         target.name()
     );
+    tracker.stop().await.unwrap();
+    // Telemetry still showing Trajectory would refuse the next track.
+    wait_for(&mut rig.session.state(), Duration::from_secs(2), |s| {
+        s.telemetry
+            .as_ref()
+            .is_some_and(|t| t.message.mode() == Mode::Hold)
+    })
+    .await;
+
+    let star = rig.star_target(&oriented).await;
+    let (_path, tracker) = rig.go_to(star, &oriented, sync).await;
+    let samples = rig.sample(star, Duration::from_secs(30)).await;
+    let stats = Stats::of(&samples);
+    println!(
+        "[{}] after sync, star {}: {stats:?}",
+        rig.elapsed(),
+        star.name()
+    );
+    assert!(
+        stats.planned_max_deg < SYNC_TOLERANCE_DEG,
+        "planned pointing {:.3}° from star {}",
+        stats.planned_max_deg,
+        star.name()
+    );
+    for p in &samples {
+        let truth = separation_deg(p.truth, p.target);
+        assert!(
+            truth < SYNC_TOLERANCE_DEG + FOLLOW_MAX_DEG,
+            "truth {truth:.3}° from star {} exceeds {SYNC_TOLERANCE_DEG}° + following band \
+             {FOLLOW_MAX_DEG}°",
+            star.name()
+        );
+    }
     tracker.stop().await.unwrap();
 }
 
