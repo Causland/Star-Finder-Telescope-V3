@@ -164,6 +164,8 @@ impl eframe::App for GroundApp {
             Page::Telemetry | Page::Log => {}
         });
 
+        let mut intents = stop_wins(intents);
+
         // The controller's jog watchdog stops a rate jog when no intent arrives for a
         // while: keep drawing, and saying so, while one is held.
         if !snapshot.jog.held.is_empty() || self.motion.holding() {
@@ -182,15 +184,6 @@ impl eframe::App for GroundApp {
         storage.set_string(TELESCOPE_KEY, self.header.telescope.clone());
         storage.set_string(TELEMETRY_KEY, self.header.telemetry.clone());
     }
-}
-
-/// The key went down this frame (a repeat does not count).
-fn pressed_once(ui: &egui::Ui, key: egui::Key) -> bool {
-    ui.input(|i| {
-        i.events.iter().any(|event| {
-            matches!(event, egui::Event::Key { key: k, pressed: true, repeat: false, .. } if *k == key)
-        })
-    })
 }
 
 /// Telemetry values are live only while connected; the snapshot keeps the last ones after.
@@ -336,4 +329,21 @@ fn log_line(ui: &mut egui::Ui, entry: &LogEntry) {
         ui.label(RichText::new(time).monospace().weak());
         ui.label(RichText::new(&entry.text).color(log_color(entry.kind)));
     });
+}
+
+/// In a frame with a Stop, only the Stop and what releases a jog go out: a move from the
+/// same frame (a focused button pressed by the Stop key, say) must not follow the stop.
+fn stop_wins(intents: Vec<Intent>) -> Vec<Intent> {
+    if !intents.iter().any(|intent| matches!(intent, Intent::Stop)) {
+        return intents;
+    }
+    intents
+        .into_iter()
+        .filter(|intent| {
+            matches!(
+                intent,
+                Intent::Stop | Intent::JogReleased(_) | Intent::FocusLost | Intent::PageChanged
+            )
+        })
+        .collect()
 }

@@ -1,7 +1,7 @@
 //! Smoke tests of the pages: each render function is driven with a hand-built snapshot and
 //! the intents it returns are collected.
 
-use super::{HeaderState, MotionState, header, motion, overview};
+use super::{HeaderState, MotionState, header, motion, overview, stop_wins};
 use crate::controller::{Dir, Intent, Snapshot};
 use eframe::egui;
 use egui_kittest::Harness;
@@ -161,4 +161,145 @@ fn plots_draw_series_with_gaps() {
             overview::show(ui, &snapshot);
         });
     harness.run();
+}
+
+/// The header and the Motion page in one frame, as the window draws them.
+fn window_harness(snapshot: Snapshot) -> Harness<'static, Collected<(HeaderState, MotionState)>> {
+    Harness::builder()
+        .with_size([1200.0, 900.0])
+        .build_ui_state(
+            move |ui, collected: &mut Collected<(HeaderState, MotionState)>| {
+                let (header_state, motion_state) = &mut collected.state;
+                let mut intents = header::show(ui, &snapshot, header_state);
+                intents.extend(motion::show(ui, &snapshot, motion_state));
+                collected.intents.extend(intents);
+            },
+            Collected::new((HeaderState::default(), MotionState::default())),
+        )
+}
+
+#[test]
+fn space_stops_without_pressing_the_focused_button() {
+    let mut harness = window_harness(Snapshot::default());
+    harness.run();
+    harness.get_by_label("Go").focus();
+    harness.run();
+    assert!(harness.get_by_label("Go").is_focused());
+    harness.key_press(egui::Key::Space);
+    harness.run();
+    let intents = &harness.state().intents;
+    assert!(
+        intents.iter().any(|intent| matches!(intent, Intent::Stop)),
+        "{intents:?}"
+    );
+    assert!(
+        !intents
+            .iter()
+            .any(|intent| matches!(intent, Intent::GoTo { .. })),
+        "{intents:?}"
+    );
+}
+
+#[test]
+fn jogging_with_arrow_keys_does_not_move_widget_focus() {
+    let mut harness = motion_harness(Snapshot::default());
+    harness.run();
+    harness.get_by_label("Go").focus();
+    harness.run();
+    harness.key_press(egui::Key::ArrowUp);
+    harness.run();
+    // No widget keeps (or gains) keyboard focus, so a later Space presses nothing.
+    let focused = harness.ctx.memory(|m| m.focused());
+    assert_eq!(focused, None);
+}
+
+#[test]
+fn stop_drops_moves_of_the_same_frame() {
+    let intents = stop_wins(vec![
+        Intent::JogReleased(Dir::AzPlus),
+        Intent::Stop,
+        Intent::GoTo {
+            az_deg: 1.0,
+            el_deg: 2.0,
+        },
+        Intent::Step(Dir::ElPlus),
+        Intent::JogPressed(Dir::ElMinus),
+        Intent::FocusLost,
+    ]);
+    assert!(
+        matches!(
+            intents.as_slice(),
+            [
+                Intent::JogReleased(Dir::AzPlus),
+                Intent::Stop,
+                Intent::FocusLost
+            ]
+        ),
+        "{intents:?}"
+    );
+    // Without a stop, nothing is dropped.
+    assert_eq!(stop_wins(vec![Intent::Step(Dir::ElPlus)]).len(), 1);
+}
+
+fn pointer_button(harness: &Harness<'_, Collected<MotionState>>, label: &str, pressed: bool) {
+    let pos = harness.get_by_label(label).rect().center();
+    harness.event(egui::Event::PointerMoved(pos));
+    harness.event(egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    });
+}
+
+fn presses(intents: &[Intent]) -> usize {
+    intents
+        .iter()
+        .filter(|intent| matches!(intent, Intent::JogPressed(Dir::AzPlus)))
+        .count()
+}
+
+#[test]
+fn mouse_held_jog_is_not_pressed_again_after_focus_loss() {
+    let mut harness = motion_harness(Snapshot::default());
+    harness.run();
+    pointer_button(&harness, "az +", true);
+    harness.run();
+    assert_eq!(presses(&harness.state().intents), 1);
+    // What the window does on FocusLost or a page change; the button stays down.
+    harness.state_mut().state.forget_held();
+    harness.run();
+    harness.run();
+    assert_eq!(
+        presses(&harness.state().intents),
+        1,
+        "{:?}",
+        harness.state().intents
+    );
+    // Once the pointer is up, a new press jogs again.
+    pointer_button(&harness, "az +", false);
+    harness.run();
+    pointer_button(&harness, "az +", true);
+    harness.run();
+    assert_eq!(presses(&harness.state().intents), 2);
+}
+
+#[test]
+fn mouse_held_jog_is_ignored_while_the_window_is_unfocused() {
+    let mut harness = motion_harness(Snapshot::default());
+    harness.run();
+    harness
+        .input_mut()
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .focused = Some(false);
+    pointer_button(&harness, "az +", true);
+    harness.run();
+    assert_eq!(
+        presses(&harness.state().intents),
+        0,
+        "{:?}",
+        harness.state().intents
+    );
 }

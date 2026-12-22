@@ -22,6 +22,10 @@ pub struct MotionState {
     buttons: Vec<Dir>,
     /// Directions sent as `JogPressed` and not yet released.
     sent: Vec<Dir>,
+    /// Set when the held jog was forgotten (focus loss, page change): pointer-held jog
+    /// buttons are ignored until every pointer button is up, as the button may still
+    /// read as held.
+    buttons_latched: bool,
     goto_az: f64,
     goto_el: f64,
     sweep_az_dps: f64,
@@ -41,6 +45,7 @@ impl Default for MotionState {
             keys: Vec::new(),
             buttons: Vec::new(),
             sent: Vec::new(),
+            buttons_latched: false,
             goto_az: 0.0,
             goto_el: 45.0,
             sweep_az_dps: 0.5,
@@ -64,16 +69,22 @@ impl MotionState {
         self.keys.clear();
         self.buttons.clear();
         self.sent.clear();
+        self.buttons_latched = true;
     }
 }
 
 const RATE_PRESETS: [f64; 6] = [0.1, 0.5, 1.0, 2.0, 5.0, 10.0];
-const STEP_PRESETS: [f64; 4] = [0.1, 0.5, 1.0, 5.0];
+const STEP_PRESETS: [f64; 4] = [0.1, 1.0, 5.0, 10.0];
 
 pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut MotionState) -> Vec<Intent> {
     let mut intents = Vec::new();
     // Step, go-to and sweep are refused by the controller while a rate jog is held.
     let jog_held = !snapshot.jog.held.is_empty() || state.holding();
+    if state.buttons_latched && !ui.input(|i| i.pointer.any_down()) {
+        state.buttons_latched = false;
+    }
+    // A held mouse button does not jog while the window is unfocused or latched.
+    let buttons_live = !state.buttons_latched && ui.input(|i| i.viewport().focused) != Some(false);
     arrow_keys(ui, state, jog_held, &mut intents);
 
     egui::Panel::left("motion-controls")
@@ -81,7 +92,7 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut MotionState) -> 
         .exact_size(330.0)
         .show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
-                controls(ui, snapshot, state, jog_held, &mut intents);
+                controls(ui, snapshot, state, jog_held, buttons_live, &mut intents);
             });
         });
     egui::CentralPanel::default().show(ui, |ui| {
@@ -136,6 +147,29 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut MotionState) -> 
 fn arrow_keys(ui: &egui::Ui, state: &mut MotionState, jog_held: bool, out: &mut Vec<Intent>) {
     let typing = ui.ctx().text_edit_focused();
     let events = ui.input(|i| i.events.clone());
+    let jog_keys = events.iter().any(|event| {
+        matches!(event, egui::Event::Key { key, pressed: true, .. } if key_dir(*key).is_some())
+    });
+    if jog_keys && !typing {
+        // The arrows jog: no widget gets them, and egui's arrow-key focus navigation
+        // (already applied this frame) is undone, so jogging never leaves a button
+        // focused for Space (Stop) to press.
+        ui.ctx().input_mut(|i| {
+            for key in [
+                egui::Key::ArrowUp,
+                egui::Key::ArrowDown,
+                egui::Key::ArrowLeft,
+                egui::Key::ArrowRight,
+            ] {
+                i.consume_key(egui::Modifiers::NONE, key);
+            }
+        });
+        ui.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+    }
     for event in events {
         let egui::Event::Key {
             key,
@@ -193,6 +227,7 @@ fn controls(
     snapshot: &Snapshot,
     state: &mut MotionState,
     jog_held: bool,
+    buttons_live: bool,
     intents: &mut Vec<Intent>,
 ) {
     ui.heading("Jog");
@@ -228,7 +263,7 @@ fn controls(
             for row in cells {
                 for cell in row {
                     match cell {
-                        Some(dir) => jog_button(ui, dir, state, jog_held, intents),
+                        Some(dir) => jog_button(ui, dir, state, jog_held, buttons_live, intents),
                         None => {
                             ui.label("");
                         }
@@ -388,6 +423,7 @@ fn jog_button(
     dir: Dir,
     state: &mut MotionState,
     jog_held: bool,
+    buttons_live: bool,
     intents: &mut Vec<Intent>,
 ) {
     let button = egui::Button::new(dir_label(dir))
@@ -396,7 +432,7 @@ fn jog_button(
     match state.mode {
         JogMode::Rate => {
             let response = ui.add(button);
-            if response.is_pointer_button_down_on() {
+            if buttons_live && response.is_pointer_button_down_on() {
                 state.buttons.push(dir);
             }
         }

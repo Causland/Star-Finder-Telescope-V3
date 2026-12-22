@@ -1,6 +1,6 @@
 //! The header on every page: addresses and connect, link and telescope state, and Stop.
 
-use super::{fault_text, live, mode_name, pressed_once, value};
+use super::{fault_text, live, mode_name, value};
 use crate::controller::{ConnectionView, Intent, Snapshot};
 use eframe::egui::{self, Color32, RichText};
 use ground_core::session::{SessionConfig, TelemetryBind};
@@ -34,8 +34,9 @@ const STOP_RED: Color32 = Color32::from_rgb(200, 30, 30);
 
 pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut HeaderState) -> Vec<Intent> {
     let mut intents = Vec::new();
-    // Space stops, unless it is typed into a text field.
-    if !ui.ctx().text_edit_focused() && pressed_once(ui, egui::Key::Space) {
+    // Space stops, unless it is typed into a text field. It is consumed (repeats too), so
+    // it never also clicks the widget that has keyboard focus.
+    if !ui.ctx().text_edit_focused() && take_space(ui) {
         intents.push(Intent::Stop);
     }
     let busy = matches!(
@@ -141,6 +142,22 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut HeaderState) -> 
         }
     });
     intents
+}
+
+/// Consumes this frame's Space presses; true if one of them was a fresh press (not a
+/// repeat).
+fn take_space(ui: &egui::Ui) -> bool {
+    ui.ctx().input_mut(|i| {
+        let fresh = i.events.iter().any(|event| {
+            matches!(
+                event,
+                egui::Event::Key { key: egui::Key::Space, pressed: true, repeat: false, modifiers, .. }
+                    if modifiers.matches_logically(egui::Modifiers::NONE)
+            )
+        });
+        let consumed = i.consume_key(egui::Modifiers::NONE, egui::Key::Space);
+        fresh && consumed
+    })
 }
 
 fn connection_label(ui: &mut egui::Ui, snapshot: &Snapshot) {
