@@ -4,7 +4,8 @@
 use super::{fault_text, live, mode_name, value};
 use crate::controller::Snapshot;
 use eframe::egui::{self, RichText};
-use starfinder_proto::AxisState;
+use starfinder_proto::system_state::ConfigSource;
+use starfinder_proto::{AxisState, LinkStats, SystemState, Vec3};
 
 pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot) {
     let live = live(snapshot);
@@ -21,7 +22,20 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot) {
                 live,
                 |row| {
                     row("mode", t.map_or("—", |t| mode_name(t.mode())).into());
-                    row("fault", t.map_or("—".into(), fault_text));
+                    row(
+                        "fault",
+                        t.map_or("—".into(), |t| {
+                            if t.fault.is_some() {
+                                fault_text(t)
+                            } else {
+                                "none".into()
+                            }
+                        }),
+                    );
+                    row(
+                        "uptime",
+                        t.map_or("—".into(), |t| uptime_text(t.telescope_time_us)),
+                    );
                     row(
                         "horizon limited",
                         t.map_or("—".into(), |t| yes_no(t.horizon_limited)),
@@ -61,25 +75,25 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot) {
             section(ui, "GPS", "telemetry-gps", live, |row| {
                 // Telemetry without a fix says so; no telemetry at all says nothing.
                 let gps = t.map(|t| t.gps.as_ref());
-                // "no fix" once, on the first row.
-                let field =
-                    |absent: &str, f: &dyn Fn(&starfinder_proto::GpsFix) -> String| match gps {
-                        None | Some(None) => absent.to_string(),
-                        Some(Some(gps)) => f(gps),
-                    };
-                let no_fix = if gps == Some(None) { "no fix" } else { "—" };
                 row(
-                    "GPS latitude",
-                    field(no_fix, &|g| format!("{:.5}°", g.lat_deg)),
+                    "GPS status",
+                    match gps {
+                        None => "—",
+                        Some(None) => "no fix",
+                        Some(Some(_)) => "fix",
+                    }
+                    .into(),
                 );
-                row(
-                    "GPS longitude",
-                    field("—", &|g| format!("{:.5}°", g.lon_deg)),
-                );
-                row("GPS altitude", field("—", &|g| format!("{:.1} m", g.alt_m)));
+                let field = |f: &dyn Fn(&starfinder_proto::GpsFix) -> String| {
+                    gps.flatten().map_or("—".to_string(), f)
+                };
+                row("GPS latitude", field(&|g| format!("{:.5}°", g.lat_deg)));
+                row("GPS longitude", field(&|g| format!("{:.5}°", g.lon_deg)));
+                row("GPS altitude", field(&|g| format!("{:.1} m", g.alt_m)));
+                row("GPS UTC", field(&|g| utc_text(g.utc_unix_ms)));
                 row(
                     "GPS fix age",
-                    field("—", &|g| format!("{:.1} s", g.age_us as f64 / 1e6)),
+                    field(&|g| format!("{:.1} s", g.age_us as f64 / 1e6)),
                 );
             });
             ui.add_space(8.0);
@@ -93,17 +107,65 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot) {
                     "IMU plausible",
                     imu.map_or("—".into(), |i| yes_no(i.plausible)),
                 );
+                row(
+                    "IMU mag µT",
+                    imu.and_then(|i| i.mag_ut.as_ref()).map_or("—".into(), vec3),
+                );
+                row(
+                    "IMU accel g",
+                    imu.and_then(|i| i.accel_g.as_ref())
+                        .map_or("—".into(), vec3),
+                );
             });
             let ui = &mut columns[2];
             section(ui, "System", "telemetry-system", live, |row| {
-                let system = t.and_then(|t| t.system.as_ref());
-                row(
-                    "firmware",
-                    system.map_or("—".into(), |s| s.firmware_version.clone()),
-                );
+                let s = t.and_then(|t| t.system.as_ref());
+                let text = |f: &dyn Fn(&SystemState) -> String| s.map_or("—".to_string(), f);
+                row("firmware", text(&|s| s.firmware_version.clone()));
                 row(
                     "free heap",
-                    system.map_or("—".into(), |s| format!("{} kB", s.free_heap_bytes / 1024)),
+                    text(&|s| format!("{} kB", s.free_heap_bytes / 1024)),
+                );
+                row(
+                    "config source",
+                    text(&|s| {
+                        match s.config_source() {
+                            ConfigSource::Unspecified => "—",
+                            ConfigSource::Stored => "stored",
+                            ConfigSource::Defaults => "defaults",
+                        }
+                        .into()
+                    }),
+                );
+                row("config unsaved", text(&|s| yes_no(s.config_unsaved)));
+                row(
+                    "log lines dropped",
+                    text(&|s| s.log_lines_dropped.to_string()),
+                );
+                row("OTA confirmed", text(&|s| yes_no(s.ota_confirmed)));
+                row("tick overruns", text(&|s| s.tick_overruns.to_string()));
+                let link = |f: &dyn Fn(&LinkStats) -> String| {
+                    s.and_then(|s| s.link.as_ref()).map_or("—".to_string(), f)
+                };
+                row("link reconnects", link(&|l| l.reconnects.to_string()));
+                row("link bytes in", link(&|l| l.bytes_in.to_string()));
+                row("link bytes out", link(&|l| l.bytes_out.to_string()));
+                row("link UDP drops", link(&|l| l.udp_drops.to_string()));
+            });
+            ui.add_space(8.0);
+            section(ui, "Time sync", "telemetry-sync", live, |row| {
+                let sync = snapshot.time_sync.as_ref();
+                row(
+                    "sync uncertainty",
+                    sync.map_or("—".into(), |s| {
+                        format!("±{:.1} ms", s.rtt.as_secs_f64() * 1e3 / 2.0)
+                    }),
+                );
+                row(
+                    "sync rtt",
+                    sync.map_or("—".into(), |s| {
+                        format!("{:.1} ms", s.rtt.as_secs_f64() * 1e3)
+                    }),
                 );
             });
             ui.add_space(8.0);
@@ -143,6 +205,10 @@ fn axis_rows(row: Row<'_>, name: &str, axis: Option<&AxisState>) {
         axis.map_or_else(dash, |a| format!("{:.3}°", a.angle_deg)),
     );
     row(
+        &format!("{name} epoch"),
+        axis.map_or_else(dash, |a| a.epoch.to_string()),
+    );
+    row(
         &format!("{name} setpoint"),
         axis.map_or_else(dash, |a| {
             a.setpoint_deg.map_or("none".into(), |s| format!("{s:.3}°"))
@@ -172,4 +238,37 @@ fn axis_rows(row: Row<'_>, name: &str, axis: Option<&AxisState>) {
 
 fn yes_no(b: bool) -> String {
     if b { "yes" } else { "no" }.into()
+}
+
+fn vec3(v: &Vec3) -> String {
+    format!("{:.2}, {:.2}, {:.2}", v.x, v.y, v.z)
+}
+
+/// Telescope time since boot, as h:mm:ss.
+fn uptime_text(us: u64) -> String {
+    let secs = us / 1_000_000;
+    format!("{}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60)
+}
+
+/// A UTC time of day and date from Unix milliseconds.
+fn utc_text(unix_ms: i64) -> String {
+    let secs = unix_ms.div_euclid(1000);
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02}",
+        rem / 3600,
+        rem / 60 % 60,
+        rem % 60
+    )
 }

@@ -8,8 +8,8 @@ use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use starfinder_proto::{
-    AxisState, FaultReason, GpsFix, ImuState, Mode, SystemState, Telemetry, TrajectoryState,
-    fault_reason,
+    AxisState, FaultReason, GpsFix, ImuState, LinkStats, Mode, SystemState, Telemetry,
+    TrajectoryState, Vec3, fault_reason,
 };
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -337,19 +337,39 @@ fn full_telemetry() -> Telemetry {
             lat_deg: 51.5,
             lon_deg: -0.25,
             alt_m: 35.0,
-            utc_unix_ms: 0,
+            utc_unix_ms: 1_700_000_000_000,
             age_us: 2_000_000,
         }),
         imu: Some(ImuState {
+            mag_ut: Some(Vec3 {
+                x: 1.0,
+                y: 2.0,
+                z: 3.0,
+            }),
+            accel_g: Some(Vec3 {
+                x: 0.5,
+                y: 0.25,
+                z: 0.75,
+            }),
             tube_elevation_deg: 44.5,
             plausible: true,
-            ..ImuState::default()
         }),
         system: Some(SystemState {
             firmware_version: "fw-1.2.3".into(),
             free_heap_bytes: 123 * 1024,
+            link: Some(LinkStats {
+                reconnects: 21,
+                bytes_in: 22,
+                bytes_out: 23,
+                udp_drops: 24,
+            }),
+            config_unsaved: true,
+            log_lines_dropped: 25,
+            ota_confirmed: true,
+            tick_overruns: 26,
             ..SystemState::default()
         }),
+        telescope_time_us: 3_723_000_000,
         ..Telemetry::default()
     };
     telemetry.set_mode(Mode::Fault);
@@ -361,6 +381,11 @@ fn connected(telemetry: Option<Telemetry>) -> Snapshot {
         connection: ConnectionView::Connected {
             telescope: "127.0.0.1:8000".parse().unwrap(),
         },
+        time_sync: Some(ground_core::time_sync::TimeSyncEstimate {
+            telescope_us: 0,
+            utc: UNIX_EPOCH,
+            rtt: Duration::from_millis(2),
+        }),
         telemetry,
         counters: Counters {
             telemetry_count: 11,
@@ -387,7 +412,11 @@ fn telemetry_page_lists_every_field() {
         "mode",
         "fault",
         "horizon limited",
+        "uptime",
         "az angle",
+        "az epoch",
+        "el epoch",
+        "focus epoch",
         "az setpoint",
         "az pulse",
         "az feedback",
@@ -406,12 +435,27 @@ fn telemetry_page_lists_every_field() {
         "trajectory buffered",
         "trajectory index",
         "trajectory time to end",
+        "GPS status",
+        "GPS UTC",
         "GPS latitude",
         "GPS longitude",
         "GPS altitude",
         "GPS fix age",
         "IMU elevation",
         "IMU plausible",
+        "IMU mag µT",
+        "IMU accel g",
+        "config source",
+        "config unsaved",
+        "log lines dropped",
+        "OTA confirmed",
+        "tick overruns",
+        "link reconnects",
+        "link bytes in",
+        "link bytes out",
+        "link UDP drops",
+        "sync uncertainty",
+        "sync rtt",
         "firmware",
         "free heap",
         "telemetry count",
@@ -426,6 +470,15 @@ fn telemetry_page_lists_every_field() {
     harness.get_by_label("fw-1.2.3");
     harness.get_by_label("123 kB");
     harness.get_by_label("11");
+    harness.get_by_label("1:02:03");
+    harness.get_by_label("2023-11-14 22:13:20");
+    harness.get_by_label("1.00, 2.00, 3.00");
+    harness.get_by_label("0.50, 0.25, 0.75");
+    for n in ["21", "22", "23", "24", "25", "26"] {
+        harness.get_by_label(n);
+    }
+    harness.get_by_label("±1.0 ms");
+    harness.get_by_label("2.0 ms");
 }
 
 #[test]

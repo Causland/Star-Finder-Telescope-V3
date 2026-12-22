@@ -107,10 +107,10 @@ snapshot and page state in, intents out.
 - **Overview**: status, small az/el plots, the track and the last log lines.
 - **Motion**: rate or step jogs (a Rate/Step toggle), go-to, a test sweep and a nudge, with
   az/el plots of path, setpoint, measured angle and error. Arrow keys jog while the Motion
-  page is shown: up and down for el, right for az +, left for az −. The az sign convention is still open,
-  so the buttons are labelled `az +` and `az −`.
-- **Telemetry**: every field of the latest telemetry (mode, fault, axes, trajectory, GPS,
-  IMU, system) and the session counters. **Log**: the controller's log, newest first,
+  page is shown: up and down for el, right for az +, left for az −. The az sign
+  convention is still open, so the buttons are labelled `az +` and `az −`.
+- **Telemetry**: every field of the latest telemetry (uptime, mode, fault, axes, trajectory, GPS,
+  IMU, system, link stats), the time sync estimate and the session counters. **Log**: the controller's log, newest first,
   filtered by kind (info, command, rejected, warning).
 - **Live values** are shown only while connected; after a disconnect the snapshot keeps the
   last telemetry and the pages dim it.
@@ -118,7 +118,7 @@ snapshot and page state in, intents out.
   button, and a frame with a Stop sends nothing that moves. A Stop that is not accepted is
   retried until it is, and the header shows STOP NOT CONFIRMED meanwhile. Losing window
   focus, changing page and closing the window also stop motion; closing waits for the stop
-  to be accepted (up to a limit).
+  to be accepted (up to 1 s).
 - **Jog watchdog**: a rate jog stays alive only while the UI sends a heartbeat each frame.
   If none arrives for 250 ms (the UI hung, or the window is gone), the controller stops
   the jog itself.
@@ -130,7 +130,7 @@ Known limits: telemetry bursts can be coalesced by the session's `watch` channel
 leaves holes in the plotted history; a nudge's boundary is plotted at the time the
 nudge was accepted, not when the path splice takes effect.
 
-Not built yet: logs and live-view receivers, reconnect, and every module from the mount
+Not built yet: telescope log forwarding and live-view receivers, reconnect, and every module from the mount
 model on (the tracker follows paths it is given).
 
 ## Duties that follow from the firmware design

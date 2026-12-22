@@ -24,7 +24,7 @@ pages) that can start the simulator itself; the hardware is not tried yet.
 | --- | --- |
 | [`telescope/`](telescope/) | ESP32 firmware (ESP-IDF, C++26) and its host build: unit tests, simulator |
 | [`docs/architecture/`](docs/architecture/) | Architecture, decision log, diagrams |
-| [`ground/`](ground/) | Ground station, Rust: `ground-core` session and generated protocol types egui app `ground-ui` |
+| [`ground/`](ground/) | Ground station, Rust: `ground-core` session and generated protocol types, egui app `ground-ui` |
 | [`proto/`](proto/) | Protobuf messages shared by telescope and ground station |
 | `hardware/` | Mount CAD, wiring, BOM (planned) |
 
