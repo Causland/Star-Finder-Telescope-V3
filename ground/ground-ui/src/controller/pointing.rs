@@ -1,14 +1,14 @@
-//! Pointing: Orient, the target table, going to a body and following it, and the sync
+//! Pointing: Orient, the target table, going to a target and following it, and the sync
 //! offset.
 //!
 //! Orient runs as a motion task, so Stop cancels it like any move (the procedure stops the
 //! mount when dropped, and the Stop sends its own stop). It does not hold the session's
 //! tracking flag: the interlock is here. Orient is refused while a track runs, and every
-//! move (jog, step, go-to, sweep, go to a body) while Orient runs.
+//! move (jog, step, go-to, sweep, go to a target) while Orient runs.
 //!
 //! The orientation is only good for the axis angles it was measured with: a new session, a
 //! telescope reboot or a turn count lost on either axis (`epoch`) discards it and the sync,
-//! and stops a track that follows a body.
+//! and stops a track that follows a target.
 
 use super::track::{EventPath, Followed, Loan, Offset, maybe_applied, rejected, take};
 use super::{Controller, LogKind, MotionEvent};
@@ -30,9 +30,11 @@ pub struct PointingView {
     pub orientation: OrientationView,
     /// Every body, as seen from the GPS fix now; empty without a fix.
     pub targets: Vec<TargetRow>,
-    /// The body this app's track follows.
+    /// The named stars at or above the reachable elevation now, by name; empty without a fix.
+    pub stars: Vec<TargetRow>,
+    /// The target this app's track follows.
     pub tracking: Option<Target>,
-    /// The sync offset added to every go-to-body path.
+    /// The sync offset added to every go-to-target path.
     pub sync: Option<AxisOffset>,
     /// GPS UTC and this computer's UTC differ by more than `UTC_WARNING_S`.
     pub utc_warning: Option<String>,
@@ -79,7 +81,7 @@ pub const UTC_WARNING_S: f64 = 2.0;
 /// The window of telemetry Sync averages.
 pub const SYNC_WINDOW: Duration = Duration::from_secs(1);
 
-/// A go to a body is refused when the body leaves the reachable elevation sooner than this.
+/// A go to a target is refused when the target leaves the reachable elevation sooner than this.
 pub const MIN_TIME_UP: Duration = Duration::from_secs(5 * 60);
 
 /// What `axis turn count lost` and the other discards say, and log.
@@ -104,6 +106,7 @@ pub(super) struct Pointing {
     /// The count of the Sync whose path is being replaced, if any.
     sync_in_flight: Option<u64>,
     targets: Vec<TargetRow>,
+    stars: Vec<TargetRow>,
     utc_warning: Option<String>,
     /// The session's count of telescope reboots seen so far.
     clock_resets: u32,
@@ -127,6 +130,7 @@ impl Default for Pointing {
             sync_seq: 0,
             sync_in_flight: None,
             targets: Vec::new(),
+            stars: Vec::new(),
             utc_warning: None,
             clock_resets: 0,
         }
@@ -151,6 +155,7 @@ impl Pointing {
         PointingView {
             orientation,
             targets: self.targets.clone(),
+            stars: self.stars.clone(),
             tracking,
             sync: self.sync,
             utc_warning: self.utc_warning.clone(),
@@ -353,6 +358,7 @@ impl Controller {
             .flatten();
         let Some(gps) = fix else {
             self.pointing.targets.clear();
+            self.pointing.stars.clear();
             return;
         };
         let observer = Observer {
@@ -362,20 +368,22 @@ impl Controller {
         };
         let now = SystemTime::now();
         let reachable_deg = self.pointing.reachable_deg();
-        self.pointing.targets = Body::ALL
-            .iter()
-            .map(|&body| {
-                let target = Target::Body(body);
-                let place = self.pointing.eph.apparent(target, now, &observer);
-                TargetRow {
-                    target,
-                    az_deg: place.az_deg,
-                    el_deg: place.el_deg,
-                    reachable: place.el_deg >= reachable_deg,
-                    magnitude: None,
-                }
-            })
-            .collect();
+        let eph = &self.pointing.eph;
+        let row = |target: Target| {
+            let place = eph.apparent(target, now, &observer);
+            TargetRow {
+                target,
+                az_deg: place.az_deg,
+                el_deg: place.el_deg,
+                reachable: place.el_deg >= reachable_deg,
+                magnitude: target.magnitude(),
+            }
+        };
+        let targets = Body::ALL.map(Target::Body).map(row).to_vec();
+        let mut stars: Vec<TargetRow> = Target::stars().map(row).filter(|r| r.reachable).collect();
+        stars.sort_by_cached_key(|r| r.target.name().to_lowercase());
+        self.pointing.targets = targets;
+        self.pointing.stars = stars;
     }
 
     /// Starts Orient: limits by ConfigGet, then the procedure. Refused without a fix, while a
@@ -443,7 +451,7 @@ impl Controller {
 
     /// Goes to `target` and follows it: refused without an orientation or a current GPS fix,
     /// while a jog is held, a stop is unconfirmed, Orient or a track runs, or when the plan
-    /// is refused (the refusal's text as is) or the body leaves the reachable elevation
+    /// is refused (the refusal's text as is) or the target leaves the reachable elevation
     /// within `MIN_TIME_UP`. The path ends when it does.
     pub(super) fn go_to_target(&mut self, target: Target) {
         let what = format!("go to {}", target.name());
@@ -540,7 +548,7 @@ impl Controller {
         self.start_track(now, Arc::new(path.clone()), Some((target, path)));
     }
 
-    /// Syncs on the body followed: the sync offset that makes its path go through the axis
+    /// Syncs on the target followed: the sync offset that makes its path go through the axis
     /// angles measured over the last `SYNC_WINDOW`, once settled within the hold band plus
     /// `sync_overshoot_deg` of their setpoints. The running path is replaced with the synced
     /// one; the nudges are in the measured angles, so they start again from zero. Refused
@@ -628,7 +636,7 @@ impl Controller {
     }
 
     /// Clears the sync, also one whose path is still being replaced; a track that follows a
-    /// body goes on without it (and with its nudges).
+    /// target goes on without it (and with its nudges).
     pub(super) fn clear_sync(&mut self) {
         let in_flight = self.pointing.sync_in_flight.take().is_some();
         self.pointing.sync_seq += 1;
@@ -665,7 +673,7 @@ impl Controller {
         self.rebase(id, followed, unsynced, false, "clearing the sync");
     }
 
-    /// The running track that follows a body: its id, what it follows and the body.
+    /// The running track that follows a target: its id, what it follows and the target.
     #[allow(clippy::type_complexity)]
     fn running_sky_track(
         &mut self,
@@ -677,7 +685,7 @@ impl Controller {
             .filter(|t| t.started() && !t.stopping)
             .and_then(|t| Some((t.id, t.followed.clone(), t.target?)));
         if running.is_none() {
-            self.log(LogKind::Warning, format!("{what}: not following a body"));
+            self.log(LogKind::Warning, format!("{what}: not following a target"));
         }
         running
     }

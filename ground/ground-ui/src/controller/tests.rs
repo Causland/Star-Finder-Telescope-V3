@@ -1361,7 +1361,9 @@ mod pointing {
     use super::*;
     use ephemeris::{Body, Ephemeris, Meeus, Observer, Target};
     use ground_core::pointing::model::{HardIronFit, Orientation};
-    use ground_core::pointing::{AxisOffset, FIRMWARE_DEFAULT_LIMITS, Oriented, plan_end};
+    use ground_core::pointing::{
+        AxisOffset, ELEVATION_MARGIN_DEG, FIRMWARE_DEFAULT_LIMITS, Oriented, plan_end,
+    };
     use ground_core::tracker::TrackPhase;
     use starfinder_proto::{
         AxisState, Config, ConfigGetReply, GpsFix, ManualMove, manual_move, response,
@@ -1532,6 +1534,92 @@ mod pointing {
             wrap_180(f64::from(point.az_deg) - place.az_deg - offset.az_deg),
             f64::from(point.el_deg) - place.el_deg - offset.el_deg,
         )
+    }
+
+    #[tokio::test]
+    async fn star_rows_are_reachable_only_and_sorted_by_name() {
+        let site = site();
+        let (controller, _fake, _) = fix_ready(site.observer).await;
+        let snapshot = wait_snapshot(&controller, |s| !s.pointing.stars.is_empty()).await;
+        let reach = FIRMWARE_DEFAULT_LIMITS.horizon_limit_deg + ELEVATION_MARGIN_DEG;
+        let rows = &snapshot.pointing.stars;
+        for row in rows {
+            assert!(row.reachable && row.el_deg >= reach, "{row:?}");
+            assert!(matches!(row.target, Target::Star(_)));
+            assert_eq!(row.magnitude, row.target.magnitude());
+            assert!(row.magnitude.is_some());
+        }
+        let names: Vec<String> = rows
+            .iter()
+            .map(|r| r.target.name().to_lowercase())
+            .collect();
+        assert!(names.windows(2).all(|w| w[0] <= w[1]), "{names:?}");
+        let expected = Target::stars()
+            .filter(|&t| Meeus.apparent(t, SystemTime::now(), &site.observer).el_deg >= reach)
+            .count();
+        assert!(
+            rows.len().abs_diff(expected) <= 1,
+            "{} vs {expected}",
+            rows.len()
+        );
+        // The bodies stay all six.
+        assert_eq!(snapshot.pointing.targets.len(), Body::ALL.len());
+    }
+
+    #[tokio::test]
+    async fn star_rows_clear_without_a_fix() {
+        let site = site();
+        let (controller, _fake, port) = fix_ready(site.observer).await;
+        wait_snapshot(&controller, |s| !s.pointing.stars.is_empty()).await;
+        let mut lost = fixed(telescope_now(&controller), site.observer);
+        lost.gps = None;
+        send(&controller, port, lost).await;
+        let snapshot = wait_snapshot(&controller, |s| s.pointing.stars.is_empty()).await;
+        assert!(snapshot.pointing.targets.is_empty());
+    }
+
+    /// A star that never sets from 40°N: Polaris, its altitude the latitude give or take 1°.
+    fn polaris_site() -> Site {
+        Site {
+            observer: Observer {
+                lat_deg: 40.0,
+                lon_deg: 0.0,
+                alt_m: 0.0,
+            },
+            target: Target::find("Polaris").unwrap(),
+        }
+    }
+
+    #[tokio::test]
+    async fn go_to_a_circumpolar_star_tracks_without_end() {
+        let site = polaris_site();
+        let (controller, mut fake, _) = oriented_ready(site.observer, None).await;
+        go_to(&controller, &mut fake, site.target).await;
+        let snapshot = controller.snapshot().borrow().clone();
+        assert_eq!(snapshot.pointing.tracking, Some(site.target));
+        assert!(logged_text(&snapshot, "go to Polaris"));
+        assert!(logged_text(&snapshot, "without end"));
+        assert!(!logged_text(&snapshot, "sets in"));
+        assert!(!logged_text(&snapshot, "dropped below"));
+    }
+
+    #[tokio::test]
+    async fn sync_label_names_the_star() {
+        let site = polaris_site();
+        let (controller, mut fake, port) = oriented_ready(site.observer, None).await;
+        go_to(&controller, &mut fake, site.target).await;
+        settle(&controller, port, site.observer).await;
+        controller.send(Intent::Sync);
+        let snapshot = wait_snapshot(&controller, |s| logged_text(s, "sync on Polaris")).await;
+        assert!(logged_text(&snapshot, "go to Polaris"));
+    }
+
+    #[tokio::test]
+    async fn sync_without_a_track_says_there_is_no_target() {
+        let site = site();
+        let (controller, _fake, _) = oriented_ready(site.observer, None).await;
+        controller.send(Intent::Sync);
+        wait_snapshot(&controller, |s| logged_text(s, "not following a target")).await;
     }
 
     #[tokio::test]
