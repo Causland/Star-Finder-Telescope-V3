@@ -16,10 +16,16 @@ pub struct AxisOffset {
     pub el_deg: f64,
 }
 
-/// The sky azimuth is unwrapped on a grid of this step from the path's start: short enough that
-/// the azimuth turns less than 180° per step unless the body passes very near the zenith (the
-/// same step as the event search's).
-const UNWRAP_STEP_S: f64 = 600.0;
+/// The axis azimuth is followed along a grid of this step anchored at the path's start (the same
+/// step as the event search's).
+const UNWRAP_STEP: Duration = Duration::from_secs(600);
+
+/// A step along which the axis azimuth turns more than this is halved, so each step's nearest
+/// turn is unambiguous even where the azimuth swings fast (a pass near the base's pole).
+const UNWRAP_MAX_TURN_DEG: f64 = 30.0;
+
+/// Steps are not halved below this.
+const UNWRAP_MIN_STEP: Duration = Duration::from_secs(1);
 
 /// Follows a body across the sky in axis angles.
 #[derive(Clone)]
@@ -31,8 +37,6 @@ pub struct SkyPath {
     sync: AxisOffset,
     nudge: AxisOffset,
     start: SystemTime,
-    /// The body's sky azimuth at `start`, in [0, 360).
-    sky_az_start_deg: f64,
     /// The model's azimuth axis angle at `start`, on the turn chosen by `new`.
     az_ref_deg: f64,
     end: Option<SystemTime>,
@@ -62,7 +66,6 @@ impl SkyPath {
             sync,
             nudge: AxisOffset::default(),
             start,
-            sky_az_start_deg: sky.az_deg,
             az_ref_deg,
             end,
         }
@@ -82,24 +85,15 @@ impl SkyPath {
     }
 
     /// The model's axis angles at `utc`, without sync or nudge.
+    ///
+    /// The azimuth axis angle is followed from `az_ref_deg` at `start` along a grid of
+    /// [`UNWRAP_STEP`] anchored at `start` (backward for instants before it), then from the last
+    /// grid point to `utc`: each step takes the turn nearest the previous step's angle. The
+    /// unwrapping is done on the axis angle itself, not the sky azimuth: on a tilted base the two
+    /// swing opposite ways for a target passing between the zenith and the base's pole.
+    /// Neighbouring instants share every step but the last, so the angle is continuous in `utc`,
+    /// and it is a pure function of `utc`.
     pub fn model_axes(&self, utc: SystemTime) -> AxisTarget {
-        let (sky, sky_az_change_deg) = self.unwrapped_sky(utc);
-        sky_to_axis(&self.orientation, sky, self.az_ref_deg + sky_az_change_deg)
-    }
-
-    pub fn sync(&self) -> AxisOffset {
-        self.sync
-    }
-
-    pub fn nudge(&self) -> AxisOffset {
-        self.nudge
-    }
-
-    /// The sky place at `utc` and how far its azimuth has turned since `start`, unwrapped: the
-    /// sum of the wrapped changes along a grid of [`UNWRAP_STEP_S`] anchored at `start`, then from
-    /// the last grid point to `utc`. Neighbouring instants share every step but the last, so the
-    /// result is continuous in `utc`.
-    fn unwrapped_sky(&self, utc: SystemTime) -> (Horizontal, f64) {
         let (ahead, offset) = match utc.duration_since(self.start) {
             Ok(d) => (true, d),
             Err(e) => (false, e.duration()),
@@ -111,20 +105,75 @@ impl SkyPath {
                 self.start - d
             }
         };
-        let step = Duration::from_secs_f64(UNWRAP_STEP_S);
-        let mut change = 0.0;
-        let mut prev_az = self.sky_az_start_deg;
         let mut done = Duration::ZERO;
-        while offset - done > step {
-            done += step;
-            let az = self.sky(at(done)).az_deg;
-            change += wrap_180(az - prev_az);
-            prev_az = az;
+        let mut az = self.az_ref_deg;
+        while offset - done > UNWRAP_STEP {
+            let next = done + UNWRAP_STEP;
+            az = self.follow(at(done), at(next), az).az_deg;
+            done = next;
         }
-        let sky = self.sky(utc);
-        change += wrap_180(sky.az_deg - prev_az);
-        (sky, change)
+        self.follow_to(at(done), at(done + UNWRAP_STEP), az, utc)
     }
+
+    pub fn sync(&self) -> AxisOffset {
+        self.sync
+    }
+
+    pub fn nudge(&self) -> AxisOffset {
+        self.nudge
+    }
+
+    /// Whether the step from `a` (azimuth axis angle `az_a`) to `b` is halved, and the axis
+    /// angles at `b` taken on the turn nearest `az_a`.
+    fn step(&self, a: SystemTime, b: SystemTime, az_a: f64) -> (bool, AxisTarget) {
+        let direct = sky_to_axis(&self.orientation, self.sky(b), az_a);
+        let halve =
+            (direct.az_deg - az_a).abs() > UNWRAP_MAX_TURN_DEG && span(a, b) > UNWRAP_MIN_STEP;
+        (halve, direct)
+    }
+
+    /// The model's axis angles at `b`, with the azimuth followed from `az_a` at `a`: the turn
+    /// nearest it, halving the step while it turns more than [`UNWRAP_MAX_TURN_DEG`].
+    fn follow(&self, a: SystemTime, b: SystemTime, az_a: f64) -> AxisTarget {
+        let (halve, direct) = self.step(a, b, az_a);
+        if !halve {
+            return direct;
+        }
+        let mid = midpoint(a, b);
+        let az_mid = self.follow(a, mid, az_a).az_deg;
+        self.follow(mid, b, az_mid)
+    }
+
+    /// The model's axis angles at `utc`, which lies between `a` and `b`, followed from `az_a` at
+    /// `a` through the same halvings of `a`..`b` as [`Self::follow`]: every instant in `a`..`b`
+    /// shares its halving points and their angles, so the result is continuous in `utc`.
+    fn follow_to(&self, a: SystemTime, b: SystemTime, az_a: f64, utc: SystemTime) -> AxisTarget {
+        let (halve, _) = self.step(a, b, az_a);
+        if !halve {
+            return sky_to_axis(&self.orientation, self.sky(utc), az_a);
+        }
+        let mid = midpoint(a, b);
+        if span(a, utc) <= span(a, mid) {
+            self.follow_to(a, mid, az_a, utc)
+        } else {
+            let az_mid = self.follow(a, mid, az_a).az_deg;
+            self.follow_to(mid, b, az_mid, utc)
+        }
+    }
+}
+
+/// The time between `a` and `b`, either way round.
+fn span(a: SystemTime, b: SystemTime) -> Duration {
+    match b.duration_since(a) {
+        Ok(d) => d,
+        Err(e) => e.duration(),
+    }
+}
+
+/// Halfway from `a` to `b`, either way round.
+fn midpoint(a: SystemTime, b: SystemTime) -> SystemTime {
+    let half = span(a, b) / 2;
+    if b >= a { a + half } else { a - half }
 }
 
 impl Path for SkyPath {
@@ -139,11 +188,6 @@ impl Path for SkyPath {
     fn end(&self) -> Option<SystemTime> {
         self.end
     }
-}
-
-/// `deg` in [-180, 180).
-fn wrap_180(deg: f64) -> f64 {
-    (deg + 180.0).rem_euclid(360.0) - 180.0
 }
 
 /// The sync offset that makes `path` point where the telescope measured it pointing at `utc`:
@@ -313,6 +357,85 @@ mod tests {
             let got = p.at(secs(s)).az_deg - a0;
             assert!((got - 0.2 * s).abs() < 1.0, "at {s} s: {got}");
         }
+    }
+
+    /// A target on a straight (great-circle) line through the midpoint between the zenith and
+    /// the pole of a base pitched 3°, at a sidereal-like 0.25°/min, closest at 1800 s: its sky
+    /// azimuth and its axis azimuth swing ~180° in opposite directions.
+    fn between_the_poles(o: Orientation) -> Arc<dyn Ephemeris> {
+        let pole = super::super::model::axis_to_sky(
+            &o,
+            AxisTarget {
+                az_deg: 0.0,
+                el_deg: 90.0 - o.el_offset_deg,
+            },
+        );
+        let enu = |h: Horizontal| {
+            let (az, el) = (h.az_deg.to_radians(), h.el_deg.to_radians());
+            [el.cos() * az.sin(), el.cos() * az.cos(), el.sin()]
+        };
+        let unit = |v: [f64; 3]| {
+            let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            [v[0] / n, v[1] / n, v[2] / n]
+        };
+        let (z, p) = ([0.0, 0.0, 1.0], enu(pole));
+        let m = unit([z[0] + p[0], z[1] + p[1], z[2] + p[2]]);
+        // z × p: perpendicular to the zenith-pole plane, so the closest approach is at m.
+        let u = unit([
+            z[1] * p[2] - z[2] * p[1],
+            z[2] * p[0] - z[0] * p[2],
+            z[0] * p[1] - z[1] * p[0],
+        ]);
+        Arc::new(FnEphemeris::new(move |s| {
+            let th = ((s - 1800.0) * 0.25 / 60.0).to_radians();
+            let d: Vec<f64> = (0..3).map(|i| th.cos() * m[i] + th.sin() * u[i]).collect();
+            Horizontal {
+                az_deg: d[0].atan2(d[1]).to_degrees(),
+                el_deg: d[2].clamp(-1.0, 1.0).asin().to_degrees(),
+            }
+        }))
+    }
+
+    #[test]
+    fn tilted_pass_between_zenith_and_base_pole_is_continuous() {
+        let o = Orientation {
+            base_heading_deg: 30.0,
+            base_pitch_deg: 3.0,
+            base_roll_deg: 0.0,
+            el_offset_deg: 0.0,
+        };
+        // Started at 1500 s; also asked before its start.
+        let p = SkyPath::new(
+            between_the_poles(o),
+            Body::Mars,
+            observer(),
+            o,
+            AxisOffset::default(),
+            secs(1500.0),
+            0.0,
+            None,
+        );
+        let mut prev = p.at(t0());
+        for s in 1..=3600 {
+            let next = p.at(secs(f64::from(s)));
+            let step = next.az_deg - prev.az_deg;
+            assert!(step.abs() < 1.0, "az step {step} at {s} s");
+            prev = next;
+        }
+        // The axis azimuth swings about half a turn across the pass.
+        let swing = p.at(secs(3600.0)).az_deg - p.at(t0()).az_deg;
+        assert!((swing.abs() - 180.0).abs() < 30.0, "swing {swing}");
+
+        let limits = super::super::plan::FIRMWARE_DEFAULT_LIMITS;
+        assert_eq!(
+            super::super::plan::check_plan(
+                &p,
+                secs(1500.0),
+                super::super::plan::PLAN_WINDOW,
+                &limits
+            ),
+            Ok(())
+        );
     }
 
     #[test]
