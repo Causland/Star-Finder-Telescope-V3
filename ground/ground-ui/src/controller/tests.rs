@@ -2297,6 +2297,10 @@ mod reconnect {
         })
         .await;
         assert!(logged_text(&snapshot, "disconnected"));
+        assert!(logged_text(
+            &snapshot,
+            "closing the link without a confirmed stop"
+        ));
         // Nothing dials any more.
         let before = rig.relay.connections();
         rig.relay.refuse(false);

@@ -521,6 +521,7 @@ impl Controller {
         };
         let generation = self.motion_generation;
         let backoff = self.config.stop_retry_backoff;
+        self.stop_queued = false;
         let stopped = timeout(
             self.config.exit_stop_wait,
             send_stop_until_accepted(&session, tracker, manual, backoff, |event| {
@@ -529,12 +530,14 @@ impl Controller {
             }),
         )
         .await;
-        if stopped.is_err() {
+        // A stop queued for the link's return is lost with the session: not confirmed.
+        if stopped.is_err() || self.stop_queued {
             self.log(
                 LogKind::Warning,
                 "closing the link without a confirmed stop",
             );
         }
+        self.stop_queued = false;
         self.stop_unconfirmed = None;
         session.close().await;
         self.track_closed();
