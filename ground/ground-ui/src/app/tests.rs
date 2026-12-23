@@ -942,6 +942,32 @@ fn a_full_history_lays_out_only_the_rows_in_view() {
 }
 
 #[test]
+fn log_rows_are_drawn_at_the_height_show_rows_assumes() {
+    let entries: Vec<LogEntry> = (0..10_000)
+        .map(|n| entry(LogKind::Info, &format!("history-entry-{n}"), n))
+        .collect();
+    let harness = log_page(Snapshot {
+        log: entries.into(),
+        ..Snapshot::default()
+    });
+    // What `show_rows` steps by: the row height and the item spacing.
+    let mut expected = 0.0;
+    Harness::new_ui(|ui| expected = log::row_height(ui) + ui.spacing().item_spacing.y).run();
+    for n in (9_990..9_999).rev() {
+        let upper = harness.get_by_label(&format!("history-entry-{n}")).rect();
+        let lower = harness
+            .get_by_label(&format!("history-entry-{}", n - 1))
+            .rect();
+        let stride = lower.top() - upper.top();
+        assert!(
+            (stride - expected).abs() < 0.01,
+            "rows {n} and {}: stride {stride}, show_rows assumes {expected}",
+            n - 1
+        );
+    }
+}
+
+#[test]
 fn log_page_shows_discarded_count_when_nonzero() {
     let mut snapshot = log_snapshot();
     assert!(

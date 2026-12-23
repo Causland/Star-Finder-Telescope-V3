@@ -92,14 +92,14 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut LogState) -> Vec
                 .is_none_or(|kind| matches(kind, snapshot.log[i].kind))
         })
         .collect();
-    let row_height = ui.text_style_height(&egui::TextStyle::Monospace);
+    let row_height = row_height(ui);
     egui::ScrollArea::vertical().auto_shrink(false).show_rows(
         ui,
         row_height,
         shown.len(),
         |ui, rows| {
             for &i in &shown[rows] {
-                log_row(ui, &snapshot.log[i]);
+                log_row(ui, &snapshot.log[i], row_height);
             }
         },
     );
@@ -107,12 +107,22 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut LogState) -> Vec
 }
 
 /// One row: the time of day, then the text on one line.
-fn log_row(ui: &mut egui::Ui, entry: &crate::controller::LogEntry) {
+fn log_row(ui: &mut egui::Ui, entry: &crate::controller::LogEntry, height: f32) {
     ui.horizontal(|ui| {
+        // Exactly the height `show_rows` was told, whatever the content would take.
+        ui.set_height(height);
         ui.label(RichText::new(log_time(entry)).monospace().weak());
         ui.add(
             egui::Label::new(RichText::new(&entry.text).color(log_color(entry.kind))).truncate(),
         )
         .on_hover_text(&entry.text);
     });
+}
+
+/// The height of a row: the tallest of its labels and a line of the interactive size
+/// (`horizontal` is never lower than that), so the rows drawn match what `show_rows` assumes.
+pub(super) fn row_height(ui: &egui::Ui) -> f32 {
+    ui.text_style_height(&egui::TextStyle::Monospace)
+        .max(ui.text_style_height(&egui::TextStyle::Body))
+        .max(ui.spacing().interact_size.y)
 }
