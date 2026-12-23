@@ -61,11 +61,16 @@ pub const REBOOT_TOLERANCE: Duration = Duration::from_secs(2);
 /// Whether the telescope rebooted between two samples (the last before a link drop and the
 /// first after): its clock advanced less than the laptop's by more than `REBOOT_TOLERANCE`.
 /// A boot clock that is already higher than before the drop is caught this way too.
+///
+/// The laptop's advance is measured on its monotonic clock (the samples' round-trip
+/// midpoints), not on UTC: a laptop clock stepped during the drop is no reboot.
 pub fn rebooted_across(before: &Sample, after: &Sample) -> bool {
     let telescope = i128::from(after.telescope_us) - i128::from(before.telescope_us);
-    let laptop = match after.utc_mid.duration_since(before.utc_mid) {
-        Ok(ahead) => i128::from(micros(ahead)),
-        Err(behind) => -i128::from(micros(behind.duration())),
+    let before_mid = before.sent + before.rtt() / 2;
+    let after_mid = after.sent + after.rtt() / 2;
+    let laptop = match after_mid.checked_duration_since(before_mid) {
+        Some(ahead) => i128::from(micros(ahead)),
+        None => -i128::from(micros(before_mid.duration_since(after_mid))),
     };
     telescope < laptop - i128::from(micros(REBOOT_TOLERANCE))
 }
@@ -237,6 +242,17 @@ mod tests {
         assert!(!rebooted_across(&before, &after(38_500_000)));
         assert!(rebooted_across(&before, &after(37_900_000)));
         assert!(rebooted_across(&before, &after(1_000)));
+    }
+
+    #[test]
+    fn laptop_clock_step_during_a_drop_is_no_reboot() {
+        let clock = Clock::new();
+        let before = clock.sample(0, 0, 10_000_000);
+        // 30 s pass and the telescope clock advances with them, but the laptop's UTC is
+        // stepped 10 s forward meanwhile (a time sync on another network, say).
+        let mut after = clock.sample(30_000, 0, 40_000_000);
+        after.utc_mid += Duration::from_secs(10);
+        assert!(!rebooted_across(&before, &after));
     }
 
     #[test]

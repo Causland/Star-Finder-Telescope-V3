@@ -181,7 +181,8 @@ clock.
   telescope clock before upload.
 - A telescope reboot resets its clock. The ground station detects the jump (clock
   went backwards, or advanced less than the laptop's across a reconnect) and re-syncs
-  before uploading.
+  before uploading. The laptop's advance is timed on its monotonic clock, so a laptop
+  UTC step during the drop is not taken for a reboot.
 
 **Where UTC comes from:** the laptop's system clock. If the laptop has been offline
 for a long time it may be off by seconds; when the GPS has a fix, the ground station
