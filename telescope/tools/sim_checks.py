@@ -32,6 +32,10 @@ DEFAULT_SIM = TELESCOPE_DIR / "build" / "host" / "sim" / "telescope-sim"
 START_TIMEOUT_S = 10
 # The simulator's compiled-in defaults that the checks rely on (host/sim/src/main.cpp).
 HOLD_BAND_DEG = 3.0
+# The firmware settles an axis on its measured angle (within the hold band) and cuts power then;
+# the true angle also carries the feedback's error, the error of the boot offset read from it,
+# and the coast after the power cut. True angles are held to the band plus this margin.
+TRUE_ANGLE_MARGIN_DEG = 1.0
 LINK_SILENCE_TIMEOUT_S = 3.0
 TRAJECTORY_SETTLE_TIMEOUT_S = 5.0
 HORIZON_LIMIT_DEG = 10.0
@@ -424,8 +428,9 @@ def go_to_and_check(ctx, link, offset, target):
     true = wait_for(ctx, link, "the go-to to settle", arrived, 30)
     errors = {axis: true[axis]["axis_deg"] - want[axis] for axis in ("az", "el")}
     for axis in ("az", "el"):
-        lc.expect(abs(errors[axis]) <= HOLD_BAND_DEG,
+        lc.expect(abs(errors[axis]) <= HOLD_BAND_DEG + TRUE_ANGLE_MARGIN_DEG,
                   f"true {axis} reaches its target within the {HOLD_BAND_DEG:g}° hold band "
+                  f"plus {TRUE_ANGLE_MARGIN_DEG:g}° "
                   f"(true error {errors[axis]:+.2f}°)")
     lc.expect(stopped(true) and unpowered(true), "the az and el servos are stopped and unpowered")
     return true
@@ -548,8 +553,9 @@ def check_link_drop_trajectory(ctx):
     lc.expect(true["t_us"] >= last_point_us,
               f"Hold comes after the last point ({(true['t_us'] - last_point_us) / 1e6:+.2f} s)")
     error = true["az"]["axis_deg"] - (final_az + offset["az"])
-    lc.expect(abs(error) <= HOLD_BAND_DEG,
+    lc.expect(abs(error) <= HOLD_BAND_DEG + TRUE_ANGLE_MARGIN_DEG,
               f"true az finishes the buffer within the {HOLD_BAND_DEG:g}° hold band "
+              f"plus {TRUE_ANGLE_MARGIN_DEG:g}° "
               f"(true error {error:+.2f}°)")
     true = wait_for(ctx, None, "true az/el to stop",
                     lambda: (t := ctx.truth.latest()) and stopped(t) and unpowered(t) and t, 1)
