@@ -4,6 +4,7 @@
 
 mod connection;
 mod jog;
+mod logs;
 mod motion;
 mod pointing;
 mod series;
@@ -14,6 +15,10 @@ mod track;
 use self::connection::StopEvent;
 use self::jog::Jog;
 pub use self::jog::JogView;
+use self::logs::next_logs;
+#[cfg(all(test, not(any(windows, target_os = "macos"))))]
+use self::logs::unix_log_dir;
+pub use self::logs::{LogView, TelescopeLevel, log_dir, log_file_line};
 use self::motion::{MotionTask, MoveEvent};
 pub use self::pointing::{OrientationView, PointingView, TargetRow};
 use self::pointing::{Pointing, PointingEvent};
@@ -24,11 +29,14 @@ use ephemeris::Target;
 use ground_core::pointing::OrientConfig;
 #[cfg(test)]
 use ground_core::pointing::{AxisOffset, Oriented, PointingLimits};
-use ground_core::session::{ReceivedTelemetry, Session, SessionError, SessionState};
+use ground_core::session::{
+    ReceivedLogLine, ReceivedTelemetry, Session, SessionError, SessionState,
+};
 use ground_core::telemetry_store::TelemetryStore;
 use ground_core::time_sync::TimeSyncEstimate;
 use ground_core::tracker::{TrackEnd, TrackerStatus};
 use starfinder_proto::Telemetry;
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -49,6 +57,8 @@ pub struct ControllerConfig {
     pub history_window: Duration,
     /// How many log entries to keep.
     pub log_capacity: usize,
+    /// Where Save writes the log; `None` when the platform names no data directory.
+    pub log_dir: Option<std::path::PathBuf>,
     /// Where the session receives the telescope's log lines.
     pub telescope_log_addr: SocketAddr,
     /// The simulator `StartSim` runs; `None` looks for it (`sim::find_binary`).
@@ -69,7 +79,8 @@ impl Default for ControllerConfig {
             stop_retry_backoff: Duration::from_millis(100),
             exit_stop_wait: Duration::from_secs(1),
             history_window: Duration::from_secs(120),
-            log_capacity: 500,
+            log_capacity: 10_000,
+            log_dir: log_dir(),
             telescope_log_addr: SocketAddr::from(([0, 0, 0, 0], 8002)),
             sim_binary: None,
             orient: OrientConfig::default(),
@@ -120,6 +131,8 @@ pub enum Intent {
     /// Sync on the target followed.
     Sync,
     ClearSync,
+    /// Write the whole log to a file.
+    SaveLog,
     /// For tests: take this orientation, limits and sync as if Orient had run.
     #[cfg(test)]
     TestPointing {
@@ -159,8 +172,8 @@ pub struct Snapshot {
     pub last_track_end: Option<TrackEnd>,
     pub series: PlotSeries,
     pub pointing: PointingView,
-    /// Newest last.
-    pub log: Vec<LogEntry>,
+    /// Oldest first.
+    pub log: LogView,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -210,6 +223,10 @@ pub enum LogKind {
     Command,
     Rejected,
     Warning,
+    /// A line the telescope sent.
+    Telescope {
+        level: TelescopeLevel,
+    },
 }
 
 type Repaint = Arc<dyn Fn() + Send + Sync>;
@@ -292,6 +309,8 @@ struct Controller {
     session_state: Option<watch::Receiver<SessionState>>,
     /// Every telemetry sample of the session, in order.
     samples: Option<broadcast::Receiver<ReceivedTelemetry>>,
+    /// The telescope's log lines of the session.
+    logs: Option<broadcast::Receiver<ReceivedLogLine>>,
     connecting: Option<JoinHandle<ConnectResult>>,
     /// The simulator this app started; killed when dropped.
     sim: Option<SimProcess>,
@@ -330,6 +349,10 @@ struct Controller {
     time_sync: Option<TimeSyncEstimate>,
     counters: Counters,
     log: VecDeque<LogEntry>,
+    /// Entries dropped from the front of `log` for lack of space.
+    log_discarded: u64,
+    /// `log` as the snapshot shares it; `None` once it changed.
+    log_shared: RefCell<Option<Arc<[LogEntry]>>>,
     series: PlotSeries,
     /// The paths followed over the telemetry history, oldest first; kept after a track
     /// ends until they leave the window.
@@ -356,6 +379,7 @@ impl Controller {
             session: None,
             session_state: None,
             samples: None,
+            logs: None,
             connecting: None,
             sim: None,
             tracker: TrackerSlot::default(),
@@ -379,6 +403,8 @@ impl Controller {
             time_sync: None,
             counters: Counters::default(),
             log: VecDeque::new(),
+            log_discarded: 0,
+            log_shared: RefCell::default(),
             series: PlotSeries::default(),
             segments: Vec::new(),
             series_dirty: false,
@@ -422,6 +448,9 @@ impl Controller {
                 }
                 arrived = next_samples(&mut self.samples), if self.samples.is_some() => {
                     self.samples_arrived(arrived);
+                }
+                arrived = next_logs(&mut self.logs), if self.logs.is_some() => {
+                    self.logs_arrived(arrived);
                 }
                 Some((generation, event)) = self.events_rx.recv() => match event {
                     MotionEvent::Stop(event) => self.stop_event(generation, event),
@@ -474,6 +503,7 @@ impl Controller {
             Intent::GoToTarget(target) => self.go_to_target(target),
             Intent::Sync => self.sync(),
             Intent::ClearSync => self.clear_sync(),
+            Intent::SaveLog => self.save_log(),
             #[cfg(test)]
             Intent::TestPointing {
                 oriented,
@@ -496,7 +526,7 @@ impl Controller {
             last_track_end: self.last_track_end.clone(),
             series: self.series.clone(),
             pointing: self.pointing.view(self.tracking_target()),
-            log: self.log.iter().cloned().collect(),
+            log: self.log_view(),
         };
         self.snapshot.send_replace(Arc::new(snapshot));
         let repaint = self.repaint.lock().unwrap().clone();
@@ -506,14 +536,20 @@ impl Controller {
     }
 
     fn log(&mut self, kind: LogKind, text: impl Into<String>) {
-        if self.log.len() >= self.config.log_capacity {
-            self.log.pop_front();
-        }
-        self.log.push_back(LogEntry {
+        self.push_entry(LogEntry {
             at: SystemTime::now(),
             kind,
             text: text.into(),
         });
+    }
+
+    fn push_entry(&mut self, entry: LogEntry) {
+        while self.log.len() >= self.config.log_capacity.max(1) {
+            self.log.pop_front();
+            self.log_discarded += 1;
+        }
+        self.log.push_back(entry);
+        *self.log_shared.get_mut() = None;
     }
 }
 

@@ -36,6 +36,8 @@ pub struct SimProcess {
     pub telescope: SocketAddr,
     /// Where it sends telemetry.
     pub telemetry_port: u16,
+    /// Where it sends its log lines.
+    pub log_port: u16,
     child: Child,
     // Kept open: the simulator reads scenario events and fault commands from it.
     _stdin: Option<ChildStdin>,
@@ -77,6 +79,11 @@ impl SimProcess {
             let socket = UdpSocket::bind("127.0.0.1:0").map_err(start)?;
             socket.local_addr().map_err(start)?.port()
         };
+        // The same for the log port: the simulator sends its log lines there.
+        let log_port = {
+            let socket = UdpSocket::bind("127.0.0.1:0").map_err(start)?;
+            socket.local_addr().map_err(start)?.port()
+        };
         let truth = UdpSocket::bind("127.0.0.1:0").map_err(start)?;
         let truth_port = truth.local_addr().map_err(start)?.port();
         let settings = tempfile::tempdir().map_err(start)?;
@@ -86,7 +93,7 @@ impl SimProcess {
             .arg("--telemetry-port")
             .arg(telemetry_port.to_string())
             .arg("--log-port")
-            .arg("0")
+            .arg(log_port.to_string())
             .arg("--truth-port")
             .arg(truth_port.to_string())
             .arg("--settings")
@@ -122,6 +129,7 @@ impl SimProcess {
         Ok(SimProcess {
             telescope: SocketAddr::from(([127, 0, 0, 1], port)),
             telemetry_port,
+            log_port,
             child,
             _stdin: stdin,
             _settings: settings,

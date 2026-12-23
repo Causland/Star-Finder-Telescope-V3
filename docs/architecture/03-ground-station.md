@@ -172,7 +172,21 @@ snapshot and page state in, intents out.
   `ConfigGet` at its start and are kept until the next Orient.
 - **Telemetry**: every field of the latest telemetry (uptime, mode, fault, axes, trajectory, GPS,
   IMU, system, link stats), the time sync estimate and the session counters. **Log**: the controller's log, newest first,
-  filtered by kind (info, command, rejected, warning).
+  filtered by kind (info, command, rejected, warning, telescope). Telescope lines
+  (`LogKind::Telescope { level }`, the level from the leading `E`/`W`/`I`/`D`/`V (` prefix, else
+  info; a line the telescope cut ends with `…`) come from the session's `log_lines()`, which the
+  controller subscribes to on every new session and keeps across reconnects. Their errors and
+  warnings are drawn in the app-warning colour. The history is the newest 10,000 entries
+  (`ControllerConfig::log_capacity`), kept in the controller across sessions; the page says how
+  many older ones were discarded, and, when telemetry's `log_lines_dropped` is nonzero, how many
+  lines the telescope dropped. The snapshot shares the history (`LogView`, an `Arc<[LogEntry]>`
+  rebuilt only after it changed). **Save** writes the whole history, including entries the filter
+  hides, to `$XDG_DATA_HOME/starfinder/logs/log-YYYYMMDD-HHMMSS.txt` (else
+  `~/.local/share/...`; `~/Library/Application Support` on macOS, `%APPDATA%` on Windows),
+  one line per entry, `2026-12-22T17:14:26.123Z telescope W W (5) event: …`: laptop UTC time to
+  the ms, `app` or `telescope`, kind or level letter, text. The path, or the error, is logged.
+  Tests inject the folder (`ControllerConfig::log_dir`). The UI's own simulator gets a free
+  log port (`--log-port`) that its session binds.
 - **Live values** are shown only while connected; after a disconnect the snapshot keeps the
   last telemetry and the pages dim it.
 - **Reconnecting**: when the session loses the link the header shows `Reconnecting… (N s)`

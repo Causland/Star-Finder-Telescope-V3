@@ -165,7 +165,7 @@ impl Controller {
     pub(super) async fn connect(&mut self, telescope: SocketAddr, telemetry: SocketAddr) {
         self.close_session().await;
         self.sim = None;
-        self.connect_to(telescope, telemetry);
+        self.connect_to(telescope, telemetry, self.config.telescope_log_addr);
     }
 
     /// Starts the simulator and connects to it; any session and simulator before end first.
@@ -188,8 +188,9 @@ impl Controller {
             Ok(Ok(sim)) => {
                 let telescope = sim.telescope;
                 let telemetry = SocketAddr::from(([127, 0, 0, 1], sim.telemetry_port));
+                let logs = SocketAddr::from(([127, 0, 0, 1], sim.log_port));
                 self.sim = Some(sim);
-                self.connect_to(telescope, telemetry);
+                self.connect_to(telescope, telemetry, logs);
             }
             Ok(Err(error)) => self.sim_failed(error.to_string()),
             Err(error) => self.sim_failed(format!("the simulator start task stopped: {error}")),
@@ -201,13 +202,13 @@ impl Controller {
         self.connection = ConnectionView::Failed { error };
     }
 
-    fn connect_to(&mut self, telescope: SocketAddr, telemetry: SocketAddr) {
+    fn connect_to(&mut self, telescope: SocketAddr, telemetry: SocketAddr, logs: SocketAddr) {
         self.connection = ConnectionView::Connecting;
         self.log(LogKind::Info, format!("connecting to {telescope}"));
         let config = SessionConfig {
             telescope,
             telemetry: TelemetryBind::Addr(telemetry),
-            logs: LogBind::Addr(self.config.telescope_log_addr),
+            logs: LogBind::Addr(logs),
             ..SessionConfig::default()
         };
         self.connecting = Some(tokio::spawn(async move {
@@ -238,6 +239,7 @@ impl Controller {
                 self.pointing_new_session();
                 self.session_state = Some(session.state());
                 self.samples = Some(session.telemetry_samples());
+                self.logs = Some(session.log_lines());
                 self.session = Some(session);
                 self.session_changed(true);
             }
@@ -302,6 +304,7 @@ impl Controller {
         self.forget_motion();
         self.session_state = None;
         self.samples = None;
+        self.logs = None;
         self.session = None;
         self.track_link_closed();
     }
@@ -514,6 +517,7 @@ impl Controller {
         self.cancel_motion();
         self.session_state = None;
         self.samples = None;
+        self.logs = None;
         let tracker = take(&self.tracker);
         let manual = self.manual_moved;
         self.forget_motion();

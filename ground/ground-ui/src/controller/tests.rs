@@ -2362,3 +2362,268 @@ mod reconnect {
         );
     }
 }
+
+mod logs {
+    use super::*;
+    use ground_core::session::ReceivedLogLine;
+    use ground_core::test_support::send_log_to;
+    use starfinder_proto::LogLine;
+    use std::time::UNIX_EPOCH;
+
+    fn received(text: &str, truncated: bool) -> ReceivedLogLine {
+        ReceivedLogLine {
+            text: text.into(),
+            truncated,
+            received: UNIX_EPOCH,
+        }
+    }
+
+    fn telescope(level: TelescopeLevel, text: &str) -> LogEntry {
+        LogEntry {
+            at: UNIX_EPOCH + Duration::from_millis(1_797_959_666_123),
+            kind: LogKind::Telescope { level },
+            text: text.into(),
+        }
+    }
+
+    fn line(text: &str) -> LogLine {
+        LogLine {
+            text: text.into(),
+            truncated: false,
+        }
+    }
+
+    fn controller_with(config: ControllerConfig) -> Controller {
+        let (snapshot, _) = watch::channel(Arc::default());
+        Controller::new(config, snapshot, Arc::default())
+    }
+
+    /// A configuration whose session receives logs on `port`.
+    fn config_on(port: u16) -> ControllerConfig {
+        ControllerConfig {
+            telescope_log_addr: local(port),
+            ..config()
+        }
+    }
+
+    #[test]
+    fn telescope_lines_become_log_entries_with_level() {
+        let entry = LogEntry::telescope(&received("E (5) event: fault raised", false));
+        assert_eq!(
+            entry.kind,
+            LogKind::Telescope {
+                level: TelescopeLevel::Error
+            }
+        );
+        assert_eq!(entry.text, "E (5) event: fault raised");
+        for (prefix, level) in [
+            ("W", TelescopeLevel::Warn),
+            ("I", TelescopeLevel::Info),
+            ("D", TelescopeLevel::Debug),
+            ("V", TelescopeLevel::Verbose),
+        ] {
+            let entry = LogEntry::telescope(&received(&format!("{prefix} (1) x: y"), false));
+            assert_eq!(entry.kind, LogKind::Telescope { level });
+        }
+        for text in ["no prefix at all", "X (5) event: odd", "E: no paren", ""] {
+            let entry = LogEntry::telescope(&received(text, false));
+            assert_eq!(
+                entry.kind,
+                LogKind::Telescope {
+                    level: TelescopeLevel::Info
+                },
+                "{text:?}"
+            );
+        }
+        let cut = LogEntry::telescope(&received("I (5) event: long", true));
+        assert_eq!(cut.text, "I (5) event: long…");
+    }
+
+    #[tokio::test]
+    async fn history_is_capped_and_counts_discarded() {
+        let mut controller = controller_with(ControllerConfig::default());
+        assert_eq!(controller.config.log_capacity, 10_000);
+        for n in 0..10_005 {
+            controller.log(LogKind::Info, format!("entry {n}"));
+        }
+        controller.publish();
+        let snapshot = controller.snapshot.borrow().clone();
+        assert_eq!(snapshot.log.len(), 10_000);
+        assert_eq!(snapshot.log.discarded, 5);
+        assert_eq!(snapshot.log.first().unwrap().text, "entry 5");
+        assert_eq!(snapshot.log.last().unwrap().text, "entry 10004");
+    }
+
+    #[tokio::test]
+    async fn snapshots_share_the_history_until_it_changes() {
+        let mut controller = controller_with(config());
+        controller.log(LogKind::Info, "one");
+        controller.publish();
+        let first = controller.snapshot.borrow().clone();
+        controller.publish();
+        let second = controller.snapshot.borrow().clone();
+        assert!(Arc::ptr_eq(&first.log.entries, &second.log.entries));
+        controller.log(LogKind::Info, "two");
+        controller.publish();
+        let third = controller.snapshot.borrow().clone();
+        assert_eq!(third.log.len(), 2);
+        assert!(!Arc::ptr_eq(&first.log.entries, &third.log.entries));
+    }
+
+    #[tokio::test]
+    async fn telescope_lines_reach_the_snapshot() {
+        let log_port = free_udp_port();
+        let (controller, _fake, _) = connected_with(config_on(log_port)).await;
+        send_log_to(log_port, "127.0.0.1", line("E (5) event: fault raised")).await;
+        let snapshot = wait_snapshot(&controller, |s| {
+            s.log.iter().any(|e| e.text == "E (5) event: fault raised")
+        })
+        .await;
+        let entry = snapshot
+            .log
+            .iter()
+            .find(|e| e.text.starts_with("E (5)"))
+            .unwrap();
+        assert_eq!(
+            entry.kind,
+            LogKind::Telescope {
+                level: TelescopeLevel::Error
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn resubscribes_on_a_new_session() {
+        let log_port = free_udp_port();
+        let controller = spawn_with(config_on(log_port));
+        let first = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut fake = connect(&controller, &first, free_udp_port()).await;
+        send_log_to(log_port, "127.0.0.1", line("I (1) event: first")).await;
+        wait_snapshot(&controller, |s| logged_text(s, "I (1) event: first")).await;
+        controller.send(Intent::Disconnect);
+        assert!(is_abort(&next(&mut fake).await));
+        fake.accept().await;
+        wait_snapshot(&controller, |s| {
+            s.connection == ConnectionView::Disconnected
+        })
+        .await;
+        let second = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let _fake = connect(&controller, &second, free_udp_port()).await;
+        send_log_to(log_port, "127.0.0.1", line("I (2) event: second")).await;
+        let snapshot = wait_snapshot(&controller, |s| logged_text(s, "I (2) event: second")).await;
+        // The history of the first session is still there.
+        assert!(logged_text(&snapshot, "I (1) event: first"));
+    }
+
+    fn logged_text(snapshot: &Snapshot, text: &str) -> bool {
+        snapshot.log.iter().any(|entry| entry.text == text)
+    }
+
+    #[test]
+    fn log_file_line_format() {
+        assert_eq!(
+            log_file_line(&telescope(TelescopeLevel::Warn, "W (5) event: limit hit")),
+            "2026-12-22T17:14:26.123Z telescope W W (5) event: limit hit"
+        );
+        let app = LogEntry {
+            at: UNIX_EPOCH,
+            kind: LogKind::Rejected,
+            text: "stop: no".into(),
+        };
+        assert_eq!(
+            log_file_line(&app),
+            "1970-01-01T00:00:00.000Z app rejected stop: no"
+        );
+    }
+
+    fn saved_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+        match std::fs::read_dir(dir) {
+            Ok(entries) => entries.map(|e| e.unwrap().path()).collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn save_writes_every_entry() {
+        let data = tempfile::tempdir().unwrap();
+        let dir = data.path().join("starfinder").join("logs");
+        let mut controller = controller_with(ControllerConfig {
+            log_dir: Some(dir.clone()),
+            ..config()
+        });
+        controller.log(LogKind::Info, "first");
+        controller.log(LogKind::Warning, "second");
+        controller.push_telescope(received("E (5) event: fault raised", false));
+        let before: Vec<String> = controller.log.iter().map(log_file_line).collect();
+        controller.save_log();
+        let files = saved_files(&dir);
+        assert_eq!(files.len(), 1, "{files:?}");
+        let name = files[0].file_name().unwrap().to_str().unwrap().to_string();
+        assert!(
+            name.starts_with("log-")
+                && name.ends_with(".txt")
+                && name.len() == "log-YYYYMMDD-HHMMSS.txt".len(),
+            "{name}"
+        );
+        let text = std::fs::read_to_string(&files[0]).unwrap();
+        assert_eq!(text.lines().collect::<Vec<_>>(), before);
+        assert!(text.contains(" app info first"));
+        assert!(text.contains(" telescope E E (5) event: fault raised"));
+        let last = controller.log.back().unwrap();
+        assert!(last.text.contains(files[0].to_str().unwrap()), "{last:?}");
+        assert_eq!(last.kind, LogKind::Info);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn save_error_is_logged() {
+        use std::os::unix::fs::PermissionsExt;
+        let data = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(data.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+        let dir = data.path().join("starfinder").join("logs");
+        let mut controller = controller_with(ControllerConfig {
+            log_dir: Some(dir.clone()),
+            ..config()
+        });
+        controller.log(LogKind::Info, "first");
+        controller.save_log();
+        std::fs::set_permissions(data.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let last = controller.log.back().unwrap();
+        assert_eq!(last.kind, LogKind::Warning, "{last:?}");
+        assert!(last.text.contains("cannot save the log"), "{last:?}");
+        assert!(!dir.exists());
+    }
+
+    #[tokio::test]
+    async fn save_without_a_data_directory_is_logged() {
+        let mut controller = controller_with(ControllerConfig {
+            log_dir: None,
+            ..config()
+        });
+        controller.save_log();
+        let last = controller.log.back().unwrap();
+        assert_eq!(last.kind, LogKind::Warning);
+        assert!(last.text.contains("cannot save the log"));
+    }
+
+    #[test]
+    fn data_dir_prefers_xdg_then_home() {
+        use std::ffi::OsString;
+        use std::path::PathBuf;
+        let xdg = Some(OsString::from("/x/data"));
+        let home = Some(OsString::from("/home/u"));
+        assert_eq!(
+            super::super::unix_log_dir(xdg.clone(), home.clone()),
+            Some(PathBuf::from("/x/data/starfinder/logs"))
+        );
+        assert_eq!(
+            super::super::unix_log_dir(None, home.clone()),
+            Some(PathBuf::from("/home/u/.local/share/starfinder/logs"))
+        );
+        assert_eq!(
+            super::super::unix_log_dir(Some(OsString::new()), home),
+            Some(PathBuf::from("/home/u/.local/share/starfinder/logs"))
+        );
+        assert_eq!(super::super::unix_log_dir(None, None), None);
+    }
+}

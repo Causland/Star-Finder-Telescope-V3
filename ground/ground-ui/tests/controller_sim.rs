@@ -3,7 +3,7 @@
 
 use ground_core::tracker::TrackPhase;
 use ground_ui::controller::{
-    ConnectionView, ControllerConfig, ControllerHandle, Dir, Intent, Snapshot,
+    ConnectionView, ControllerConfig, ControllerHandle, Dir, Intent, LogKind, Snapshot,
 };
 use starfinder_proto::Mode;
 use std::net::{SocketAddr, TcpStream};
@@ -132,6 +132,25 @@ async fn start_sim_connects_and_shows_telemetry() {
     let app = App::new();
     let snapshot = app.start_sim().await;
     assert!(snapshot.counters.telemetry_count > 0);
+    app.exit().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_simulators_log_lines_reach_the_log() {
+    let app = App::new();
+    app.start_sim().await;
+    // A jog changes the mode, which the simulator logs as an event.
+    app.send(Intent::SetRate(2.0));
+    app.send(Intent::JogPressed(Dir::AzPlus));
+    let snapshot = app
+        .wait(Duration::from_secs(5), |s| {
+            s.log.iter().any(|e| {
+                matches!(e.kind, LogKind::Telescope { .. }) && e.text.contains("event: mode")
+            })
+        })
+        .await;
+    assert!(snapshot.log.iter().any(|e| e.kind != LogKind::Info));
+    app.send(Intent::JogReleased(Dir::AzPlus));
     app.exit().await;
 }
 

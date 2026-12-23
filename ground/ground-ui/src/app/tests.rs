@@ -3,12 +3,12 @@
 
 use super::log::LogState;
 use super::{
-    EXIT_MARGIN, GroundApp, HeaderState, MotionState, header, log, motion, overview, pointing,
-    stop_wins, telemetry,
+    EXIT_MARGIN, GroundApp, HeaderState, MotionState, header, log, log_color, motion, overview,
+    pointing, stop_wins, telemetry,
 };
 use crate::controller::{
     ConnectionView, ControllerHandle, Counters, Dir, Intent, JogMode, LogEntry, LogKind,
-    OrientationView, PointingView, Snapshot, TargetRow,
+    OrientationView, PointingView, Snapshot, TargetRow, TelescopeLevel,
 };
 use eframe::egui;
 use egui_kittest::Harness;
@@ -823,9 +823,15 @@ fn log_snapshot() -> Snapshot {
             entry(LogKind::Rejected, "rejected-one", 2),
             entry(LogKind::Command, "command-one", 3),
             entry(LogKind::Rejected, "rejected-two", 4),
-        ],
+            entry(telescope(TelescopeLevel::Warn), "W (9) event: limit hit", 5),
+        ]
+        .into(),
         ..Snapshot::default()
     }
+}
+
+fn telescope(level: TelescopeLevel) -> LogKind {
+    LogKind::Telescope { level }
 }
 
 fn log_harness(filter: Option<LogKind>) -> Harness<'static, Collected<LogState>> {
@@ -869,6 +875,81 @@ fn log_filter_button_selects_kind() {
     assert_eq!(harness.state().state.filter, Some(LogKind::Command));
     assert!(harness.query_by_label("info-one").is_none());
     harness.get_by_label("command-one");
+}
+
+#[test]
+fn log_page_has_save_button_and_telescope_filter() {
+    let mut harness = log_harness(None);
+    harness.run();
+    harness.get_by_label("Telescope").click();
+    harness.run();
+    assert!(matches!(
+        harness.state().state.filter,
+        Some(LogKind::Telescope { .. })
+    ));
+    harness.get_by_label("W (9) event: limit hit");
+    assert!(harness.query_by_label("info-one").is_none());
+    harness.get_by_label("Save").click();
+    harness.run();
+    assert!(
+        harness
+            .state()
+            .intents
+            .iter()
+            .any(|i| matches!(i, Intent::SaveLog))
+    );
+}
+
+#[test]
+fn telescope_errors_are_styled_as_warnings() {
+    let warning = log_color(LogKind::Warning);
+    assert_eq!(log_color(telescope(TelescopeLevel::Error)), warning);
+    assert_eq!(log_color(telescope(TelescopeLevel::Warn)), warning);
+    assert_ne!(log_color(telescope(TelescopeLevel::Info)), warning);
+    assert_ne!(log_color(telescope(TelescopeLevel::Debug)), warning);
+}
+
+fn log_page(snapshot: Snapshot) -> Harness<'static, Collected<LogState>> {
+    let mut harness = Harness::builder()
+        .with_size([1200.0, 800.0])
+        .build_ui_state(
+            move |ui, collected: &mut Collected<LogState>| {
+                let intents = log::show(ui, &snapshot, &mut collected.state);
+                collected.intents.extend(intents);
+            },
+            Collected::new(LogState::default()),
+        );
+    harness.run();
+    harness
+}
+
+#[test]
+fn log_page_shows_discarded_count_when_nonzero() {
+    let mut snapshot = log_snapshot();
+    assert!(
+        log_page(snapshot.clone())
+            .query_by_label_contains("discarded")
+            .is_none()
+    );
+    snapshot.log.discarded = 5;
+    log_page(snapshot).get_by_label_contains("5 older entries discarded");
+}
+
+#[test]
+fn log_lines_dropped_is_shown_when_nonzero() {
+    let mut telemetry = full_telemetry();
+    telemetry.system.as_mut().unwrap().log_lines_dropped = 0;
+    let quiet = Snapshot {
+        telemetry: Some(telemetry),
+        ..log_snapshot()
+    };
+    assert!(log_page(quiet).query_by_label_contains("dropped").is_none());
+    // `full_telemetry` has 25 dropped.
+    let busy = Snapshot {
+        telemetry: Some(full_telemetry()),
+        ..log_snapshot()
+    };
+    log_page(busy).get_by_label_contains("25 telescope log lines dropped");
 }
 
 /// Connected, with a fix, and the given orientation and targets.

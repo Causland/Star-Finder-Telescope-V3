@@ -15,7 +15,9 @@ mod tests;
 pub use self::header::HeaderState;
 pub use self::log::LogState;
 pub use self::motion::MotionState;
-use crate::controller::{ConnectionView, ControllerHandle, Intent, LogEntry, LogKind, Snapshot};
+use crate::controller::{
+    ConnectionView, ControllerHandle, Intent, LogEntry, LogKind, Snapshot, TelescopeLevel,
+};
 use eframe::egui::{self, Color32, RichText};
 use ground_core::tracker::{TrackEnd, TrackPhase, TrackerStatus};
 use starfinder_proto::{Mode, Telemetry, fault_reason};
@@ -335,7 +337,17 @@ fn log_color(kind: LogKind) -> Color32 {
         LogKind::Info => Color32::GRAY,
         LogKind::Command => Color32::LIGHT_BLUE,
         LogKind::Rejected => Color32::from_rgb(255, 120, 80),
-        LogKind::Warning => Color32::YELLOW,
+        // The telescope's errors and warnings read like the app's warnings.
+        LogKind::Warning
+        | LogKind::Telescope {
+            level: TelescopeLevel::Error | TelescopeLevel::Warn,
+        } => Color32::YELLOW,
+        LogKind::Telescope {
+            level: TelescopeLevel::Info,
+        } => Color32::LIGHT_GREEN,
+        LogKind::Telescope {
+            level: TelescopeLevel::Debug | TelescopeLevel::Verbose,
+        } => Color32::DARK_GRAY,
     }
 }
 

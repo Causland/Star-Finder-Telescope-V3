@@ -83,7 +83,16 @@ against `telescope-sim` (`ground-ui/tests`, which start the simulator the same w
 fail, never skip, without it). The pages are tested with `egui_kittest`: each render
 function is driven with a hand-built `Snapshot`, and the test checks the labels shown and
 the intents returned (Stop, arrow-key jogs, Space not pressing a focused button, the log
-filter). No test draws to a real display.
+filter and Save button). No test draws to a real display.
+
+The log history is tested headless too: a fake telescope sends `LogLine` datagrams to the
+session's log port and the snapshot's `Log` shows them as `Telescope` entries with the level
+parsed (`ground-ui/src/controller/tests.rs`, `mod logs`); the 10,000-entry cap and the
+discarded count, the history shared between snapshots, the saved file's name and every line's
+format, and a failing save (read-only folder) are unit tests. They give the controller a
+temporary folder (`ControllerConfig::log_dir`), never the real `$XDG_DATA_HOME`. The
+`controller_sim` test `the_simulators_log_lines_reach_the_log` checks the UI's own simulator
+(started with a free `--log-port` the session binds) gets its lines onto the page.
 
 `ground/ground-core/tests/tracker_sim.rs` checks the trajectory tracker the same way,
 with a small config (`step` 0.5 s, `lead` 6 s, `refill_below` 3 s) and paths built from
