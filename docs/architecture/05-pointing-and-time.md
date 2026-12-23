@@ -62,7 +62,7 @@ Good enough to put the Moon or a bright planet in or near the camera frame.
 D26) and confirms it, the ground station stores the difference between the mount
 model's axis angles for that object and the actual ones as a per-axis offset, and
 applies it to every later plan (D33). It is dropped when the IMU orientation is
-re-taken, the telescope reboots, or an axis reports a new `epoch` (lost turn count,
+re-taken, the telescope reboots (a dropped link alone does not), or an axis reports a new `epoch` (lost turn count,
 [axis](core/axis.md)).
 
 **Stars as targets.** The ephemeris also holds a compiled-in catalog of the 100
@@ -132,9 +132,11 @@ of `ground-ui`:
   middle. The running path is replaced by
   the synced one without stopping; the offset applies to every later go-to.
 - **Stale orientation:** a new session, a telescope reboot (time sync sees the clock go
-  back) or an `epoch` change on either axis discards the orientation and the sync and
+  back, or advance less than the laptop's by more than 2 s across a reconnect) or an
+  `epoch` change on either axis discards the orientation and the sync and
   stops a track that follows a target; Go and Sync stay disabled until Orient runs again.
-  Re-orienting clears the sync.
+  A dropped link that comes back to the same boot does **not** discard them: the mount
+  did not move its axes' reference. Re-orienting clears the sync.
 
 **Acceptance in the simulator.** `ground-core/tests/pointing_sim.rs` runs Orient, go-to,
 sync and tracking against `telescope-sim` with a geared scenario: gear ratio 6:1 on az
@@ -178,7 +180,8 @@ clock.
 - Planning happens in UTC (the ephemeris), then each instant is converted to
   telescope clock before upload.
 - A telescope reboot resets its clock. The ground station detects the jump (clock
-  went backwards or `Hello` reports a new boot) and re-syncs before uploading.
+  went backwards, or advanced less than the laptop's across a reconnect) and re-syncs
+  before uploading.
 
 **Where UTC comes from:** the laptop's system clock. If the laptop has been offline
 for a long time it may be off by seconds; when the GPS has a fix, the ground station

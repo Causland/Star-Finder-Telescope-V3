@@ -7,7 +7,7 @@
 //! move (jog, step, go-to, sweep, go to a target) while Orient runs.
 //!
 //! The orientation is only good for the axis angles it was measured with: a new session, a
-//! telescope reboot or a turn count lost on either axis (`epoch`) discards it and the sync,
+//! telescope reboot (not a reconnect) or a turn count lost on either axis (`epoch`) discards it and the sync,
 //! and stops a track that follows a target.
 
 use super::track::{EventPath, Followed, Loan, Offset, maybe_applied, rejected, take};
@@ -292,6 +292,12 @@ impl Controller {
         orienting
     }
 
+    /// Gives up a running Orient; true if there was one. Its task is not cancelled here: the
+    /// stop that follows does.
+    pub(super) fn abort_orient(&mut self) -> bool {
+        self.pointing.orienting.take().is_some()
+    }
+
     /// A new session: nothing measured before applies.
     pub(super) fn pointing_new_session(&mut self) {
         let had = self.pointing.oriented.is_some() || self.pointing.sync.is_some();
@@ -306,17 +312,19 @@ impl Controller {
         };
     }
 
-    /// Takes in the session state after a change: the UTC check and the epochs of new
-    /// telemetry, and the telescope reboots counted.
-    pub(super) fn pointing_session_changed(&mut self, new_telemetry: bool, clock_resets: u32) {
+    /// Takes in the telescope reboots the session counts: each drops the orientation and
+    /// the sync. A reconnect without a reboot keeps them.
+    pub(super) fn pointing_clock_resets(&mut self, clock_resets: u32) {
         let rebooted = clock_resets > self.pointing.clock_resets;
         self.pointing.clock_resets = clock_resets;
         if rebooted {
             self.discard_orientation(REBOOTED);
         }
-        if !new_telemetry {
-            return;
-        }
+    }
+
+    /// Takes in a new telemetry sample (already the controller's latest): the UTC check
+    /// and the epochs.
+    pub(super) fn pointing_telemetry(&mut self) {
         let Some(telemetry) = self.telemetry.as_ref() else {
             return;
         };

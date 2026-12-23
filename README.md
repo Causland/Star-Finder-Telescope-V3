@@ -17,7 +17,9 @@ Camera, log forwarding, and OTA are not built yet. The ground station has its fi
 slice: a `ground-core` session (link, time sync, telemetry, manual moves) tested against
 the simulator, and an egui app on top of it (jogs, go-to, test tracks, telemetry and log
 pages) that can start the simulator itself. It also does Orient, Sync, and go-to and
-tracking for the Moon, the planets and 100 named stars. The hardware is not tried yet.
+tracking for the Moon, the planets and 100 named stars. It redials a dropped link every
+second and carries on: a track resumes, a stop asked for meanwhile is sent first, and the
+orientation is kept unless the telescope rebooted. The hardware is not tried yet.
 
 ## Repository
 

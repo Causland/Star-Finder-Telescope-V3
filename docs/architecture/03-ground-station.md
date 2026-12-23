@@ -158,6 +158,25 @@ snapshot and page state in, intents out.
   filtered by kind (info, command, rejected, warning).
 - **Live values** are shown only while connected; after a disconnect the snapshot keeps the
   last telemetry and the pages dim it.
+- **Reconnecting**: when the session loses the link the header shows `Reconnecting… (N s)`
+  (hover: the attempt number) and the log `link lost: <reason> — reconnecting`; Disconnect
+  gives the session up. Held jogs are released and Orient is aborted (`orient: aborted —
+  link lost`), each with a stop; neither is resumed. The controller refuses moves, tracks and
+  Orient (logged `reconnecting`; the Pointing page greys its buttons with that reason). **Stop is not**: with a track it goes through
+  `Tracker::stop()`, which waits for the link by itself; without one, or while a track is
+  still starting, the controller tries the stop directly and, if the link is down
+  (`SessionError::Reconnecting`), calls `Session::stop_when_reconnected()`, asking again
+  every 50 ms until the session has taken it. A queued stop stays unconfirmed (STOP NOT
+  CONFIRMED) until telemetry received after the reconnect shows the telescope neither
+  jogging nor on a trajectory; the session sends it before anything else. On return the
+  log says `reconnected after N s`, with ` (telescope rebooted: orientation and sync
+  dropped)` after a reboot. A running track resumes by itself (`track resumed`, or `track
+  restarted from Hold` when the telescope ran out its buffer), or ends `telescope
+  rebooted`. A reconnect alone keeps the orientation and the sync.
+- **History**: the controller takes every sample from the session's telemetry broadcast
+  (not the latest-state `watch`), so the plots and the history have every sample; samples
+  it misses by falling behind are counted (`telemetry lagged`, with the other counters).
+  The plots break the line where two samples are more than 1 s apart.
 - **Stop**: Space is Stop on every page, except while a text field has focus; Esc is Stop
   always, also while typing. Both keys are consumed, so they never press a focused button,
   and a frame with a Stop sends nothing that starts motion. A Stop that is not accepted is
@@ -181,12 +200,11 @@ snapshot and page state in, intents out.
   `sync_offset`. Tested against a geared `telescope-sim` in
   `ground-core/tests/pointing_sim.rs`.
 
-Known limits: telemetry bursts can be coalesced by the session's `watch` channel, which
-leaves holes in the plotted history; a nudge's boundary is plotted at the time the
-nudge was accepted, not when the path splice takes effect.
+Known limits: a nudge's boundary is plotted at the time the nudge was accepted, not when
+the path splice takes effect.
 
-Not built yet: telescope log forwarding and live-view receivers, reconnect, camera,
-focus, config, OTA and logs.
+Not built yet: telescope log forwarding and live-view receivers, camera, focus, config,
+OTA and logs.
 
 ## Duties that follow from the firmware design
 

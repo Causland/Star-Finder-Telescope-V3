@@ -34,6 +34,7 @@ pub(super) fn track_end_text(end: &TrackEnd, target: Option<Target>) -> String {
             "{} dropped below the reachable elevation — track ended",
             target.name()
         ),
+        (TrackEnd::TelescopeRebooted, _) => "track ended: telescope rebooted".into(),
         _ => format!("track ended: {end:?}"),
     }
 }
@@ -93,6 +94,10 @@ pub(super) struct Track {
     /// A manual move of this app may have been in effect when the start was asked for: a
     /// start that fails (or is cancelled other than by a stop) stops the mount.
     was_moving: bool,
+    /// The track went through `Waiting` and has not been running since.
+    waited: bool,
+    /// ... and was started afresh meanwhile (`Starting` after `Waiting`).
+    restarted: bool,
 }
 
 impl Track {
@@ -327,6 +332,8 @@ impl Controller {
             since_us: estimate.to_telescope_us(now),
             stopping: false,
             was_moving: self.manual_moved,
+            waited: false,
+            restarted: false,
         });
         self.series_dirty = true;
         let slot = self.tracker.clone();
@@ -529,10 +536,36 @@ impl Controller {
 
     /// Takes in the track's latest status; `alive` is false once the tracker task is gone.
     pub(super) fn track_status_changed(&mut self, alive: bool) {
-        let Some(status) = self.track.as_mut().and_then(|t| t.status.as_mut()) else {
+        let Some(track) = self.track.as_mut() else {
+            return;
+        };
+        let Some(status) = track.status.as_mut() else {
             return;
         };
         let phase = status.borrow_and_update().phase.clone();
+        let resumed = match &phase {
+            TrackPhase::Waiting => {
+                track.waited = true;
+                track.restarted = false;
+                None
+            }
+            TrackPhase::Starting if track.waited => {
+                track.restarted = true;
+                None
+            }
+            TrackPhase::Tracking | TrackPhase::Finishing if track.waited => {
+                track.waited = false;
+                Some(if track.restarted {
+                    "track restarted from Hold"
+                } else {
+                    "track resumed"
+                })
+            }
+            _ => None,
+        };
+        if let Some(text) = resumed {
+            self.log(LogKind::Info, text);
+        }
         match phase {
             TrackPhase::Ended(end) => self.end_track(end),
             _ if !alive => {

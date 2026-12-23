@@ -702,6 +702,7 @@ fn connected(telemetry: Option<Telemetry>) -> Snapshot {
             receive_errors: 3,
             out_of_order: 4,
             clock_resets: 5,
+            telemetry_lagged: 6,
         },
         ..Snapshot::default()
     }
@@ -772,6 +773,7 @@ fn telemetry_page_lists_every_field() {
         "receive errors",
         "out of order",
         "clock resets",
+        "telemetry lagged",
     ] {
         harness.get_by_label(label);
     }
@@ -1121,4 +1123,54 @@ fn go_is_disabled_without_a_fix() {
     let mut harness = pointing_harness(snapshot);
     harness.run();
     assert_eq!(go_enabled(&harness), [false]);
+}
+
+#[test]
+fn header_shows_reconnecting_with_seconds() {
+    let snapshot = Snapshot {
+        connection: ConnectionView::Reconnecting {
+            since: std::time::SystemTime::now() - Duration::from_secs(7),
+            attempts: 4,
+        },
+        ..Snapshot::default()
+    };
+    let mut harness = header_harness(snapshot);
+    harness.run();
+    // Seconds since the link was lost, counted by the clock.
+    let shown = ["Reconnecting… (7 s)", "Reconnecting… (8 s)"]
+        .iter()
+        .any(|text| harness.query_by_label(text).is_some());
+    assert!(shown);
+    // Stop stays usable, and the link can be given up.
+    harness.get_by_label("Disconnect").click();
+    harness.run();
+    assert!(
+        harness
+            .state()
+            .intents
+            .iter()
+            .any(|intent| matches!(intent, Intent::Disconnect))
+    );
+}
+
+#[test]
+fn reconnecting_greys_orient_and_says_why() {
+    let snapshot = Snapshot {
+        connection: ConnectionView::Reconnecting {
+            since: std::time::SystemTime::now(),
+            attempts: 1,
+        },
+        ..Snapshot::default()
+    };
+    let mut harness = pointing_harness(snapshot);
+    harness.run();
+    assert!(
+        harness
+            .get_by_label("Orient")
+            .accesskit_node()
+            .is_disabled()
+    );
+    harness.get_by_label("Orient").hover();
+    harness.run();
+    assert!(harness.query_by_label("reconnecting").is_some());
 }
