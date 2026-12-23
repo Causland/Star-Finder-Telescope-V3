@@ -351,18 +351,22 @@ fn log_color(kind: LogKind) -> Color32 {
     }
 }
 
-/// One log line: the wall-clock time of day in UTC, then the text.
-fn log_line(ui: &mut egui::Ui, entry: &LogEntry) {
+fn log_time(entry: &LogEntry) -> String {
     let secs = entry
         .at
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let time = format!(
+    format!(
         "{:02}:{:02}:{:02}",
         secs / 3600 % 24,
         secs / 60 % 60,
         secs % 60
-    );
+    )
+}
+
+/// One log line: the wall-clock time of day in UTC, then the text.
+fn log_line(ui: &mut egui::Ui, entry: &LogEntry) {
+    let time = log_time(entry);
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(time).monospace().weak());
         ui.label(RichText::new(&entry.text).color(log_color(entry.kind)));

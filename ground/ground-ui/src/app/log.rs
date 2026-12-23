@@ -1,7 +1,7 @@
 //! The Log page: the app's log and the telescope's lines, newest first, filtered by kind,
 //! with a Save button.
 
-use super::{log_color, log_line};
+use super::{log_color, log_time};
 use crate::controller::{Intent, LogKind, Snapshot, TelescopeLevel};
 use eframe::egui::{self, RichText};
 
@@ -81,17 +81,38 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut LogState) -> Vec
         );
     }
     ui.separator();
-    egui::ScrollArea::vertical()
-        .auto_shrink(false)
-        .show(ui, |ui| {
-            for entry in snapshot
-                .log
-                .iter()
-                .rev()
-                .filter(|entry| state.filter.is_none_or(|kind| matches(kind, entry.kind)))
-            {
-                log_line(ui, entry);
+    // Newest first. Only the rows in view are laid out: the history holds up to 10,000
+    // entries and the page is redrawn at the telemetry rate. Rows are one line each, so
+    // they have one height; a long line is cut and its hover shows all of it.
+    let shown: Vec<usize> = (0..snapshot.log.len())
+        .rev()
+        .filter(|&i| {
+            state
+                .filter
+                .is_none_or(|kind| matches(kind, snapshot.log[i].kind))
+        })
+        .collect();
+    let row_height = ui.text_style_height(&egui::TextStyle::Monospace);
+    egui::ScrollArea::vertical().auto_shrink(false).show_rows(
+        ui,
+        row_height,
+        shown.len(),
+        |ui, rows| {
+            for &i in &shown[rows] {
+                log_row(ui, &snapshot.log[i]);
             }
-        });
+        },
+    );
     intents
+}
+
+/// One row: the time of day, then the text on one line.
+fn log_row(ui: &mut egui::Ui, entry: &crate::controller::LogEntry) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(log_time(entry)).monospace().weak());
+        ui.add(
+            egui::Label::new(RichText::new(&entry.text).color(log_color(entry.kind))).truncate(),
+        )
+        .on_hover_text(&entry.text);
+    });
 }

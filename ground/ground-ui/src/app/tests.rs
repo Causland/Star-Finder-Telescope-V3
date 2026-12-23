@@ -924,6 +924,24 @@ fn log_page(snapshot: Snapshot) -> Harness<'static, Collected<LogState>> {
 }
 
 #[test]
+fn a_full_history_lays_out_only_the_rows_in_view() {
+    let entries: Vec<LogEntry> = (0..10_000)
+        .map(|n| entry(LogKind::Info, &format!("history-entry-{n}"), n))
+        .collect();
+    let snapshot = Snapshot {
+        log: entries.into(),
+        ..Snapshot::default()
+    };
+    let harness = log_page(snapshot);
+    let laid_out = harness
+        .query_all_by_label_contains("history-entry-")
+        .count();
+    assert!(laid_out > 0 && laid_out < 100, "{laid_out} rows laid out");
+    // Newest first.
+    harness.get_by_label("history-entry-9999");
+}
+
+#[test]
 fn log_page_shows_discarded_count_when_nonzero() {
     let mut snapshot = log_snapshot();
     assert!(

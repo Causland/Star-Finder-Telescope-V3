@@ -2577,9 +2577,9 @@ mod logs {
     #[cfg(unix)]
     #[tokio::test]
     async fn save_error_is_logged() {
-        use std::os::unix::fs::PermissionsExt;
         let data = tempfile::tempdir().unwrap();
-        std::fs::set_permissions(data.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+        // A file where the folder should be fails create_dir_all even for root.
+        std::fs::write(data.path().join("starfinder"), "in the way").unwrap();
         let dir = data.path().join("starfinder").join("logs");
         let mut controller = controller_with(ControllerConfig {
             log_dir: Some(dir.clone()),
@@ -2587,7 +2587,6 @@ mod logs {
         });
         controller.log(LogKind::Info, "first");
         controller.save_log();
-        std::fs::set_permissions(data.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
         let last = controller.log.back().unwrap();
         assert_eq!(last.kind, LogKind::Warning, "{last:?}");
         assert!(last.text.contains("cannot save the log"), "{last:?}");
