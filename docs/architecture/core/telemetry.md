@@ -59,7 +59,7 @@ by the application core design.
 | Free heap | the runtime, passed as a value |
 | Link stats | link snapshot ([link](link.md)) |
 | Config source (stored or defaults), unsaved changes | `ConfigSnapshot_t` from the [config store](config-store.md), read on the network task; every fallback (nothing stored, unreadable, invalid) is `DEFAULTS` |
-| Log lines dropped (*new*) | log forwarder snapshot ([log forwarder](log-forwarder.md)) |
+| Log lines dropped (*new*) | log forwarder snapshot ([log forwarder](log-forwarder.md)): lines lost while the link is up only |
 | OTA confirmed (*new*) | OTA snapshot ([OTA](ota.md)) |
 | Control tick overruns (*new*) | control loop snapshot ([control loop](control-loop.md)) |
 

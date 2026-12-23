@@ -245,6 +245,8 @@ void Runtime::forwardLogs(uint64_t nowUs)
       }
     }
   }
+  m_logs.forwarder.observeEventDrops(link,
+                                     m_logs.tickEvents.dropped() + m_logs.networkEvents.dropped());
   m_logs.forwarder.step(link, m_logPublisher);
 }
 

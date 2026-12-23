@@ -346,16 +346,41 @@ TEST(EventLogger, GpsFixLostAndRegainedAfterSilentBaseline)
   EXPECT_EQ(text(events[1]), "W (4) event: GPS fix lost");
 }
 
-TEST(EventLogger, BootConfigFromStorageAndOnDefaults)
+TEST(EventLogger, BootConfigFollowsEveryLinkConnected)
 {
   NetworkEventDetector detector;
   detector.bootConfig(1000, core::ConfigSnapshot_t{core::ConfigSource::STORED, false});
-  detector.bootConfig(2000, core::ConfigSnapshot_t{core::ConfigSource::INVALID, false});
+  detector.observe(2000, LinkState::DISCONNECTED, std::nullopt);
+  EXPECT_TRUE(drainAll(detector).empty()); // nothing at boot: no client yet
+  detector.observe(3'000'000, LinkState::CONNECTED, std::nullopt);
+  auto events{drainAll(detector)};
+  ASSERT_EQ(events.size(), 2U);
+  EXPECT_EQ(text(events[0]), "I (3000) event: link connected");
+  EXPECT_EQ(text(events[1]), "I (3000) event: config from storage");
+  detector.observe(4'000'000, LinkState::DISCONNECTED, std::nullopt);
+  detector.observe(5'000'000, LinkState::CONNECTED, std::nullopt);
+  events = drainAll(detector);
+  ASSERT_EQ(events.size(), 2U);
+  EXPECT_EQ(text(events[0]), "I (5000) event: link connected");
+  EXPECT_EQ(text(events[1]), "I (5000) event: config from storage");
+}
+
+TEST(EventLogger, BootConfigOnDefaultsIsAWarning)
+{
+  NetworkEventDetector detector;
+  detector.bootConfig(1000, core::ConfigSnapshot_t{core::ConfigSource::INVALID, false});
+  detector.observe(2'000'000, LinkState::CONNECTED, std::nullopt);
   const auto events{drainAll(detector)};
   ASSERT_EQ(events.size(), 2U);
-  EXPECT_EQ(text(events[0]), "I (1) event: config from storage");
   EXPECT_EQ(core::formatEvent(events[1]).level, core::LogLevel::WARN);
-  EXPECT_EQ(text(events[1]), "W (2) event: config on defaults: INVALID");
+  EXPECT_EQ(text(events[1]), "W (2000) event: config on defaults: INVALID");
+}
+
+TEST(EventLogger, NoBootConfigLineWithoutBootConfig)
+{
+  NetworkEventDetector detector;
+  detector.observe(2'000'000, LinkState::CONNECTED, std::nullopt);
+  EXPECT_EQ(drainAll(detector).size(), 1U);
 }
 
 TEST(EventLogger, FormatTakesMillisecondsFromMicroseconds)

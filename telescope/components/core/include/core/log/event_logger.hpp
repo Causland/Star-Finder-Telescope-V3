@@ -149,9 +149,10 @@ public:
   /// @param[in] fix the GPS fix, or none.
   void observe(uint64_t nowUs, LinkState link, const std::optional<GpsFix_t>& fix);
 
-  /// Record where the boot config came from.
+  /// Remember where the boot config came from. Nothing is logged now, since no client can be
+  /// connected yet; `observe` records it right after each `LINK_CONNECTED`.
   ///
-  /// @param[in] nowUs telescope time, in µs.
+  /// @param[in] nowUs unused; kept so callers pass the boot time.
   /// @param[in] config the config snapshot.
   void bootConfig(uint64_t nowUs, const ConfigSnapshot_t& config);
 
@@ -167,10 +168,14 @@ public:
   [[nodiscard]] uint32_t dropped() const { return m_ring.dropped(); }
 
 private:
+  /// Record the boot config line, if `bootConfig` ran.
+  void pushBootConfig(uint64_t nowUs);
+
   EventRing m_ring;
   LinkState m_link{LinkState::DISCONNECTED}; ///< Previous link state.
   bool m_gpsSeen{};                          ///< A GPS observation has been made.
   bool m_hasFix{};                           ///< Previous fix state.
+  std::optional<ConfigSource> m_bootSource;  ///< Boot config source, once `bootConfig` ran.
 };
 
 /// Format an event as `L (ms) event: text`, at its level.

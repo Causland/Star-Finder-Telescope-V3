@@ -31,7 +31,8 @@ public:
   /// @return how many lines were written to `out`; 0 if none are buffered.
   virtual std::size_t drain(std::span<LogLine_t> out) = 0;
 
-  /// @return how many lines the hook could not buffer so far.
+  /// @return how many lines the hook could not buffer since boot. The forwarder reports only
+  /// those lost while a client was connected.
   [[nodiscard]] virtual uint32_t lost() const = 0;
 };
 

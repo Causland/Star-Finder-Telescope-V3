@@ -386,6 +386,7 @@ void NetworkEventDetector::observe(uint64_t nowUs, LinkState link,
     if (link == LinkState::CONNECTED)
     {
       m_ring.push({.nowUs = nowUs, .kind = EventKind::LINK_CONNECTED});
+      pushBootConfig(nowUs);
     }
     else if (link == LinkState::SILENT)
     {
@@ -403,16 +404,25 @@ void NetworkEventDetector::observe(uint64_t nowUs, LinkState link,
   m_hasFix = hasFix;
 }
 
-void NetworkEventDetector::bootConfig(uint64_t nowUs, const ConfigSnapshot_t& config)
+void NetworkEventDetector::bootConfig(uint64_t /*nowUs*/, const ConfigSnapshot_t& config)
 {
-  if (config.source == ConfigSource::STORED)
+  m_bootSource = config.source;
+}
+
+void NetworkEventDetector::pushBootConfig(uint64_t nowUs)
+{
+  if (!m_bootSource)
+  {
+    return;
+  }
+  if (*m_bootSource == ConfigSource::STORED)
   {
     m_ring.push({.nowUs = nowUs, .kind = EventKind::CONFIG_FROM_STORE});
   }
   else
   {
     m_ring.push(
-        {.nowUs = nowUs, .kind = EventKind::CONFIG_DEFAULTS, .configSource = config.source});
+        {.nowUs = nowUs, .kind = EventKind::CONFIG_DEFAULTS, .configSource = *m_bootSource});
   }
 }
 

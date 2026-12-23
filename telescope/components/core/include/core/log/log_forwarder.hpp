@@ -34,12 +34,39 @@ public:
   virtual void send(const LogLine_t& line) = 0;
 };
 
+/// Counts a lost-lines total that grows on another thread, but only the part that grew while the
+/// link was up (`CONNECTED` or `SILENT`).
+class UpLossCounter
+{
+public:
+  /// Fold in the source's running total.
+  ///
+  /// @param[in] up the link is up.
+  /// @param[in] total the source's lost lines since boot.
+  void observe(bool up, uint32_t total)
+  {
+    if (up)
+    {
+      m_counted += total - m_seen;
+    }
+    m_seen = total;
+  }
+
+  /// @return lines lost while the link was up.
+  [[nodiscard]] uint32_t count() const { return m_counted; }
+
+private:
+  uint32_t m_seen{};    ///< Total at the last `observe`.
+  uint32_t m_counted{}; ///< Losses seen while up.
+};
+
 /// Fire and forget: lines are sent only while a command client exists, and nothing is stored.
 ///
 /// Lines come from the platform's `LogSource` and from `push`, which always queues (dropping the
-/// oldest and counting it when full). `step` sends queued lines, or with the link `DISCONNECTED`
-/// discards them without counting them as dropped; so a line pushed just before the first
-/// `step` with a client is sent. Not thread-safe: network task only.
+/// oldest when full). `step` sends queued lines, or with the link `DISCONNECTED` discards them;
+/// so a line pushed just before the first `step` with a client is sent. `dropped()` counts only
+/// lines lost while the link is up; lines discarded or overflowing while it is `DISCONNECTED`
+/// are not counted. Not thread-safe: network task only.
 class LogForwarder
 {
 public:
@@ -59,7 +86,15 @@ public:
   /// @param[in] sink where to send lines.
   void step(LinkState link, LogSink& sink);
 
-  /// @return lines lost: dropped from a full queue, plus `LogSource::lost()`.
+  /// Fold in the event detectors' running drop total (their rings' overflow since boot). Call
+  /// once per pass, with the same link as `step`.
+  ///
+  /// @param[in] link current link state.
+  /// @param[in] total events the detectors dropped since boot.
+  void observeEventDrops(LinkState link, uint32_t total);
+
+  /// @return lines lost while the link was up (`CONNECTED` or `SILENT`): dropped from a full
+  /// queue, lost by the source, or dropped by the event rings (`observeEventDrops`).
   [[nodiscard]] uint32_t dropped() const;
 
   /// @return lines waiting in the queue.
@@ -78,7 +113,10 @@ private:
   std::array<LogLine_t, LOG_QUEUE_LINES> m_queue; ///< Ring of waiting lines.
   std::size_t m_head{};                           ///< Index of the oldest line.
   std::size_t m_count{};                          ///< Lines waiting.
-  uint32_t m_queueDrops{};                        ///< Lines dropped from a full queue.
+  bool m_linkUp{};                                ///< Link state at the last `step`.
+  uint32_t m_queueDrops{};                        ///< Lines dropped from a full queue, link up.
+  UpLossCounter m_sourceLoss;                     ///< Source losses while the link was up.
+  UpLossCounter m_eventLoss;                      ///< Event-ring drops while the link was up.
 };
 
 } // namespace core

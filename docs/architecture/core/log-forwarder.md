@@ -15,8 +15,10 @@ It never blocks whoever logged the line, including the control loop.
 ## Owned state
 
 - Bounded queue of 64 log lines (compiled in).
-- Drop counter (lines lost in the platform hook plus lines dropped from this queue),
-  reported as `log_lines_dropped` in [telemetry](telemetry.md).
+- Drop counter, reported as `log_lines_dropped` in [telemetry](telemetry.md). It counts only
+  lines lost while the link is up (connected or silent): this queue overflowing, the
+  platform capture ring overflowing, and the event rings overflowing. Lines discarded or
+  overflowing while disconnected are not counted.
 - `ConfigSection` `log_forwarder`: `min_level` (default Info) and `lines_per_step`
   (1–64, default 16), both read at boot.
 
@@ -49,7 +51,7 @@ task, outside the control tick, after telemetry.
 Detects state changes and turns them into lines `L (ms) event: text`, `L` one of
 `E W I D V`, `ms` the telescope clock. The control tick runs only compares and records
 compact events in a lock-free ring (`TickEventDetector`); the network task detects link,
-GPS and boot-config events (`NetworkEventDetector`), then formats every record and
+GPS events and the boot-config event (`NetworkEventDetector`), then formats every record and
 `push`es it. Limit-switch and IMU events are limited to one per second per source.
 
 | Level | Events |
@@ -58,13 +60,16 @@ GPS and boot-config events (`NetworkEventDetector`), then formats every record a
 | `W` | limit hit, IMU implausible, GPS fix lost, config on defaults, link silent, overruns increasing |
 | `I` | mode change, fault cleared, limit released, IMU plausible, GPS fix regained, config from storage, link connected |
 
-There is no "disconnected" line: it could never arrive.
+There is no "disconnected" line: it could never arrive. The boot-config line (config from
+storage, or on defaults and why) is remembered at boot and queued right after every
+"link connected" line, so each client sees it; at boot itself no client can receive it.
 
 ## Invariants
 
-- When the queue is full, the **oldest** line is dropped and counted.
+- When the queue is full, the **oldest** line is dropped; it is counted only if the link
+  is up.
 - With no ground station connected, lines are discarded at the next step, boot lines
-  included. Losing logs while disconnected is accepted.
+  included, and are not counted as dropped. Losing logs while disconnected is accepted.
 - The forwarder does not log per line it sends. Otherwise every send would create a
   new line.
 - Lines are sent in the order they were queued. Text is at most 199 bytes; longer text

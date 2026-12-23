@@ -87,7 +87,7 @@ owning component (e.g. `abort trajectory first`, `axes moving`). Owners per comm
 - Trajectory: ID, points buffered, current index, time to buffer end.
 - GPS: lat/lon/alt, UTC, and age of the fix (absent without a fresh fix).
 - IMU: raw magnetometer and accelerometer vectors, tube elevation, plausible.
-- System: firmware version, uptime, free heap, link stats, config source (stored or defaults), unsaved config changes, log lines dropped, OTA confirmed, control tick overruns.
+- System: firmware version, uptime, free heap, link stats, config source (stored or defaults), unsaved config changes, log lines dropped (only those lost while the link is up), OTA confirmed, control tick overruns.
 
 Field-by-field sources: [core/telemetry.md](core/telemetry.md#field-table).
 

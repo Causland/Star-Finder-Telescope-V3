@@ -196,20 +196,61 @@ TEST(LogForwarder, KeepsOrderAcrossSourceAndPushedEvents)
                                                   "t3", "t4", "t5"}));
 }
 
-TEST(LogForwarder, CountsSourceLostLines)
+TEST(LogForwarder, CountsSourceLostLinesWhileLinkIsUp)
 {
   test::FakeLogSource source;
   LogForwarder forwarder(source, LogLevel::VERBOSE, 16);
-  EXPECT_EQ(forwarder.dropped(), 0U);
-  source.setLost(5);
-  EXPECT_EQ(forwarder.dropped(), 5U);
   RecordingSink sink;
+  source.setLost(5); // before any client: not counted
+  forwarder.step(LinkState::DISCONNECTED, sink);
+  EXPECT_EQ(forwarder.dropped(), 0U);
   forwarder.step(LinkState::CONNECTED, sink);
+  EXPECT_EQ(forwarder.dropped(), 0U);
+  source.setLost(8);
+  forwarder.step(LinkState::CONNECTED, sink);
+  EXPECT_EQ(forwarder.dropped(), 3U);
+  source.setLost(9);
+  forwarder.step(LinkState::SILENT, sink);
+  EXPECT_EQ(forwarder.dropped(), 4U);
+  source.setLost(20); // lost while disconnected: not counted
+  forwarder.step(LinkState::DISCONNECTED, sink);
+  forwarder.step(LinkState::CONNECTED, sink);
+  EXPECT_EQ(forwarder.dropped(), 4U);
   for (int i = 0; i < 65; ++i)
   {
     forwarder.push(line("x"));
   }
-  EXPECT_EQ(forwarder.dropped(), 6U);
+  EXPECT_EQ(forwarder.dropped(), 5U);
+}
+
+TEST(LogForwarder, QueueOverflowWhileDisconnectedIsNotCounted)
+{
+  test::FakeLogSource source;
+  LogForwarder forwarder(source, LogLevel::VERBOSE, 16);
+  RecordingSink sink;
+  forwarder.step(LinkState::DISCONNECTED, sink);
+  for (int i = 0; i < 100; ++i)
+  {
+    forwarder.push(line("x"));
+  }
+  EXPECT_EQ(forwarder.dropped(), 0U);
+  forwarder.step(LinkState::DISCONNECTED, sink);
+  EXPECT_EQ(forwarder.dropped(), 0U);
+}
+
+TEST(LogForwarder, CountsEventRingDropsWhileLinkIsUp)
+{
+  test::FakeLogSource source;
+  LogForwarder forwarder(source, LogLevel::VERBOSE, 16);
+  forwarder.observeEventDrops(LinkState::DISCONNECTED, 4); // before any client: not counted
+  EXPECT_EQ(forwarder.dropped(), 0U);
+  forwarder.observeEventDrops(LinkState::CONNECTED, 6);
+  EXPECT_EQ(forwarder.dropped(), 2U);
+  forwarder.observeEventDrops(LinkState::SILENT, 7);
+  EXPECT_EQ(forwarder.dropped(), 3U);
+  forwarder.observeEventDrops(LinkState::DISCONNECTED, 50);
+  forwarder.observeEventDrops(LinkState::CONNECTED, 50);
+  EXPECT_EQ(forwarder.dropped(), 3U);
 }
 
 } // namespace

@@ -200,7 +200,10 @@ switch.
 datagram) to the command client's address, on port 8002 (`--log-port`; `0` turns it off), and
 only while a client is connected. They are the firmware's event lines (`I (1234) event: mode
 Manual`) and the simulator's own (`I (1234) sim: event ...` for scenario events and stdin
-commands).
+commands). Right after each `link connected` line it sends the boot-config line (`config from
+storage`, or `config on defaults` and why). Telemetry `log_lines_dropped` counts only lines lost
+while the link is up (queue, capture-ring or event-ring overflow); lines discarded or overflowing
+while disconnected are not counted.
 
 **Truth channel.** The simulator also sends the simulation's ground truth, which the firmware
 never sees, so tests can measure real pointing error rather than what the telescope believes.

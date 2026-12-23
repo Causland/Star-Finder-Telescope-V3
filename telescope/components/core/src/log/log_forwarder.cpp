@@ -58,8 +58,10 @@ void LogForwarder::push(const LogLine_t& line)
 
 void LogForwarder::step(LinkState link, LogSink& sink)
 {
+  m_linkUp = link != LinkState::DISCONNECTED;
   drainSource();
-  if (link == LinkState::DISCONNECTED)
+  m_sourceLoss.observe(m_linkUp, m_source.lost());
+  if (!m_linkUp)
   {
     m_head = 0;
     m_count = 0;
@@ -73,9 +75,14 @@ void LogForwarder::step(LinkState link, LogSink& sink)
   }
 }
 
+void LogForwarder::observeEventDrops(LinkState link, uint32_t total)
+{
+  m_eventLoss.observe(link != LinkState::DISCONNECTED, total);
+}
+
 uint32_t LogForwarder::dropped() const
 {
-  return m_queueDrops + m_source.lost();
+  return m_queueDrops + m_sourceLoss.count() + m_eventLoss.count();
 }
 
 std::size_t LogForwarder::depth() const
@@ -108,7 +115,10 @@ void LogForwarder::enqueue(const LogLine_t& line)
   {
     m_head = (m_head + 1) % LOG_QUEUE_LINES;
     --m_count;
-    ++m_queueDrops;
+    if (m_linkUp)
+    {
+      ++m_queueDrops;
+    }
   }
   m_queue.at((m_head + m_count) % LOG_QUEUE_LINES) = line;
   ++m_count;
