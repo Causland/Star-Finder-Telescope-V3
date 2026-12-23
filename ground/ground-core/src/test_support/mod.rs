@@ -6,9 +6,9 @@ pub mod relay;
 
 use crate::session::{LogBind, Session, SessionConfig, SessionError, SessionState, TelemetryBind};
 use starfinder_proto::{
-    Accepted, Axis, AxisState, FaultReason, GpsFix, HelloReply, ImuState, LogLine, ManualMove,
-    Message, Mode, RejectReason, Rejected, Request, Response, Telemetry, Vec3 as ProtoVec3,
-    fault_reason, manual_move, request, response,
+    Accepted, Axis, AxisState, Config, ConfigGetReply, FaultReason, GpsFix, HelloReply, ImuState,
+    LogLine, ManualMove, Message, Mode, RejectReason, Rejected, Request, Response, Telemetry,
+    Vec3 as ProtoVec3, fault_reason, manual_move, request, response,
 };
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -43,6 +43,8 @@ pub struct Fake {
     /// The clock at `booted`: the stamps run on from here in real time.
     boot_clock_us: u64,
     booted: Instant,
+    /// When set, `ConfigGet` is answered with this on the way, like a Ping.
+    pub config_reply: Option<Config>,
 }
 
 /// The fake's clock at boot.
@@ -94,15 +96,20 @@ impl Fake {
         .await;
     }
 
-    /// The next request that is not an idle Ping; Pings are answered on the way. `None`
+    /// The next request that is not an idle Ping (nor a `ConfigGet` while `config_reply` is
+    /// set); those are answered on the way. `None`
     /// once the session has closed the connection.
     pub async fn try_next_command(&mut self) -> Option<request::Command> {
         loop {
             let command = self.read_request().await?.command.unwrap();
-            if matches!(command, request::Command::Ping(_)) {
-                self.accept().await;
-            } else {
-                return Some(command);
+            match (&command, &self.config_reply) {
+                (request::Command::Ping(_), _) => self.accept().await,
+                (request::Command::ConfigGet(_), Some(config)) => {
+                    let config = Some(*config);
+                    self.reply(response::Result::ConfigGet(ConfigGetReply { config }))
+                        .await;
+                }
+                _ => return Some(command),
             }
         }
     }
@@ -151,6 +158,7 @@ pub async fn accept_fake_at(
         clock_us,
         boot_clock_us: clock_us,
         booted: Instant::now(),
+        config_reply: None,
     };
     let hello = fake.read_request().await.unwrap();
     fake.reply(response::Result::Hello(HelloReply {

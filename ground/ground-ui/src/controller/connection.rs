@@ -245,6 +245,7 @@ impl Controller {
                 self.samples = Some(session.telemetry_samples());
                 self.logs = Some(session.log_lines());
                 self.session = Some(session);
+                self.config_new_session();
                 self.session_changed(true);
             }
             Some((telescope, Err(error))) => {
@@ -367,6 +368,7 @@ impl Controller {
             self.log(LogKind::Warning, "link lost and regained");
             self.link_lost();
         }
+        self.config_reconnected(last.as_ref().is_some_and(|last| last.rebooted));
         let Some(last) = last else {
             return;
         };

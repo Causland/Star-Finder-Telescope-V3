@@ -21,7 +21,7 @@ use ground_core::pointing::{
 use ground_core::session::SessionError;
 use ground_core::time_sync::TimeSyncEstimate;
 use ground_core::tracker::path::{AxisTarget, Path};
-use starfinder_proto::{Mode, Telemetry};
+use starfinder_proto::{Config, Mode, Telemetry};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -39,6 +39,8 @@ pub struct PointingView {
     pub sync: Option<AxisOffset>,
     /// GPS UTC and this computer's UTC differ by more than `UTC_WARNING_S`.
     pub utc_warning: Option<String>,
+    /// The limits plans keep to: read at Orient, refreshed after an accepted config change.
+    pub limits: Option<PointingLimits>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -94,7 +96,8 @@ const NEW_SESSION: &str = "new session — orient again";
 pub(super) struct Pointing {
     eph: Arc<dyn Ephemeris>,
     oriented: Option<Oriented>,
-    /// Read with ConfigGet at the start of the last Orient.
+    /// Read with ConfigGet at the start of the last Orient; refreshed after an accepted
+    /// Apply or Reset.
     limits: Option<PointingLimits>,
     /// Why the last orientation was discarded; cleared by the next.
     discarded: Option<String>,
@@ -160,6 +163,7 @@ impl Pointing {
             tracking,
             sync: self.sync,
             utc_warning: self.utc_warning.clone(),
+            limits: self.limits,
         }
     }
 
@@ -314,6 +318,14 @@ impl Controller {
             discarded: had.then(|| NEW_SESSION.to_string()),
             ..super::Pointing::default()
         };
+    }
+
+    /// The config changed on the telescope: plans from now on keep to its limits. Without an
+    /// Orient in this session there are none to refresh.
+    pub(super) fn pointing_refresh_limits(&mut self, config: &Config) {
+        if self.pointing.limits.is_some() {
+            self.pointing.limits = Some(PointingLimits::from_config(config));
+        }
     }
 
     /// Takes in the telescope reboots the session counts: each drops the orientation and

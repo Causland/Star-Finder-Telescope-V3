@@ -65,12 +65,42 @@ async fn connect(controller: &ControllerHandle, listener: &TcpListener, port: u1
         telescope,
         telemetry: local(port),
     });
-    let (fake, _) = accept_fake(listener, 1).await;
+    let (mut fake, _) = accept_fake(listener, 1).await;
     wait_snapshot(controller, |s| {
         s.connection == ConnectionView::Connected { telescope }
     })
     .await;
+    answer_config_get(controller, &mut fake).await;
     fake
+}
+
+/// The config the fake telescope answers `ConfigGet` with.
+fn telescope_config() -> starfinder_proto::Config {
+    use ground_core::config_fields::{Value, partial_config};
+    partial_config(&std::collections::BTreeMap::from([
+        ("az.pid.kp", Value::F64(0.5)),
+        ("az.pid.ki", Value::F64(0.05)),
+        ("el.max_rate_dps", Value::F64(2.0)),
+    ]))
+}
+
+/// The first command of a new session is the controller's `ConfigGet`: answers it with
+/// `telescope_config` and waits until the controller has it.
+async fn answer_config_get(controller: &ControllerHandle, fake: &mut Fake) {
+    use starfinder_proto::{ConfigGetReply, response};
+    let command = next(fake).await;
+    assert!(
+        matches!(command, request::Command::ConfigGet(_)),
+        "{command:?}"
+    );
+    fake.reply(response::Result::ConfigGet(ConfigGetReply {
+        config: Some(telescope_config()),
+    }))
+    .await;
+    wait_snapshot(controller, |s| {
+        s.config.telescope.is_some() && s.config.busy.is_none()
+    })
+    .await;
 }
 
 async fn connected() -> (ControllerHandle, Fake, u16) {
@@ -1953,9 +1983,9 @@ mod reconnect {
     use tokio::sync::broadcast;
 
     /// A controller connected through a relay that can cut the link, to a fake telescope.
-    struct Rig {
-        controller: ControllerHandle,
-        fake: Fake,
+    pub(super) struct Rig {
+        pub(super) controller: ControllerHandle,
+        pub(super) fake: Fake,
         port: u16,
         relay: Relay,
         listener: TcpListener,
@@ -1964,7 +1994,7 @@ mod reconnect {
         born: Instant,
     }
 
-    async fn rig() -> Rig {
+    pub(super) async fn rig() -> Rig {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let relay = Relay::start(listener.local_addr().unwrap()).await;
         let controller = spawn();
@@ -1973,13 +2003,14 @@ mod reconnect {
             telescope: relay.addr(),
             telemetry: local(port),
         });
-        let (fake, _) = accept_fake(&listener, 1).await;
+        let (mut fake, _) = accept_fake(&listener, 1).await;
         let born = Instant::now();
         let telescope = relay.addr();
         wait_snapshot(&controller, |s| {
             s.connection == ConnectionView::Connected { telescope }
         })
         .await;
+        answer_config_get(&controller, &mut fake).await;
         wait_snapshot(&controller, |s| s.time_sync.is_some()).await;
         Rig {
             controller,
@@ -1994,12 +2025,12 @@ mod reconnect {
 
     impl Rig {
         /// Cuts the link and keeps new connections out.
-        fn cut(&self) {
+        pub(super) fn cut(&self) {
             self.relay.refuse(true);
             self.relay.sever();
         }
 
-        async fn wait_reconnecting(&self) -> Arc<Snapshot> {
+        pub(super) async fn wait_reconnecting(&self) -> Arc<Snapshot> {
             wait_snapshot(&self.controller, |s| {
                 matches!(s.connection, ConnectionView::Reconnecting { .. })
             })
@@ -2020,15 +2051,17 @@ mod reconnect {
         }
 
         /// Lets the session back in, to a telescope whose clock is `clock_us`; returns the
-        /// new connection.
-        async fn restore(&mut self, clock_us: u64) -> Fake {
+        /// new connection, which answers the controller's reload (`ConfigGet`) with
+        /// `telescope_config` on the way.
+        pub(super) async fn restore(&mut self, clock_us: u64) -> Fake {
             self.relay.refuse(false);
-            let (fake, _) = timeout(
+            let (mut fake, _) = timeout(
                 Duration::from_secs(5),
                 accept_fake_at(&self.listener, 1, clock_us),
             )
             .await
             .expect("the session did not redial");
+            fake.config_reply = Some(telescope_config());
             fake
         }
 
@@ -2432,6 +2465,306 @@ mod reconnect {
             controller.telemetry.as_ref().unwrap().telescope_time_us,
             10_000
         );
+    }
+}
+
+mod config {
+    use super::pointing::oriented;
+    use super::reconnect::rig;
+    use super::*;
+    use ephemeris::Observer;
+    use ground_core::config_fields::{Value, field, partial_config};
+    use ground_core::pointing::FIRMWARE_DEFAULT_LIMITS;
+    use starfinder_proto::{Config, ConfigGetReply, ConfigSetReply, Rejected, response};
+    use std::collections::BTreeMap;
+
+    const KP: &str = "az.pid.kp";
+    const KI: &str = "az.pid.ki";
+
+    /// `telescope_config` with `edits` applied.
+    fn changed(edits: &[(&'static str, Value)]) -> Config {
+        let mut config = telescope_config();
+        for (path, value) in edits {
+            (field(path).unwrap().set)(&mut config, *value);
+        }
+        config
+    }
+
+    fn staged(edits: &[(&'static str, Value)]) -> BTreeMap<&'static str, Value> {
+        edits.iter().copied().collect()
+    }
+
+    /// Stages `value` at `path` and waits until the controller has staged it.
+    async fn stage(controller: &ControllerHandle, path: &'static str, value: Value) {
+        controller.send(Intent::ConfigStage { path, value });
+        wait_snapshot(controller, |s| s.config.staged.get(path) == Some(&value)).await;
+    }
+
+    async fn reply_config(fake: &mut Fake, config: Config) {
+        let command = next(fake).await;
+        assert!(
+            matches!(command, request::Command::ConfigGet(_)),
+            "{command:?}"
+        );
+        fake.reply(response::Result::ConfigGet(ConfigGetReply {
+            config: Some(config),
+        }))
+        .await;
+    }
+
+    /// Expects a ConfigSet and returns the config it carries.
+    async fn config_set(fake: &mut Fake) -> Config {
+        match next(fake).await {
+            request::Command::ConfigSet(set) => set.config.unwrap(),
+            command => panic!("not a ConfigSet: {command:?}"),
+        }
+    }
+
+    async fn reply_set(fake: &mut Fake, reboot_required: bool) {
+        fake.reply(response::Result::ConfigSet(ConfigSetReply {
+            reboot_required,
+        }))
+        .await;
+    }
+
+    async fn idle(controller: &ControllerHandle) -> Arc<Snapshot> {
+        wait_snapshot(controller, |s| s.config.busy.is_none()).await
+    }
+
+    /// Stages `edits`, applies them and answers the ConfigSet with `reboot_required`, then
+    /// the reload with them applied.
+    async fn apply(
+        controller: &ControllerHandle,
+        fake: &mut Fake,
+        edits: &[(&'static str, Value)],
+        reboot_required: bool,
+    ) -> Arc<Snapshot> {
+        for (path, value) in edits {
+            stage(controller, path, *value).await;
+        }
+        controller.send(Intent::ConfigApply);
+        assert_eq!(config_set(fake).await, partial_config(&staged(edits)));
+        reply_set(fake, reboot_required).await;
+        reply_config(fake, changed(edits)).await;
+        wait_snapshot(controller, |s| {
+            s.config.busy.is_none() && s.config.telescope == Some(changed(edits))
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn config_is_loaded_on_connect() {
+        let controller = spawn();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        controller.send(Intent::Connect {
+            telescope: listener.local_addr().unwrap(),
+            telemetry: local(free_udp_port()),
+        });
+        let (mut fake, _) = accept_fake(&listener, 1).await;
+        reply_config(&mut fake, telescope_config()).await;
+        let snapshot = wait_snapshot(&controller, |s| s.config.telescope.is_some()).await;
+        assert_eq!(snapshot.config.telescope, Some(telescope_config()));
+        assert_eq!(idle(&controller).await.config.busy, None);
+    }
+
+    #[tokio::test]
+    async fn apply_sends_one_partial_set_and_reloads() {
+        let (controller, mut fake, _) = connected().await;
+        let edits = [(KP, Value::F64(0.9)), (KI, Value::F64(0.1))];
+        let snapshot = apply(&controller, &mut fake, &edits, false).await;
+        assert!(snapshot.config.staged.is_empty(), "{:?}", snapshot.config);
+        assert!(snapshot.config.stale.is_empty());
+        assert!(!snapshot.config.reboot_needed);
+        assert_eq!(snapshot.config.rejected, None);
+        fake.expect_no_command(Duration::from_millis(100)).await;
+    }
+
+    #[tokio::test]
+    async fn apply_reply_reboot_required_sets_the_flag() {
+        let (controller, mut fake, _) = connected().await;
+        let edits = [("network.telemetry_rate_hz", Value::F32(5.0))];
+        let snapshot = apply(&controller, &mut fake, &edits, true).await;
+        assert!(snapshot.config.reboot_needed);
+        assert!(snapshot.config.staged.is_empty());
+    }
+
+    #[tokio::test]
+    async fn rejected_apply_keeps_edits_and_marks_the_field() {
+        let (controller, mut fake, _) = connected().await;
+        stage(&controller, KP, Value::F64(-1.0)).await;
+        stage(&controller, KI, Value::F64(0.1)).await;
+        controller.send(Intent::ConfigApply);
+        config_set(&mut fake).await;
+        fake.reply(response::Result::Rejected(Rejected {
+            reason: RejectReason::ConfigInvalid as i32,
+            detail: KP.into(),
+        }))
+        .await;
+        let snapshot = wait_snapshot(&controller, |s| s.config.rejected.is_some()).await;
+        let (path, message) = snapshot.config.rejected.clone().unwrap();
+        assert_eq!(path, Some(KP));
+        assert!(message.contains(KP), "{message:?}");
+        assert_eq!(
+            snapshot.config.staged,
+            staged(&[(KP, Value::F64(-1.0)), (KI, Value::F64(0.1))])
+        );
+        assert_eq!(snapshot.config.busy, None);
+        assert!(logged(&snapshot, LogKind::Rejected));
+        // Nothing changed on the telescope: no reload.
+        fake.expect_no_command(Duration::from_millis(100)).await;
+    }
+
+    #[tokio::test]
+    async fn staging_the_telescope_value_unstages() {
+        let (controller, _fake, _) = connected().await;
+        stage(&controller, KP, Value::F64(0.9)).await;
+        // Typed back to what the telescope has.
+        controller.send(Intent::ConfigStage {
+            path: KP,
+            value: Value::F64(0.5),
+        });
+        let snapshot = wait_snapshot(&controller, |s| s.config.staged.is_empty()).await;
+        assert!(snapshot.config.stale.is_empty());
+    }
+
+    #[tokio::test]
+    async fn edit_made_during_apply_stays_staged() {
+        let (controller, mut fake, _) = connected().await;
+        stage(&controller, KP, Value::F64(0.9)).await;
+        controller.send(Intent::ConfigApply);
+        config_set(&mut fake).await;
+        // Edited again before the reply.
+        stage(&controller, KP, Value::F64(1.0)).await;
+        reply_set(&mut fake, false).await;
+        reply_config(&mut fake, changed(&[(KP, Value::F64(0.9))])).await;
+        let snapshot = wait_snapshot(&controller, |s| {
+            s.config.busy.is_none() && s.config.telescope == Some(changed(&[(KP, Value::F64(0.9))]))
+        })
+        .await;
+        assert_eq!(snapshot.config.staged, staged(&[(KP, Value::F64(1.0))]));
+        // The telescope changed by this app's own Apply, not under the edit.
+        assert!(snapshot.config.stale.is_empty(), "{:?}", snapshot.config);
+    }
+
+    #[tokio::test]
+    async fn drop_during_apply_keeps_edits() {
+        let controller = spawn();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut fake = connect(&controller, &listener, free_udp_port()).await;
+        stage(&controller, KP, Value::F64(0.9)).await;
+        controller.send(Intent::ConfigApply);
+        config_set(&mut fake).await;
+        drop(fake);
+        let snapshot = wait_snapshot(&controller, |s| {
+            s.config.busy.is_none() && s.config.notice.is_some()
+        })
+        .await;
+        assert_eq!(snapshot.config.staged, staged(&[(KP, Value::F64(0.9))]));
+        assert!(logged(&snapshot, LogKind::Warning));
+
+        // The redial loads the config again; Apply works after.
+        let (mut fake, _) = accept_fake(&listener, 1).await;
+        reply_config(&mut fake, telescope_config()).await;
+        idle(&controller).await;
+        controller.send(Intent::ConfigApply);
+        assert_eq!(
+            config_set(&mut fake).await,
+            partial_config(&staged(&[(KP, Value::F64(0.9))]))
+        );
+    }
+
+    #[tokio::test]
+    async fn save_refused_while_moving_says_stop_first() {
+        let (controller, mut fake, _) = connected().await;
+        controller.send(Intent::ConfigSave);
+        let command = next(&mut fake).await;
+        assert!(
+            matches!(command, request::Command::ConfigSave(_)),
+            "{command:?}"
+        );
+        fake.reject(RejectReason::AxesMoving).await;
+        let snapshot = wait_snapshot(&controller, |s| s.config.notice.is_some()).await;
+        assert_eq!(
+            snapshot.config.notice.as_deref(),
+            Some("stop the axes first")
+        );
+        assert_eq!(snapshot.config.busy, None);
+    }
+
+    #[tokio::test]
+    async fn reset_clears_staged_and_reloads() {
+        let (controller, mut fake, _) = connected().await;
+        stage(&controller, KP, Value::F64(0.9)).await;
+        controller.send(Intent::ConfigReset);
+        let command = next(&mut fake).await;
+        assert!(
+            matches!(command, request::Command::ConfigReset(_)),
+            "{command:?}"
+        );
+        reply_set(&mut fake, false).await;
+        let defaults = changed(&[(KP, Value::F64(0.4))]);
+        reply_config(&mut fake, defaults).await;
+        let snapshot = wait_snapshot(&controller, |s| {
+            s.config.busy.is_none() && s.config.telescope == Some(defaults)
+        })
+        .await;
+        assert!(snapshot.config.staged.is_empty());
+        assert!(snapshot.config.stale.is_empty());
+    }
+
+    #[tokio::test]
+    async fn reload_marks_staged_fields_changed_on_the_telescope() {
+        let (controller, mut fake, _) = connected().await;
+        stage(&controller, KP, Value::F64(0.9)).await;
+        stage(&controller, KI, Value::F64(0.1)).await;
+        controller.send(Intent::ConfigReload);
+        // Someone else changed kp; ki is as it was.
+        reply_config(&mut fake, changed(&[(KP, Value::F64(0.7))])).await;
+        let snapshot = wait_snapshot(&controller, |s| !s.config.stale.is_empty()).await;
+        assert_eq!(snapshot.config.stale, [KP].into());
+        assert_eq!(
+            snapshot.config.staged,
+            staged(&[(KP, Value::F64(0.9)), (KI, Value::F64(0.1))])
+        );
+    }
+
+    #[tokio::test]
+    async fn reboot_on_reconnect_clears_reboot_needed() {
+        let mut rig = rig().await;
+        let edits = [("network.telemetry_rate_hz", Value::F32(5.0))];
+        let snapshot = apply(&rig.controller, &mut rig.fake, &edits, true).await;
+        assert!(snapshot.config.reboot_needed);
+        rig.cut();
+        rig.wait_reconnecting().await;
+        // The telescope's clock starts again from 0.
+        let mut fake = rig.restore(0).await;
+        // Answers the reload on the way.
+        fake.expect_no_command(Duration::from_millis(200)).await;
+        let snapshot = wait_snapshot(&rig.controller, |s| {
+            !s.config.reboot_needed && s.config.telescope == Some(telescope_config())
+        })
+        .await;
+        assert_eq!(snapshot.counters.clock_resets, 1);
+    }
+
+    #[tokio::test]
+    async fn accepted_apply_refreshes_the_pointing_limits() {
+        let (controller, mut fake, _) = connected().await;
+        let observer = Observer {
+            lat_deg: 40.0,
+            lon_deg: 0.0,
+            alt_m: 0.0,
+        };
+        controller.send(Intent::TestPointing {
+            oriented: Box::new(oriented(observer)),
+            limits: FIRMWARE_DEFAULT_LIMITS,
+            sync: None,
+        });
+        wait_snapshot(&controller, |s| s.pointing.limits.is_some()).await;
+        let edits = [("el.max_rate_dps", Value::F64(3.0))];
+        apply(&controller, &mut fake, &edits, false).await;
+        let limits = controller.snapshot().borrow().pointing.limits.unwrap();
+        assert_eq!(limits.el.max_rate_dps, 3.0);
     }
 }
 

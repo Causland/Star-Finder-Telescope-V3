@@ -2,6 +2,7 @@
 //! `Intent`s from the UI and publishes an `Arc<Snapshot>` after every change. The UI only
 //! renders snapshots and sends intents.
 
+mod config;
 mod connection;
 mod jog;
 mod logs;
@@ -12,6 +13,8 @@ mod series;
 mod tests;
 mod track;
 
+use self::config::{ConfigEvent, ConfigState};
+pub use self::config::{ConfigOp, ConfigView};
 use self::connection::StopEvent;
 use self::jog::Jog;
 pub use self::jog::JogView;
@@ -26,6 +29,7 @@ pub use self::series::{AxisSeries, PlotSeries};
 use self::track::{Track, TrackEvent, TrackerSlot};
 use crate::sim::SimProcess;
 use ephemeris::Target;
+use ground_core::config_fields::Value;
 use ground_core::pointing::OrientConfig;
 #[cfg(test)]
 use ground_core::pointing::{AxisOffset, Oriented, PointingLimits};
@@ -133,6 +137,22 @@ pub enum Intent {
     ClearSync,
     /// Write the whole log to a file.
     SaveLog,
+    /// Stage a config edit; a value equal to the telescope's unstages the path.
+    ConfigStage {
+        path: &'static str,
+        value: Value,
+    },
+    ConfigUnstage(&'static str),
+    /// Send every staged edit in one `ConfigSet`.
+    ConfigApply,
+    /// Drop every staged edit.
+    ConfigDiscard,
+    /// Store the running config on the telescope.
+    ConfigSave,
+    /// Put the telescope back on its defaults; the UI confirms before sending this.
+    ConfigReset,
+    /// Load the config from the telescope again.
+    ConfigReload,
     /// For tests: take this orientation, limits and sync as if Orient had run.
     #[cfg(test)]
     TestPointing {
@@ -174,6 +194,7 @@ pub struct Snapshot {
     pub pointing: PointingView,
     /// Oldest first.
     pub log: LogView,
+    pub config: ConfigView,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -361,6 +382,11 @@ struct Controller {
     series_dirty: bool,
 
     pointing: Pointing,
+
+    /// The telescope's config and the edits staged on it.
+    telescope_config: ConfigState,
+    config_events: mpsc::UnboundedSender<(u64, ConfigEvent)>,
+    config_events_rx: mpsc::UnboundedReceiver<(u64, ConfigEvent)>,
 }
 
 impl Controller {
@@ -370,6 +396,7 @@ impl Controller {
         repaint: Arc<Mutex<Option<Repaint>>>,
     ) -> Controller {
         let (events, events_rx) = mpsc::unbounded_channel();
+        let (config_events, config_events_rx) = mpsc::unbounded_channel();
         Controller {
             store: TelemetryStore::new(config.history_window),
             config,
@@ -409,6 +436,9 @@ impl Controller {
             segments: Vec::new(),
             series_dirty: false,
             pointing: Pointing::default(),
+            telescope_config: ConfigState::default(),
+            config_events,
+            config_events_rx,
         }
     }
 
@@ -458,6 +488,9 @@ impl Controller {
                     MotionEvent::Track(event) => self.track_event(generation, event),
                     MotionEvent::Pointing(event) => self.pointing_event(event),
                 },
+                Some((session_id, event)) = self.config_events_rx.recv() => {
+                    self.config_event(session_id, event);
+                }
                 _ = targets.tick() => self.refresh_targets(),
                 alive = track::status_changed(&mut self.track), if self.track_started() => {
                     self.track_status_changed(alive);
@@ -504,6 +537,13 @@ impl Controller {
             Intent::Sync => self.sync(),
             Intent::ClearSync => self.clear_sync(),
             Intent::SaveLog => self.save_log(),
+            Intent::ConfigStage { path, value } => self.config_stage(path, value),
+            Intent::ConfigUnstage(path) => self.config_unstage(path),
+            Intent::ConfigApply => self.config_apply(),
+            Intent::ConfigDiscard => self.config_discard(),
+            Intent::ConfigSave => self.config_save(),
+            Intent::ConfigReset => self.config_reset(),
+            Intent::ConfigReload => self.config_reload(),
             #[cfg(test)]
             Intent::TestPointing {
                 oriented,
@@ -527,6 +567,7 @@ impl Controller {
             series: self.series.clone(),
             pointing: self.pointing.view(self.tracking_target()),
             log: self.log_view(),
+            config: self.telescope_config.view(),
         };
         self.snapshot.send_replace(Arc::new(snapshot));
         let repaint = self.repaint.lock().unwrap().clone();
