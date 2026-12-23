@@ -1793,3 +1793,22 @@ fn focus_buttons_are_disabled_when_not_connected() {
     harness.run();
     assert!(!disabled(&harness, "In (−)"));
 }
+
+#[test]
+fn a_stop_frame_drops_focus_nudges() {
+    let nudge = Intent::FocusNudge {
+        dir: FocusDir::Out,
+        step: StepSize::Fine,
+    };
+    let kept = stop_wins(vec![
+        Intent::Stop,
+        nudge,
+        Intent::FocusStep(StepSize::Coarse),
+    ]);
+    assert!(
+        kept.iter().all(|i| !matches!(i, Intent::FocusNudge { .. })),
+        "{kept:?}"
+    );
+    // The step choice still goes, like the other settings.
+    assert!(kept.iter().any(|i| matches!(i, Intent::FocusStep(_))));
+}
