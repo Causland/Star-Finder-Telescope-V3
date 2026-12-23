@@ -4,6 +4,7 @@ mod common;
 
 use common::{SimOptions, SimProcess, wait_for};
 use ground_core::config_fields::{Value, partial_config};
+use ground_core::focus::{FocusError, FocusLimit, Focuser};
 use ground_core::session::{
     LinkState, LogBind, Session, SessionConfig, SessionError, SessionState, TelemetryBind,
 };
@@ -474,4 +475,121 @@ async fn config_set_out_of_bounds_names_the_field() {
     };
     assert_eq!(reason, RejectReason::ConfigInvalid);
     assert_eq!(detail, "az.output.center_us");
+}
+
+// Focus: the sim's hold band is 3° on every axis; true angles are held to it plus 1°.
+const FOCUS_BAND_DEG: f64 = 4.0;
+
+fn focus_of(state: &SessionState) -> Option<&starfinder_proto::AxisState> {
+    latest(state).and_then(|t| t.focus.as_ref())
+}
+
+/// The latest focus state, handed to the focuser the way the controller will.
+fn focus_now(session: &Session, focuser: &Focuser) -> starfinder_proto::AxisState {
+    let focus = *focus_of(&session.state().borrow()).unwrap();
+    focuser.observe(Some(&focus));
+    focus
+}
+
+/// Waits for a focus state that satisfies `f`.
+async fn wait_focus(
+    session: &Session,
+    f: impl Fn(&starfinder_proto::AxisState) -> bool,
+) -> starfinder_proto::AxisState {
+    let state = wait_for(&mut session.state(), Duration::from_secs(20), |s| {
+        focus_of(s).is_some_and(&f)
+    })
+    .await;
+    *focus_of(&state).unwrap()
+}
+
+/// Waits until the focus move toward `target_deg` has ended at (or within the band of) it.
+async fn wait_focus_settled(session: &Session, target_deg: f64) {
+    wait_focus(session, |f| {
+        f.setpoint_deg.is_none() && (f64::from(f.angle_deg) - target_deg).abs() <= FOCUS_BAND_DEG
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn three_fine_nudges_move_focus_six_degrees() {
+    let (_sim, session) = start().await;
+    let focuser = Focuser::new(session.clone());
+    first_telemetry(&session).await;
+    let start_deg = f64::from(focus_now(&session, &focuser).angle_deg);
+    for _ in 0..3 {
+        let focus = focus_now(&session, &focuser);
+        focuser.nudge(2.0, Some(&focus)).await.unwrap();
+    }
+    // Quick nudges add up from the target: 6° on, not 2°.
+    wait_focus_settled(&session, start_deg + 6.0).await;
+    let end = f64::from(focus_now(&session, &focuser).angle_deg);
+    assert!(
+        (end - (start_deg + 6.0)).abs() <= FOCUS_BAND_DEG,
+        "{start_deg} → {end}"
+    );
+    assert!(!focuser.holds_target());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn coarse_nudges_stop_at_the_high_switch_and_back_off_from_the_measured_angle() {
+    let (_sim, session) = start().await;
+    let focuser = Focuser::new(session.clone());
+    first_telemetry(&session).await;
+    for _ in 0..8 {
+        let focus = focus_now(&session, &focuser);
+        if focus.limit_high {
+            break;
+        }
+        let target = focuser.nudge(45.0, Some(&focus)).await.unwrap();
+        wait_focus(&session, |f| {
+            f.limit_high
+                || (f.setpoint_deg.is_none()
+                    && (f64::from(f.angle_deg) - target).abs() <= FOCUS_BAND_DEG)
+        })
+        .await;
+    }
+    let at_switch = wait_focus(&session, |f| f.limit_high && f.setpoint_deg.is_none()).await;
+    let focus = focus_now(&session, &focuser);
+    assert!(focus.limit_high);
+    assert!(!focuser.holds_target(), "the overshot target was kept");
+    assert!(matches!(
+        focuser.nudge(45.0, Some(&focus)).await,
+        Err(FocusError::AtLimit(FocusLimit::High))
+    ));
+    // Backing off starts from the measured angle, not from a target past the switch.
+    let target = focuser.nudge(-2.0, Some(&focus)).await.unwrap();
+    let measured = f64::from(at_switch.angle_deg);
+    assert!(
+        (target - (measured - 2.0)).abs() < 0.5,
+        "{target} vs {measured}"
+    );
+    assert!(measured < 200.0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn focus_stop_mid_move_leaves_focus_stopped() {
+    let (_sim, session) = start().await;
+    let focuser = Focuser::new(session.clone());
+    first_telemetry(&session).await;
+    let start_deg = f64::from(focus_now(&session, &focuser).angle_deg);
+    let focus = focus_now(&session, &focuser);
+    let target = focuser.nudge(45.0, Some(&focus)).await.unwrap();
+    wait_focus(&session, |f| {
+        f.setpoint_deg.is_some() && f64::from(f.angle_deg) > start_deg + 3.0
+    })
+    .await;
+    focuser.stop().await.unwrap();
+    assert!(!focuser.holds_target());
+    let stopped = wait_focus(&session, |f| f.setpoint_deg.is_none()).await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let later = focus_now(&session, &focuser);
+    assert!(later.setpoint_deg.is_none());
+    assert!(
+        (f64::from(later.angle_deg) - f64::from(stopped.angle_deg)).abs() < 1.0,
+        "focus kept moving: {} → {}",
+        stopped.angle_deg,
+        later.angle_deg
+    );
+    assert!(f64::from(later.angle_deg) < target - FOCUS_BAND_DEG);
 }

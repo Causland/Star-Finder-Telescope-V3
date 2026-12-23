@@ -6,8 +6,8 @@ use crate::framing::FrameError;
 use crate::time_sync::TimeSyncEstimate;
 use crate::{log_task, telemetry_task};
 use starfinder_proto::{
-    AzElAngle, AzElRate, ManualMove, ProtocolVersion, RejectReason, Response, Telemetry,
-    manual_move, request, response,
+    AzElAngle, AzElRate, Focus, ManualMove, ProtocolVersion, RejectReason, Response, Telemetry,
+    focus, manual_move, request, response,
 };
 use std::net::SocketAddr;
 use std::sync::atomic::AtomicBool;
@@ -408,6 +408,16 @@ impl Session {
     pub async fn manual_stop(&self) -> Result<(), SessionError> {
         self.manual(manual_move::Move::Stop(manual_move::Stop {}))
             .await
+    }
+
+    /// Sends one `Focus` command (a go-to or a jog of the focus axis).
+    pub async fn focus(&self, move_: focus::Move) -> Result<(), SessionError> {
+        let response = self
+            .request(request::Command::Focus(Focus {
+                r#move: Some(move_),
+            }))
+            .await?;
+        expect_accepted(response)
     }
 
     async fn manual(&self, r#move: manual_move::Move) -> Result<(), SessionError> {

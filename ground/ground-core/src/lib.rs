@@ -3,6 +3,7 @@
 mod command_task;
 pub mod config_fields;
 pub mod config_file;
+pub mod focus;
 pub mod framing;
 mod log_task;
 pub mod pointing;
