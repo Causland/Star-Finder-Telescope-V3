@@ -152,7 +152,7 @@ fn targets(
                     ui,
                     "Go",
                     go_blocked(snapshot, row),
-                    "go to it and follow it until it sets",
+                    "go to it and follow it until it sets or you Stop",
                 ) {
                     intents.push(Intent::GoToTarget(row.target));
                 }
@@ -206,7 +206,7 @@ fn stars(
                     ui,
                     "Go",
                     go_blocked(snapshot, row),
-                    "go to it and follow it until it sets",
+                    "go to it and follow it until it sets or you Stop",
                 ) {
                     intents.push(Intent::GoToTarget(row.target));
                 }
@@ -226,9 +226,11 @@ fn button(ui: &mut egui::Ui, text: &str, blocked: Option<String>, hover: &str) -
 }
 
 /// Why nothing that moves the mount, or changes the path it follows, may be sent now, if
-/// so: not connected, a jog held, a stop unconfirmed, or Orient running.
+/// so: not connected or reconnecting, a jog held, a stop unconfirmed, or Orient running.
 fn command_blocked(snapshot: &Snapshot) -> Option<String> {
-    let reason = if !matches!(snapshot.connection, ConnectionView::Connected { .. }) {
+    let reason = if matches!(snapshot.connection, ConnectionView::Reconnecting { .. }) {
+        "reconnecting"
+    } else if !matches!(snapshot.connection, ConnectionView::Connected { .. }) {
         "not connected"
     } else if !snapshot.jog.held.is_empty() {
         "release the jog first"

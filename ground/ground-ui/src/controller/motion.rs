@@ -13,7 +13,7 @@
 use super::connection::trajectory_abort;
 use super::jog::{JogCommand, Prelude, move_prelude, positive};
 use super::track::{rejected, tracker_for};
-use super::{Controller, Dir, JogMode, LogKind};
+use super::{ConnectionView, Controller, Dir, JogMode, LogKind};
 use ground_core::session::{Session, SessionError};
 use ground_core::tracker::{TrackError, Tracker};
 use starfinder_proto::{AzElAngle, AzElRate, ManualMove, manual_move, request, response};
@@ -278,11 +278,21 @@ impl Controller {
         }
     }
 
+    /// Whether a command that moves the mount may be sent now; says why not in the log.
+    /// Stop is not one of them: it waits for the link.
     pub(super) fn connected_for(&mut self, what: &str) -> bool {
         if self.session.is_none() {
             self.log(LogKind::Warning, format!("{what}: not connected"));
+            return false;
         }
-        self.session.is_some()
+        if matches!(self.connection, ConnectionView::Reconnecting { .. }) {
+            self.log(
+                LogKind::Warning,
+                format!("{what}: reconnecting — try again when the link is back"),
+            );
+            return false;
+        }
+        true
     }
 
     fn jog_command(&mut self, command: Option<JogCommand>) {

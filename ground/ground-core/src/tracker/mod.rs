@@ -9,13 +9,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
-use starfinder_proto::{Mode, TrajectoryAbort, request};
+use starfinder_proto::Mode;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use self::path::Path;
 use self::plan::TrackerConfig;
 use self::task::Run;
-use crate::session::{Session, SessionError, WeakSession, expect_accepted};
+use crate::session::{Session, SessionError, WeakSession};
 use crate::time_sync::micros;
 
 #[derive(Debug, thiserror::Error)]
@@ -36,6 +36,10 @@ pub enum TrackError {
     NotTracking,
     #[error("no time sync with the telescope")]
     NoTimeSync,
+    /// The telescope restarted while the link was down during the start: its clock and
+    /// buffer are new, so the start is not redone on it.
+    #[error("the telescope restarted while the link was down")]
+    TelescopeRebooted,
 }
 
 /// Why a track finished.
@@ -47,6 +51,9 @@ pub enum TrackEnd {
     Stopped,
     /// The telescope left trajectory mode on its own.
     TelescopeEnded { mode: Mode },
+    /// The telescope restarted while the link was down: its buffer and clock are new, so
+    /// the track is not resumed.
+    TelescopeRebooted,
     /// The session to the telescope closed.
     LinkClosed { reason: String },
     /// The tracker gave up. With the link still up, it sends `TrajectoryAbort` (best
@@ -64,6 +71,9 @@ pub enum TrackPhase {
     Tracking,
     /// The path's end is uploaded; nothing more to top up.
     Finishing,
+    /// The link is down; the path and what was uploaded are kept. The track resumes,
+    /// restarts or ends by what the telescope did meanwhile once the link is back.
+    Waiting,
     Ended(TrackEnd),
 }
 
@@ -168,7 +178,7 @@ impl Tracker {
         let Ok(_claim) = TrackingClaim::new(&session) else {
             return Ok(());
         };
-        task::abort_unless_closed(&session).await
+        task::stop_abort(&session).await
     }
 }
 
@@ -212,6 +222,10 @@ impl Session {
     /// effort) so no accepted points stay buffered. Cancelling this future after the
     /// clear-first abort may leave points buffered on the telescope, or a started
     /// trajectory that nothing tops up; the next `track` clears the buffer first.
+    ///
+    /// A link drop before the start is acknowledged, the clearing abort included, waits
+    /// for the redial and redoes the whole start from the clear. If the telescope
+    /// rebooted meanwhile, this returns `TelescopeRebooted` and starts nothing on it.
     pub async fn track(
         &self,
         path: Arc<dyn Path>,
@@ -236,16 +250,11 @@ impl Session {
             return Err(TrackError::PathEnded);
         }
 
-        // Stale points, from anyone, must never run with this trajectory.
-        let response = self
-            .request(request::Command::TrajectoryAbort(TrajectoryAbort {}))
-            .await?;
-        expect_accepted(response)?;
-
         let id = NEXT_TRAJECTORY_ID.fetch_add(1, Ordering::Relaxed);
         let mut run = Run::new(self.clone(), path, config, id, claim);
-        if let Err(error) = run.start().await {
-            run.abort_best_effort().await;
+        // Clears first: stale points, from anyone, must never run with this trajectory.
+        if let Err(error) = run.start_through_drops().await {
+            run.abort_failed_start().await;
             return Err(error);
         }
         let status = run.subscribe();
@@ -264,8 +273,9 @@ mod tests {
     use super::path::{AxisTarget, Point, Sweep};
     use super::plan::{MAX_BATCH_POINTS, TrackerConfig};
     use super::*;
+    use crate::session::LinkState;
     use crate::test_support::{Fake, connected, send_telemetry, wait_state};
-    use starfinder_proto::{RejectReason, Telemetry, TrajectoryAppend, request};
+    use starfinder_proto::{RejectReason, Telemetry, TrajectoryAbort, TrajectoryAppend, request};
     use std::sync::atomic::Ordering;
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, SystemTime};
@@ -814,6 +824,13 @@ mod tests {
         });
         let tracker = session.track(sweep(), config()).await.unwrap();
         let status = tracker.status();
+        // A dropped link is redialled, not closed: close it for good.
+        let mut state = session.state();
+        state
+            .wait_for(|s| matches!(s.link, LinkState::Reconnecting { .. }))
+            .await
+            .unwrap();
+        session.clone().close().await;
         let end = timeout(Duration::from_secs(2), tracker.finished())
             .await
             .expect("the track did not end");
@@ -960,5 +977,288 @@ mod tests {
         );
         fake.expect_no_command(Duration::from_millis(250)).await;
         assert!(!session.tracking().load(Ordering::Acquire));
+    }
+
+    /// A session with a listener for its redials.
+    async fn connected_with_listener() -> (Session, Fake, tokio::net::TcpListener) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config = crate::test_support::test_config(listener.local_addr().unwrap());
+        let (session, (fake, _)) = tokio::join!(
+            Session::connect(config),
+            crate::test_support::accept_fake(&listener, 1)
+        );
+        (session.unwrap(), fake, listener)
+    }
+
+    /// Accepts commands up to and including the start, then drops the connection and
+    /// gives the fake's clock.
+    fn serve_until_start(mut fake: Fake) -> tokio::task::JoinHandle<u64> {
+        tokio::spawn(async move {
+            loop {
+                let command = fake.next_command().await;
+                fake.accept().await;
+                if is_start(&command) {
+                    return fake.clock_us;
+                }
+            }
+        })
+    }
+
+    /// Accepts the redial that the session keeps: dials left in the backlog while nobody
+    /// accepted were given up by the session, and are skipped.
+    async fn accept_live(listener: &tokio::net::TcpListener, clock_us: u64) -> Fake {
+        loop {
+            let (mut fake, _) = crate::test_support::accept_fake_at(listener, 1, clock_us).await;
+            let given_up = timeout(Duration::from_millis(250), fake.try_next_command())
+                .await
+                .is_ok();
+            if !given_up {
+                return fake;
+            }
+        }
+    }
+
+    /// Answers commands on `fake` for `within`; gives them.
+    async fn commands_within(fake: &mut Fake, within: Duration) -> Vec<request::Command> {
+        let deadline = Instant::now() + within;
+        let mut seen = Vec::new();
+        while let Ok(Some(command)) =
+            tokio::time::timeout_at(deadline, fake.try_next_command()).await
+        {
+            fake.accept().await;
+            seen.push(command);
+        }
+        seen
+    }
+
+    #[tokio::test]
+    async fn stop_while_the_link_is_dying_is_sent_first_after_the_redial() {
+        let (session, fake, listener) = connected_with_listener().await;
+        let clock = serve_until_start(fake);
+        let tracker = session.track(sweep(), config()).await.unwrap();
+        let clock_us = clock.await.unwrap() + 100_000;
+        // The fake's stream is dropped; ask for the stop at once, whether or not the
+        // session has noticed yet.
+        let status = tracker.status();
+        timeout(Duration::from_secs(3), tracker.stop())
+            .await
+            .expect("stop did not return")
+            .unwrap();
+        assert_eq!(status.borrow().phase, TrackPhase::Ended(TrackEnd::Stopped));
+        assert!(!session.tracking().load(Ordering::Acquire));
+
+        let (mut fake, _) = timeout(
+            Duration::from_secs(2),
+            crate::test_support::accept_fake_at(&listener, 1, clock_us),
+        )
+        .await
+        .expect("no redial");
+        let seen = commands_within(&mut fake, Duration::from_millis(700)).await;
+        assert_eq!(
+            seen,
+            vec![
+                request::Command::TrajectoryAbort(TrajectoryAbort {}),
+                request::Command::ManualMove(starfinder_proto::ManualMove {
+                    r#move: Some(starfinder_proto::manual_move::Move::Stop(
+                        starfinder_proto::manual_move::Stop {}
+                    ))
+                }),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn finite_path_finished_during_drop_completes() {
+        let (session, fake, listener) = connected_with_listener().await;
+        let clock = serve_until_start(fake);
+        let end = SystemTime::now() + Duration::from_millis(1200);
+        let path = Arc::new(Sweep {
+            start_utc: SystemTime::now(),
+            start: AxisTarget {
+                az_deg: 0.0,
+                el_deg: 45.0,
+            },
+            az_rate_dps: 1.0,
+            el_rate_dps: 0.0,
+            end: Some(end),
+        });
+        let tracker = session.track(path, config()).await.unwrap();
+        let dropped = Instant::now();
+        let clock_us = clock.await.unwrap();
+        let mut status = tracker.status();
+        status
+            .wait_for(|s| s.phase == TrackPhase::Waiting)
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let clock_us = clock_us + dropped.elapsed().as_micros() as u64;
+        let _fake = accept_live(&listener, clock_us).await;
+        let end = timeout(Duration::from_secs(3), tracker.finished())
+            .await
+            .expect("the track did not end");
+        assert_eq!(end, TrackEnd::Completed);
+    }
+
+    #[tokio::test]
+    async fn drop_during_start_redoes_start() {
+        let (session, mut fake, listener) = connected_with_listener().await;
+        // Reads the start, then drops the connection without answering it.
+        let first = tokio::spawn(async move {
+            loop {
+                let command = fake.next_command().await;
+                if is_start(&command) {
+                    return fake.clock_us;
+                }
+                fake.accept().await;
+            }
+        });
+        let tracking = {
+            let session = session.clone();
+            tokio::spawn(async move { session.track(sweep(), config()).await })
+        };
+        let clock_us = first.await.unwrap() + 100_000;
+        let (fake, _) = crate::test_support::accept_fake_at(&listener, 1, clock_us).await;
+        let log = serve(fake, 0);
+        let tracker = timeout(Duration::from_secs(3), tracking)
+            .await
+            .expect("track did not return")
+            .unwrap()
+            .expect("the start was not redone");
+        let sent = commands(&log);
+        assert!(is_abort(&sent[0]), "{sent:?}");
+        assert!(
+            sent.iter()
+                .any(|c| matches!(c, request::Command::TrajectoryAppend(_)))
+        );
+        assert_eq!(sent.iter().filter(|c| is_start(c)).count(), 1, "{sent:?}");
+        assert!(is_start(sent.last().unwrap()), "{sent:?}");
+        assert_eq!(tracker.status().borrow().phase, TrackPhase::Tracking);
+        tracker.stop().await.unwrap();
+    }
+
+    fn is_upload_or_start(command: &request::Command) -> bool {
+        matches!(
+            command,
+            request::Command::TrajectoryAppend(_) | request::Command::TrajectoryStart(_)
+        )
+    }
+
+    #[tokio::test]
+    async fn reboot_during_a_drop_in_the_start_ends_it_rebooted() {
+        let (session, mut fake, listener) = connected_with_listener().await;
+        // Runs the clock well ahead, reads the start, then drops the connection without
+        // answering it.
+        let first = tokio::spawn(async move {
+            fake.clock_us = 50_000_000;
+            loop {
+                let command = fake.next_command().await;
+                if is_start(&command) {
+                    return;
+                }
+                fake.accept().await;
+            }
+        });
+        let tracking = {
+            let session = session.clone();
+            tokio::spawn(async move { session.track(sweep(), config()).await })
+        };
+        first.await.unwrap();
+        // The telescope comes back with its clock from boot: behind the one before.
+        let (fake, _) = crate::test_support::accept_fake(&listener, 1).await;
+        let log = serve(fake, 0);
+        let result = timeout(Duration::from_secs(3), tracking)
+            .await
+            .expect("track did not return")
+            .unwrap();
+        assert!(
+            matches!(result, Err(TrackError::TelescopeRebooted)),
+            "{:?}",
+            result.err()
+        );
+        assert!(!session.tracking().load(Ordering::Acquire));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let sent = commands(&log);
+        assert!(!sent.iter().any(is_upload_or_start), "{sent:?}");
+    }
+
+    #[tokio::test]
+    async fn drop_during_the_clearing_abort_redoes_start() {
+        let (session, mut fake, listener) = connected_with_listener().await;
+        // Reads the clearing abort, then drops the connection without answering it.
+        let first = tokio::spawn(async move {
+            let command = fake.next_command().await;
+            assert!(is_abort(&command), "{command:?}");
+            fake.clock_us
+        });
+        let tracking = {
+            let session = session.clone();
+            tokio::spawn(async move { session.track(sweep(), config()).await })
+        };
+        let clock_us = first.await.unwrap() + 100_000;
+        let (fake, _) = crate::test_support::accept_fake_at(&listener, 1, clock_us).await;
+        let log = serve(fake, 0);
+        let tracker = timeout(Duration::from_secs(3), tracking)
+            .await
+            .expect("track did not return")
+            .unwrap()
+            .expect("the start was not redone");
+        let sent = commands(&log);
+        assert!(is_abort(&sent[0]), "{sent:?}");
+        assert_eq!(sent.iter().filter(|c| is_start(c)).count(), 1, "{sent:?}");
+        assert!(is_start(sent.last().unwrap()), "{sent:?}");
+        assert_eq!(tracker.status().borrow().phase, TrackPhase::Tracking);
+        tracker.stop().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn stop_wins_over_a_start_waiting_through_a_drop() {
+        let (session, mut fake, listener) = connected_with_listener().await;
+        let first = tokio::spawn(async move {
+            loop {
+                let command = fake.next_command().await;
+                if is_start(&command) {
+                    return fake.clock_us;
+                }
+                fake.accept().await;
+            }
+        });
+        let tracking = {
+            let session = session.clone();
+            tokio::spawn(async move { session.track(sweep(), config()).await })
+        };
+        let clock_us = first.await.unwrap() + 100_000;
+        wait_state(&session, Duration::from_secs(2), |s| {
+            matches!(s.link, LinkState::Reconnecting { .. })
+        })
+        .await;
+        // The caller cancels the start and stops through the session, as the controller
+        // does.
+        tracking.abort();
+        let _ = tracking.await;
+        timeout(Duration::from_secs(2), async {
+            while !session.stop_when_reconnected() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the stop was not queued");
+        let (mut fake, _) = timeout(
+            Duration::from_secs(2),
+            crate::test_support::accept_fake_at(&listener, 1, clock_us),
+        )
+        .await
+        .expect("no redial");
+        let seen = commands_within(&mut fake, Duration::from_millis(700)).await;
+        assert_eq!(
+            seen,
+            vec![
+                request::Command::TrajectoryAbort(TrajectoryAbort {}),
+                request::Command::ManualMove(starfinder_proto::ManualMove {
+                    r#move: Some(starfinder_proto::manual_move::Move::Stop(
+                        starfinder_proto::manual_move::Stop {}
+                    ))
+                }),
+            ]
+        );
     }
 }

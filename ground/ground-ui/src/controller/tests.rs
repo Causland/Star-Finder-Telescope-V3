@@ -143,8 +143,13 @@ async fn connect_failure_is_shown() {
 
 #[tokio::test]
 async fn link_close_is_shown_with_reason() {
-    let (controller, fake, _) = connected().await;
+    // A dropped link is redialled; the session closes for good when the telescope comes
+    // back speaking another protocol.
+    let controller = spawn();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let fake = connect(&controller, &listener, free_udp_port()).await;
     drop(fake);
+    let (_fake, _) = accept_fake(&listener, 2).await;
     let snapshot = wait_snapshot(&controller, |s| {
         matches!(s.connection, ConnectionView::Closed { .. })
     })
@@ -1372,12 +1377,12 @@ mod pointing {
 
     /// A place, and a body there that is between 25° and 65° up now and stays reachable for
     /// an hour.
-    struct Site {
-        observer: Observer,
-        target: Target,
+    pub(super) struct Site {
+        pub(super) observer: Observer,
+        pub(super) target: Target,
     }
 
-    fn site() -> Site {
+    pub(super) fn site() -> Site {
         let now = SystemTime::now();
         for lat_deg in [0.0, 40.0, -40.0] {
             for lon in (-180..180).step_by(15) {
@@ -1407,7 +1412,7 @@ mod pointing {
 
     /// Hold telemetry at `time_us` with a fresh fix at `observer` (UTC now), the axes at az
     /// 100.25 el 40.5, epoch 0, outputs off.
-    fn fixed(time_us: u64, observer: Observer) -> Telemetry {
+    pub(super) fn fixed(time_us: u64, observer: Observer) -> Telemetry {
         let axis = |angle: f32| AxisState {
             angle_deg: angle,
             feedback_ok: true,
@@ -1430,7 +1435,7 @@ mod pointing {
     }
 
     /// Sends `telemetry` and waits until the controller has it.
-    async fn send(controller: &ControllerHandle, port: u16, telemetry: Telemetry) {
+    pub(super) async fn send(controller: &ControllerHandle, port: u16, telemetry: Telemetry) {
         let time_us = telemetry.telescope_time_us;
         send_telemetry_to(port, telemetry).await;
         wait_snapshot(controller, |s| {
@@ -1441,7 +1446,7 @@ mod pointing {
         .await;
     }
 
-    fn oriented(observer: Observer) -> Oriented {
+    pub(super) fn oriented(observer: Observer) -> Oriented {
         Oriented {
             orientation: Orientation {
                 base_heading_deg: 0.0,
@@ -1463,7 +1468,7 @@ mod pointing {
         }
     }
 
-    fn is_oriented(snapshot: &Snapshot) -> bool {
+    pub(super) fn is_oriented(snapshot: &Snapshot) -> bool {
         matches!(
             snapshot.pointing.orientation,
             OrientationView::Oriented { .. }
@@ -1930,6 +1935,429 @@ mod pointing {
         assert_eq!(
             track_end_text(&TrackEnd::Stopped, Some(Body::Jupiter.into())),
             "track ended: Stopped"
+        );
+    }
+}
+
+mod reconnect {
+    use super::jog::{alive, is_manual_stop, logged_text, rate};
+    use super::pointing::{fixed, is_oriented, oriented, site};
+    use super::track::telescope_now;
+    use super::*;
+    use ground_core::pointing::FIRMWARE_DEFAULT_LIMITS;
+    use ground_core::session::ReceivedTelemetry;
+    use ground_core::test_support::accept_fake_at;
+    use ground_core::test_support::relay::Relay;
+    use starfinder_proto::AxisState;
+    use tokio::sync::broadcast;
+
+    /// A controller connected through a relay that can cut the link, to a fake telescope.
+    struct Rig {
+        controller: ControllerHandle,
+        fake: Fake,
+        port: u16,
+        relay: Relay,
+        listener: TcpListener,
+        /// The fake's clock at start and when it started.
+        clock0_us: u64,
+        born: Instant,
+    }
+
+    async fn rig() -> Rig {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let relay = Relay::start(listener.local_addr().unwrap()).await;
+        let controller = spawn();
+        let port = free_udp_port();
+        controller.send(Intent::Connect {
+            telescope: relay.addr(),
+            telemetry: local(port),
+        });
+        let (fake, _) = accept_fake(&listener, 1).await;
+        let born = Instant::now();
+        let telescope = relay.addr();
+        wait_snapshot(&controller, |s| {
+            s.connection == ConnectionView::Connected { telescope }
+        })
+        .await;
+        wait_snapshot(&controller, |s| s.time_sync.is_some()).await;
+        Rig {
+            controller,
+            clock0_us: fake.clock_us,
+            fake,
+            port,
+            relay,
+            listener,
+            born,
+        }
+    }
+
+    impl Rig {
+        /// Cuts the link and keeps new connections out.
+        fn cut(&self) {
+            self.relay.refuse(true);
+            self.relay.sever();
+        }
+
+        async fn wait_reconnecting(&self) -> Arc<Snapshot> {
+            wait_snapshot(&self.controller, |s| {
+                matches!(s.connection, ConnectionView::Reconnecting { .. })
+            })
+            .await
+        }
+
+        async fn wait_connected(&self) -> Arc<Snapshot> {
+            let telescope = self.relay.addr();
+            wait_snapshot(&self.controller, |s| {
+                s.connection == ConnectionView::Connected { telescope }
+            })
+            .await
+        }
+
+        /// The fake's clock now if it had never stopped.
+        fn clock_now_us(&self) -> u64 {
+            self.clock0_us + self.born.elapsed().as_micros() as u64
+        }
+
+        /// Lets the session back in, to a telescope whose clock is `clock_us`; returns the
+        /// new connection.
+        async fn restore(&mut self, clock_us: u64) -> Fake {
+            self.relay.refuse(false);
+            let (fake, _) = timeout(
+                Duration::from_secs(5),
+                accept_fake_at(&self.listener, 1, clock_us),
+            )
+            .await
+            .expect("the session did not redial");
+            fake
+        }
+
+        /// `restore` to a telescope that kept running.
+        async fn restore_running(&mut self) -> Fake {
+            let clock = self.clock_now_us();
+            self.restore(clock).await
+        }
+    }
+
+    fn axes(time_us: u64) -> Telemetry {
+        let axis = |angle: f32| AxisState {
+            angle_deg: angle,
+            ..Default::default()
+        };
+        Telemetry {
+            telescope_time_us: time_us,
+            mode: Mode::Hold as i32,
+            az: Some(axis(10.0)),
+            el: Some(axis(20.0)),
+            ..Default::default()
+        }
+    }
+
+    /// The fake's next two commands are the stop: abort, then manual stop; both accepted.
+    async fn expect_stop(fake: &mut Fake) {
+        assert!(is_abort(&next(fake).await));
+        fake.accept().await;
+        let command = next(fake).await;
+        assert!(is_manual_stop(&command), "{command:?}");
+        fake.accept().await;
+    }
+
+    #[tokio::test]
+    async fn reconnecting_blocks_motion_but_not_stop() {
+        let mut rig = rig().await;
+        let _alive = alive(&rig.controller);
+        rig.cut();
+        let snapshot = rig.wait_reconnecting().await;
+        assert!(logged_text(&snapshot, "link lost"));
+        assert!(logged_text(&snapshot, "— reconnecting"));
+
+        rig.controller.send(Intent::GoTo {
+            az_deg: 10.0,
+            el_deg: 20.0,
+        });
+        wait_snapshot(&rig.controller, |s| logged_text(s, "go-to: reconnecting")).await;
+        rig.controller.send(Intent::JogPressed(Dir::AzPlus));
+        wait_snapshot(&rig.controller, |s| logged_text(s, "jog: reconnecting")).await;
+        rig.controller.send(Intent::Step(Dir::AzPlus));
+        wait_snapshot(&rig.controller, |s| logged_text(s, "step: reconnecting")).await;
+        assert!(rig.controller.snapshot().borrow().jog.held.is_empty());
+
+        // Stop is not blocked: it waits for the link.
+        rig.controller.send(Intent::Stop);
+        wait_snapshot(&rig.controller, |s| s.stop_unconfirmed.is_some()).await;
+        let mut fake = rig.restore_running().await;
+        expect_stop(&mut fake).await;
+        // No motion command was kept: only the stop reached the telescope.
+        fake.expect_no_command(Duration::from_millis(400)).await;
+    }
+
+    #[tokio::test]
+    async fn stop_while_reconnecting_queues_the_stop() {
+        let mut rig = rig().await;
+        rig.cut();
+        rig.wait_reconnecting().await;
+        rig.controller.send(Intent::Stop);
+        let snapshot = wait_snapshot(&rig.controller, |s| s.stop_unconfirmed.is_some()).await;
+        let reason = snapshot.stop_unconfirmed.clone().unwrap();
+        assert!(reason.contains("link"), "{reason:?}");
+
+        let clock = rig.clock_now_us();
+        let mut fake = rig.restore(clock).await;
+        expect_stop(&mut fake).await;
+        rig.wait_connected().await;
+        // Unconfirmed until telemetry shows the telescope stopped.
+        assert!(
+            rig.controller
+                .snapshot()
+                .borrow()
+                .stop_unconfirmed
+                .is_some()
+        );
+        send_telemetry_to(rig.port, hold(clock + 5_000_000)).await;
+        let snapshot = wait_snapshot(&rig.controller, |s| s.stop_unconfirmed.is_none()).await;
+        assert!(logged_text(&snapshot, "stop confirmed"));
+        fake.expect_no_command(Duration::from_millis(300)).await;
+    }
+
+    #[tokio::test]
+    async fn stop_just_after_the_cut_is_still_queued() {
+        // Asked for before the session has noticed the drop.
+        let mut rig = rig().await;
+        rig.cut();
+        rig.controller.send(Intent::Stop);
+        let mut fake = rig.restore_running().await;
+        expect_stop(&mut fake).await;
+    }
+
+    #[tokio::test]
+    async fn stop_during_a_track_start_across_a_drop_wins() {
+        let mut rig = rig().await;
+        send_telemetry_to(rig.port, axes(telescope_now(&rig.controller))).await;
+        wait_snapshot(&rig.controller, |s| s.telemetry.is_some()).await;
+        rig.controller.send(Intent::TrackSweep {
+            az_rate_dps: 1.0,
+            el_rate_dps: 0.0,
+            duration: None,
+        });
+        // The start is under way: the clearing abort is done, an upload is in the air.
+        assert!(is_abort(&next(&mut rig.fake).await));
+        rig.fake.accept().await;
+        assert!(super::track::appended(&next(&mut rig.fake).await).is_some());
+        rig.cut();
+        let snapshot = rig.wait_reconnecting().await;
+        assert!(snapshot.track.is_some(), "{:#?}", snapshot.log);
+
+        rig.controller.send(Intent::Stop);
+        let snapshot = wait_snapshot(&rig.controller, |s| s.track.is_none()).await;
+        assert!(snapshot.stop_unconfirmed.is_some());
+        let mut fake = rig.restore_running().await;
+        expect_stop(&mut fake).await;
+        // The start is not carried on after the reconnect.
+        fake.expect_no_command(Duration::from_millis(600)).await;
+        assert!(rig.controller.snapshot().borrow().track.is_none());
+    }
+
+    #[tokio::test]
+    async fn orientation_survives_a_reconnect_without_reboot() {
+        let site = site();
+        let mut rig = rig().await;
+        send_telemetry_to(
+            rig.port,
+            fixed(telescope_now(&rig.controller), site.observer),
+        )
+        .await;
+        wait_snapshot(&rig.controller, |s| s.telemetry.is_some()).await;
+        rig.controller.send(Intent::TestPointing {
+            oriented: Box::new(oriented(site.observer)),
+            limits: FIRMWARE_DEFAULT_LIMITS,
+            sync: None,
+        });
+        wait_snapshot(&rig.controller, |s| is_oriented(s)).await;
+
+        rig.cut();
+        let snapshot = rig.wait_reconnecting().await;
+        assert!(is_oriented(&snapshot));
+        let clock = rig.clock_now_us();
+        let _fake = rig.restore(clock).await;
+        rig.wait_connected().await;
+        send_telemetry_to(rig.port, fixed(clock + 5_000_000, site.observer)).await;
+        let snapshot = wait_snapshot(&rig.controller, |s| {
+            s.telemetry
+                .as_ref()
+                .is_some_and(|t| t.telescope_time_us == clock + 5_000_000)
+        })
+        .await;
+        assert!(is_oriented(&snapshot), "{:?}", snapshot.pointing);
+        assert!(logged_text(&snapshot, "reconnected after"));
+        assert!(!logged_text(&snapshot, "rebooted"));
+    }
+
+    #[tokio::test]
+    async fn reboot_on_reconnect_drops_orientation_with_message() {
+        let site = site();
+        let mut rig = rig().await;
+        send_telemetry_to(
+            rig.port,
+            fixed(telescope_now(&rig.controller), site.observer),
+        )
+        .await;
+        wait_snapshot(&rig.controller, |s| s.telemetry.is_some()).await;
+        rig.controller.send(Intent::TestPointing {
+            oriented: Box::new(oriented(site.observer)),
+            limits: FIRMWARE_DEFAULT_LIMITS,
+            sync: None,
+        });
+        wait_snapshot(&rig.controller, |s| is_oriented(s)).await;
+
+        rig.cut();
+        rig.wait_reconnecting().await;
+        // The telescope's clock starts again from 0.
+        let _fake = rig.restore(0).await;
+        let snapshot = wait_snapshot(&rig.controller, |s| {
+            logged_text(s, "reconnected after") && !is_oriented(s)
+        })
+        .await;
+        assert!(logged_text(
+            &snapshot,
+            "(telescope rebooted: orientation and sync dropped)"
+        ));
+        assert!(matches!(
+            snapshot.pointing.orientation,
+            OrientationView::NotOriented { reason: Some(_) }
+        ));
+        assert_eq!(snapshot.counters.clock_resets, 1);
+    }
+
+    #[tokio::test]
+    async fn orient_aborts_when_the_link_drops() {
+        let site = site();
+        let mut rig = rig().await;
+        send_telemetry_to(
+            rig.port,
+            fixed(telescope_now(&rig.controller), site.observer),
+        )
+        .await;
+        wait_snapshot(&rig.controller, |s| s.telemetry.is_some()).await;
+        rig.controller.send(Intent::Orient);
+        assert!(matches!(
+            next(&mut rig.fake).await,
+            request::Command::ConfigGet(_)
+        ));
+        wait_snapshot(&rig.controller, |s| {
+            matches!(s.pointing.orientation, OrientationView::Orienting(_))
+        })
+        .await;
+
+        rig.cut();
+        let snapshot = wait_snapshot(&rig.controller, |s| {
+            logged_text(s, "orient: aborted — link lost")
+        })
+        .await;
+        assert!(matches!(
+            snapshot.pointing.orientation,
+            OrientationView::NotOriented { .. }
+        ));
+        // It is not resumed: only a stop reaches the telescope.
+        let mut fake = rig.restore_running().await;
+        expect_stop(&mut fake).await;
+        fake.expect_no_command(Duration::from_millis(400)).await;
+        assert!(matches!(
+            rig.controller.snapshot().borrow().pointing.orientation,
+            OrientationView::NotOriented { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn jog_held_during_a_drop_is_released_and_not_resumed() {
+        let mut rig = rig().await;
+        let _alive = alive(&rig.controller);
+        rig.controller.send(Intent::SetRate(2.0));
+        rig.controller.send(Intent::JogPressed(Dir::AzPlus));
+        assert_eq!(rate(&next(&mut rig.fake).await), Some((2.0, 0.0)));
+        rig.fake.accept().await;
+
+        rig.cut();
+        let snapshot = rig.wait_reconnecting().await;
+        assert!(snapshot.jog.held.is_empty());
+        let mut fake = rig.restore_running().await;
+        // The first thing the telescope hears is a stop, and never a rate.
+        expect_stop(&mut fake).await;
+        rig.wait_connected().await;
+        fake.expect_no_command(Duration::from_millis(500)).await;
+        assert!(rig.controller.snapshot().borrow().jog.held.is_empty());
+    }
+
+    #[tokio::test]
+    async fn disconnect_while_reconnecting_closes() {
+        let rig = rig().await;
+        rig.cut();
+        rig.wait_reconnecting().await;
+        rig.controller.send(Intent::Disconnect);
+        let snapshot = wait_snapshot(&rig.controller, |s| {
+            s.connection == ConnectionView::Disconnected
+        })
+        .await;
+        assert!(logged_text(&snapshot, "disconnected"));
+        assert!(logged_text(
+            &snapshot,
+            "closing the link without a confirmed stop"
+        ));
+        // Nothing dials any more.
+        let before = rig.relay.connections();
+        rig.relay.refuse(false);
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(rig.relay.connections(), before);
+    }
+
+    #[tokio::test]
+    async fn history_gets_every_sample() {
+        let (controller, _fake, port) = connected().await;
+        for n in 0..500u64 {
+            send_telemetry_to(port, axes(1_000_000 + n * 1_000)).await;
+            if n % 20 == 19 {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        }
+        let snapshot = timeout(
+            Duration::from_secs(5),
+            wait_snapshot(&controller, |s| s.series.az.measured.len() >= 500),
+        )
+        .await
+        .expect("history never reached 500 samples");
+        assert_eq!(snapshot.series.az.measured.len(), 500);
+        assert_eq!(snapshot.counters.telemetry_count, 500);
+        assert_eq!(snapshot.counters.telemetry_lagged, 0);
+    }
+
+    #[test]
+    fn reboot_ends_a_track_with_its_own_text() {
+        use ground_core::tracker::TrackEnd;
+        assert_eq!(
+            super::super::track::track_end_text(&TrackEnd::TelescopeRebooted, None),
+            "track ended: telescope rebooted"
+        );
+    }
+
+    #[tokio::test]
+    async fn lagged_samples_are_counted() {
+        let (snapshot, _) = watch::channel(Arc::default());
+        let mut controller = Controller::new(config(), snapshot, Arc::default());
+        let (samples, receiver) = broadcast::channel(4);
+        controller.samples = Some(receiver);
+        for n in 1..=10u64 {
+            samples
+                .send(ReceivedTelemetry {
+                    message: axes(n * 1_000),
+                    received: SystemTime::now(),
+                })
+                .unwrap();
+        }
+        let arrived = next_samples(&mut controller.samples).await;
+        controller.samples_arrived(arrived);
+        assert_eq!(controller.counters.telemetry_lagged, 6);
+        assert_eq!(controller.store.len(), 4);
+        assert_eq!(
+            controller.telemetry.as_ref().unwrap().telescope_time_us,
+            10_000
         );
     }
 }

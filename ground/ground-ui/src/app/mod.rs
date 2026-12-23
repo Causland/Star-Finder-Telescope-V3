@@ -262,6 +262,7 @@ fn phase_text(phase: &TrackPhase) -> String {
         TrackPhase::Starting => "starting".into(),
         TrackPhase::Tracking => "tracking".into(),
         TrackPhase::Finishing => "finishing".into(),
+        TrackPhase::Waiting => "waiting for the link".into(),
         TrackPhase::Ended(end) => format!("ended: {}", end_text(end)),
     }
 }
@@ -272,6 +273,7 @@ fn end_text(end: &TrackEnd) -> String {
         TrackEnd::Stopped => "stopped".into(),
         TrackEnd::TelescopeEnded { mode } => format!("telescope left for {}", mode_name(*mode)),
         TrackEnd::LinkClosed { reason } => format!("link closed: {reason}"),
+        TrackEnd::TelescopeRebooted => "telescope rebooted".into(),
         TrackEnd::Failed(error) => format!("failed: {error}"),
     }
 }

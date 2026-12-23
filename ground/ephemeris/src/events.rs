@@ -1,4 +1,4 @@
-//! Event search: when a body sinks below an elevation.
+//! Event search: when a target sinks below an elevation.
 
 use crate::{Ephemeris, Observer, Target};
 use std::time::{Duration, SystemTime};

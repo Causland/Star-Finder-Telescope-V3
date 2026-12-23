@@ -2,10 +2,11 @@
 
 mod common;
 
-use common::{SimProcess, wait_for};
+use common::{SimOptions, SimProcess, wait_for};
 use ground_core::session::{
     LinkState, Session, SessionConfig, SessionError, SessionState, TelemetryBind,
 };
+use ground_core::test_support::relay::Relay;
 use ground_core::time_sync::TimeSyncEstimate;
 use ground_core::tracker::path::{AxisTarget, Path, Point, Sweep};
 use ground_core::tracker::plan::TrackerConfig;
@@ -15,7 +16,7 @@ use starfinder_proto::{
     request, response,
 };
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 use tokio::sync::watch;
 use tokio::time::{Instant, timeout};
@@ -469,4 +470,265 @@ async fn manual_move_during_track_is_refused_and_tracking_continues() {
     assert_eq!(tracker.status().borrow().phase, TrackPhase::Tracking);
     assert_eq!(session.state().borrow().link, LinkState::Connected);
     tracker.stop().await.unwrap();
+}
+
+/// A session to a fresh simulator through a relay that a test can cut.
+async fn start_relayed() -> (SimProcess, u16, Relay, Session) {
+    let (sim, telemetry) = SimProcess::start();
+    let telemetry_port = telemetry.local_addr().unwrap().port();
+    let relay = Relay::start(sim.command).await;
+    let session = Session::connect(SessionConfig {
+        telescope: relay.addr(),
+        telemetry: TelemetryBind::Socket(telemetry),
+        ..SessionConfig::default()
+    })
+    .await
+    .expect("connect through the relay");
+    wait_for(&mut session.state(), Duration::from_secs(2), |s| {
+        s.telemetry_count >= 3
+    })
+    .await;
+    (sim, telemetry_port, relay, session)
+}
+
+/// Every telemetry sample's mode from now on, in order.
+fn record_modes(session: &Session) -> Arc<Mutex<Vec<Mode>>> {
+    let modes = Arc::new(Mutex::new(Vec::new()));
+    let mut samples = session.telemetry_samples();
+    let recorded = modes.clone();
+    tokio::spawn(async move {
+        loop {
+            match samples.recv().await {
+                Ok(sample) => recorded.lock().unwrap().push(sample.message.mode()),
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                Err(_) => return,
+            }
+        }
+    });
+    modes
+}
+
+/// Cuts the command link and keeps it down for `down`.
+async fn cut_for(relay: &Relay, down: Duration) {
+    relay.refuse(true);
+    relay.sever();
+    tokio::time::sleep(down).await;
+    relay.refuse(false);
+}
+
+async fn wait_reconnects(session: &Session, count: u32) {
+    wait_for(&mut session.state(), Duration::from_secs(15), |s| {
+        s.reconnects >= count && s.link == LinkState::Connected
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn short_drop_keeps_trajectory_running() {
+    let (_sim, _port, relay, session) = start_relayed().await;
+    let start = current_angles(&session).await;
+    let path = Arc::new(sweep(start, 2.0, None));
+    let tracker = session.track(path.clone(), config()).await.unwrap();
+    wait_trajectory(&session).await;
+    tokio::time::sleep(CATCH_UP).await;
+    let modes = record_modes(&session);
+    let mut status = tracker.status();
+
+    relay.refuse(true);
+    relay.sever();
+    wait_phase(&mut status, Duration::from_secs(5), |p| {
+        *p == TrackPhase::Waiting
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    relay.refuse(false);
+    wait_phase(&mut status, Duration::from_secs(10), |p| {
+        *p == TrackPhase::Tracking
+    })
+    .await;
+    let resumed = Instant::now();
+
+    observe(&session, Duration::from_secs(8), |sample| {
+        if resumed.elapsed() >= CATCH_UP {
+            assert_on_path(path.as_ref(), sample);
+        }
+    })
+    .await;
+    let seen = modes.lock().unwrap().clone();
+    assert!(seen.len() > 50, "only {} samples", seen.len());
+    assert!(
+        seen.iter().all(|m| *m == Mode::Trajectory),
+        "mode left Trajectory across the drop: {seen:?}"
+    );
+    assert_eq!(session.state().borrow().reconnects, 1);
+    tracker.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn long_drop_restarts_from_hold() {
+    let (_sim, _port, relay, session) = start_relayed().await;
+    let start = current_angles(&session).await;
+    let path = Arc::new(sweep(start, 2.0, None));
+    let tracker = session.track(path.clone(), config()).await.unwrap();
+    wait_trajectory(&session).await;
+    tokio::time::sleep(CATCH_UP).await;
+    let modes = record_modes(&session);
+    let mut status = tracker.status();
+
+    cut_for(&relay, Duration::from_secs(15)).await;
+    wait_phase(&mut status, Duration::from_secs(10), |p| {
+        *p == TrackPhase::Tracking
+    })
+    .await;
+    wait_trajectory(&session).await;
+    // The simulator sends telemetry only while a command link is up, so the first sample
+    // after the reconnect shows what the telescope did during the drop: it ran out its
+    // buffer into Hold, and the track restarted from there.
+    let seen = modes.lock().unwrap().clone();
+    assert_eq!(seen.first(), Some(&Mode::Hold), "{seen:?}");
+    let resumed = Instant::now();
+    observe(&session, Duration::from_secs(8), |sample| {
+        if resumed.elapsed() >= CATCH_UP {
+            assert_eq!(sample.telemetry.mode(), Mode::Trajectory);
+            assert_on_path(path.as_ref(), sample);
+        }
+    })
+    .await;
+    assert_eq!(session.state().borrow().reconnects, 1);
+    tracker.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_during_drop_wins() {
+    let (_sim, _port, relay, session) = start_relayed().await;
+    let start = current_angles(&session).await;
+    let tracker = session
+        .track(Arc::new(sweep(start, 2.0, None)), config())
+        .await
+        .unwrap();
+    wait_trajectory(&session).await;
+    tokio::time::sleep(CATCH_UP).await;
+    let status = tracker.status();
+    let mut watching = tracker.status();
+
+    relay.refuse(true);
+    relay.sever();
+    wait_phase(&mut watching, Duration::from_secs(5), |p| {
+        *p == TrackPhase::Waiting
+    })
+    .await;
+    timeout(Duration::from_secs(3), tracker.stop())
+        .await
+        .expect("stop waited for the link")
+        .unwrap();
+    assert_eq!(status.borrow().phase, TrackPhase::Ended(TrackEnd::Stopped));
+    // Still sending: the buffered points would play for seconds more.
+    relay.refuse(false);
+    wait_reconnects(&session, 1).await;
+    let modes = record_modes(&session);
+    wait_for(
+        &mut session.state(),
+        Duration::from_secs(2),
+        in_mode(Mode::Hold),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let seen = modes.lock().unwrap().clone();
+    // Telemetry sent before the stop took effect may still show Trajectory; once Hold is
+    // seen, Trajectory never comes back.
+    assert!(seen.contains(&Mode::Hold), "{seen:?}");
+    assert!(
+        seen.iter()
+            .skip_while(|m| **m != Mode::Hold)
+            .all(|m| *m != Mode::Trajectory),
+        "{seen:?}"
+    );
+    assert!(
+        seen.iter().rev().take(20).all(|m| *m == Mode::Hold),
+        "{seen:?}"
+    );
+    // The axes come to rest.
+    let mut moved = f64::INFINITY;
+    for _ in 0..10 {
+        let before = current_angles(&session).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let after = current_angles(&session).await;
+        moved = (after.az_deg - before.az_deg).abs();
+        if moved < 0.1 {
+            break;
+        }
+    }
+    assert!(moved < 0.1, "the axes still move: {moved}°/s");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn repeated_drops_resume_once() {
+    let (_sim, _port, relay, session) = start_relayed().await;
+    let start = current_angles(&session).await;
+    let path = Arc::new(sweep(start, 2.0, None));
+    let tracker = session.track(path.clone(), config()).await.unwrap();
+    wait_trajectory(&session).await;
+    tokio::time::sleep(CATCH_UP).await;
+    let modes = record_modes(&session);
+    let mut status = tracker.status();
+
+    cut_for(&relay, Duration::from_secs(1)).await;
+    wait_reconnects(&session, 1).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    cut_for(&relay, Duration::from_secs(1)).await;
+    wait_reconnects(&session, 2).await;
+    wait_phase(&mut status, Duration::from_secs(10), |p| {
+        *p == TrackPhase::Tracking
+    })
+    .await;
+    let resumed = Instant::now();
+    observe(&session, Duration::from_secs(6), |sample| {
+        if resumed.elapsed() >= CATCH_UP {
+            assert_on_path(path.as_ref(), sample);
+        }
+    })
+    .await;
+
+    assert_eq!(session.state().borrow().reconnects, 2);
+    // A restart would show as Trajectory entered again: both drops were short, so the
+    // track resumed without starting a second trajectory.
+    let seen = modes.lock().unwrap().clone();
+    let entered = seen
+        .windows(2)
+        .filter(|w| w[0] != Mode::Trajectory && w[1] == Mode::Trajectory)
+        .count();
+    assert_eq!(entered, 0, "{seen:?}");
+    assert_eq!(tracker.status().borrow().phase, TrackPhase::Tracking);
+    tracker.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reboot_during_drop_ends_track() {
+    let (mut sim, telemetry_port, relay, session) = start_relayed().await;
+    let start = current_angles(&session).await;
+    let tracker = session
+        .track(Arc::new(sweep(start, 2.0, None)), config())
+        .await
+        .unwrap();
+    wait_trajectory(&session).await;
+    // Let the first simulator's clock run past the reboot tolerance.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let mut status = tracker.status();
+
+    relay.refuse(true);
+    sim.kill();
+    relay.sever();
+    wait_phase(&mut status, Duration::from_secs(5), |p| {
+        *p == TrackPhase::Waiting
+    })
+    .await;
+    let restarted = SimProcess::restart_to(SimOptions {
+        telemetry_port: Some(telemetry_port),
+        ..SimOptions::default()
+    });
+    relay.set_upstream(restarted.command);
+    relay.refuse(false);
+    let end = finished_within(&tracker, Duration::from_secs(15)).await;
+    assert_eq!(end, TrackEnd::TelescopeRebooted);
+    assert!(session.state().borrow().last_reconnect.unwrap().rebooted);
 }

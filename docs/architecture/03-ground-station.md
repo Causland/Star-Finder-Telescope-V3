@@ -21,7 +21,7 @@ ephemeris (Meeus series, D37). Runs fully offline.
 | Crate | Contents |
 | --- | --- |
 | `proto` (generated) | Package `starfinder-proto`: Rust types generated from `proto/*.proto` with `prost` (compiled by `protox`, so no `protoc` is needed) |
-| `ephemeris` | The `Ephemeris` boundary and its Meeus implementation (`Meeus`); when a body sinks below an elevation (`events::next_below`) |
+| `ephemeris` | The `Ephemeris` boundary and its Meeus implementation (`Meeus`); when a target sinks below an elevation (`events::next_below`) |
 | `ground-core` | Session, link, time sync, mount model, planner, telemetry store, camera, focus, config, OTA, logs. No UI dependencies. |
 | `ground-ui` | egui application: panels, plots, camera view, controls. Depends on `ground-core`. Produces the executable. |
 
@@ -54,14 +54,26 @@ the first slice of `ground-core`, tested against `telescope-sim`:
   `manual_rate`, `manual_go_to`, `manual_stop`. State (link, Hello versions, time sync,
   latest telemetry and counters) is published on a `tokio::sync::watch` channel.
 - **Link**: idle `Ping` every 1 s, well under the telescope's 3 s silence timeout; a
-  response missing after 2 s, an EOF, or bytes arriving with no request outstanding close
-  the session. No reconnect yet: a closed session stays closed.
+  response missing after 2 s, an EOF, or bytes arriving with no request outstanding lose
+  the link. The session then goes to `LinkState::Reconnecting { since, attempts, reason }`
+  and the command task redials every `SessionConfig::reconnect_period` (1 s), each dial
+  bounded by the request timeout, then repeats `Hello` and the protocol check. It keeps the
+  same `Session`, time sync and telemetry task; telemetry keeps being received meanwhile.
+  A request queued or in flight when the link drops, and any made while reconnecting, fails
+  at once with `SessionError::Reconnecting`. `SessionState::reconnects` and `last_reconnect`
+  (`down_for`, `rebooted`) record each recovery. The link is `Closed` only after `close()`,
+  when every clone is dropped, or when the redial finds another protocol version.
 - **Time sync**: every response is a sample; the estimate uses the smallest round trip of
   the last 16; a telescope clock going backwards clears the window and counts a reset.
 - **Telemetry**: one task receives datagrams from the telescope's IP only (port 8001 by
   default) and decodes them. It counts datagrams that fail to decode and failed
   receives, and drops (and counts) a datagram older than the telemetry it already holds,
-  so reordering on Wi-Fi never shows an older position.
+  so reordering on Wi-Fi never shows an older position. Telemetry sent before a link
+  drop that arrives late is not kept apart: after a reconnect that found a reboot, a
+  datagram stamped later than the new boot clock allows is from before the reboot, and
+  is dropped and counted in `telemetry_out_of_order` (neither stored nor broadcast);
+  without a reboot it is judged like any datagram, dropped within the 1 s reorder window
+  behind the held one and otherwise accepted as the current state.
 - **Tracker** (the planner's rolling trajectory, without the planning):
   `Session::track(path, config)` follows a `Path` (axis angles at a UTC time; `Sweep`
   and `Point` so far). It first sends `TrajectoryAbort` to clear stale points, uploads
@@ -95,6 +107,27 @@ the first slice of `ground-core`, tested against `telescope-sim`:
   as `LinkClosed`, while an infinite track with every handle dropped keeps the link and
   the motion going until the process exits.
 
+  A dropped link does not end a track. The phase becomes `Waiting` (the path and what
+  was uploaded are kept; an upload that fails with `Reconnecting` is never `Failed`),
+  and top-ups pause. Once the session is connected again and telemetry from after the
+  reconnect has come, the track decides by what the telescope did meanwhile: a clock
+  reset (reboot) ends it `TelescopeRebooted`; a finite path whose end has passed ends
+  `Completed`; mode Trajectory resumes, splicing the path in from the margin on (in case
+  an upload cut off by the drop was applied after all) and topping up from there; Hold
+  with the last uploaded point at or before the telescope clock restarts the same path
+  as a fresh start (clear, upload, `StartTrajectory`); any other mode ends it
+  `TelescopeEnded { mode }`. A drop before `StartTrajectory` was acknowledged, the
+  clear-first abort included, redoes the whole start inside `track` (which then returns
+  once the link is back); if the telescope rebooted meanwhile, `track` fails with
+  `TrackError::TelescopeRebooted` and starts nothing on it. Telemetry
+  seen during or just after a drop is not judged as the telescope leaving Trajectory.
+  `replace_path` while waiting keeps the new path for the resume. `stop()` wins over
+  all of this: if the abort fails with `Reconnecting`, or the link is being redialled
+  (including the moment the link has died but `Reconnecting` is not yet published), it
+  calls `Session::stop_when_reconnected()` and retries every 50 ms until the session
+  takes it or a direct abort succeeds; the track ends `Stopped` without waiting for
+  the link and is never resumed.
+
 **Ground UI** (`ground/ground-ui`, run with `cargo run -p ground-ui`): an egui/eframe app
 over a controller. The controller is a tokio task that owns the `Session` and the tracker;
 the egui thread only renders a `Snapshot` (published on a `watch` channel) and sends
@@ -116,7 +149,8 @@ snapshot and page state in, intents out.
   reachable elevation (name, elevation, azimuth, magnitude, **Go**), sorted by name, with
   a **filter** box that keeps the names containing its text, ignoring case; the sync
   offsets with **Sync on *target*** and **Clear sync**. Go goes to the
-  target and follows it until it sets, as a track: the Motion page's plots and nudges work
+  target and follows it until it sets (a star that never sets, until you Stop), as a
+  track: the Motion page's plots and nudges work
   on it as on a sweep. Sync replaces the running path with the synced one; the nudges
   are then in the sync and start again from zero. A button the controller would refuse
   is greyed and its hover says why. Orient is refused without a fix, while a jog is held,
@@ -131,6 +165,25 @@ snapshot and page state in, intents out.
   filtered by kind (info, command, rejected, warning).
 - **Live values** are shown only while connected; after a disconnect the snapshot keeps the
   last telemetry and the pages dim it.
+- **Reconnecting**: when the session loses the link the header shows `Reconnecting… (N s)`
+  (hover: the attempt number) and the log `link lost: <reason> — reconnecting`; Disconnect
+  gives the session up. Held jogs are released and Orient is aborted (`orient: aborted —
+  link lost`), each with a stop; neither is resumed. The controller refuses moves, tracks and
+  Orient (logged `reconnecting`; the Pointing page greys its buttons with that reason). **Stop is not**: with a track it goes through
+  `Tracker::stop()`, which waits for the link by itself; without one, or while a track is
+  still starting, the controller tries the stop directly and, if the link is down
+  (`SessionError::Reconnecting`), calls `Session::stop_when_reconnected()`, asking again
+  every 50 ms until the session has taken it. A queued stop stays unconfirmed (STOP NOT
+  CONFIRMED) until telemetry received after the reconnect shows the telescope neither
+  jogging nor on a trajectory; the session sends it before anything else. On return the
+  log says `reconnected after N s`, with ` (telescope rebooted: orientation and sync
+  dropped)` after a reboot. A running track resumes by itself (`track resumed`, or `track
+  restarted from Hold` when the telescope ran out its buffer), or ends `telescope
+  rebooted`. A reconnect alone keeps the orientation and the sync.
+- **History**: the controller takes every sample from the session's telemetry broadcast
+  (not the latest-state `watch`), so the plots and the history have every sample; samples
+  it misses by falling behind are counted (`telemetry lagged`, with the other counters).
+  The plots break the line where two samples are more than 1 s apart.
 - **Stop**: Space is Stop on every page, except while a text field has focus; Esc is Stop
   always, also while typing. Both keys are consumed, so they never press a focused button,
   and a frame with a Stop sends nothing that starts motion. A Stop that is not accepted is
@@ -148,18 +201,17 @@ snapshot and page state in, intents out.
 
 - **Pointing** (`ground-core::pointing`, design and figures in
   [05](05-pointing-and-time.md#mount-model)): `orient` (spin, hard-iron fit, quiet
-  reading, solve the base's orientation), `declination_deg` (WMM2025), `SkyPath` (a body
+  reading, solve the base's orientation), `declination_deg` (WMM2025), `SkyPath` (a target
   in axis angles, with the sync and the nudge), `check_plan` / `plan_end` (reachable
   elevation, axis rates and accelerations from `ConfigGet`), `settled_axes` and
   `sync_offset`. Tested against a geared `telescope-sim` in
   `ground-core/tests/pointing_sim.rs`.
 
-Known limits: telemetry bursts can be coalesced by the session's `watch` channel, which
-leaves holes in the plotted history; a nudge's boundary is plotted at the time the
-nudge was accepted, not when the path splice takes effect.
+Known limits: a nudge's boundary is plotted at the time the nudge was accepted, not when
+the path splice takes effect.
 
-Not built yet: telescope log forwarding and live-view receivers, reconnect, camera,
-focus, config, OTA and logs.
+Not built yet: telescope log forwarding and live-view receivers, camera, focus, config,
+OTA and logs.
 
 ## Duties that follow from the firmware design
 
@@ -194,14 +246,15 @@ few duties on the ground station:
 
 ```text
 trait Ephemeris: Send + Sync {
-    fn topocentric(&self, body: Body, utc: SystemTime, observer: &Observer) -> Horizontal;
-    fn apparent(&self, body: Body, utc: SystemTime, observer: &Observer) -> Horizontal;
+    fn topocentric(&self, target: Target, utc: SystemTime, observer: &Observer) -> Horizontal;
+    fn apparent(&self, target: Target, utc: SystemTime, observer: &Observer) -> Horizontal;
 }
 ```
 
 `topocentric` is the airless place, `apparent` adds refraction; azimuth is clockwise from
-true north. A body is one of Moon, Mercury, Venus, Mars, Jupiter, Saturn; the observer is
-the GPS location. Nothing about the telescope or mount crosses this boundary.
+true north. A target is a `Body` (Moon, Mercury, Venus, Mars, Jupiter, Saturn) or a
+catalog star (`Target::Star(StarId)`, 100 IAU-named stars); the observer is the GPS
+location. Nothing about the telescope or mount crosses this boundary.
 
 The `Meeus` implementation (D37): truncated ELP-2000/82 for the Moon, truncated VSOP87D
 for the planets, ΔT, nutation, aberration, topocentric parallax and Saemundsson's
@@ -210,7 +263,8 @@ pipeline from a compiled-in catalog. It is within 1′ of Skyfield (DE440s) over
 2000–2100, checked against a committed reference table (`ephemeris/tests/reference.rs`;
 the table is made once by `ephemeris/tools/make_reference.py`, not in CI).
 
-A Skyfield implementation (PyO3, JPL ephemeris files, satellites from TLEs) can come later behind the same trait.
+A Skyfield implementation (PyO3, JPL ephemeris files, satellites from TLEs) can come
+later behind the same trait.
 
 ## Packaging (offline)
 

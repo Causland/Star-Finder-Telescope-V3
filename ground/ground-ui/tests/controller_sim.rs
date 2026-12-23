@@ -1,6 +1,7 @@
 //! The controller against `telescope-sim`. These never skip: without the simulator binary
 //! they fail with the command that builds it.
 
+use ground_core::tracker::TrackPhase;
 use ground_ui::controller::{
     ConnectionView, ControllerConfig, ControllerHandle, Dir, Intent, Snapshot,
 };
@@ -253,5 +254,72 @@ async fn missing_sim_is_reported() {
     };
     assert!(error.contains("cmake --build"), "error: {error}");
     assert!(!snapshot.sim_running);
+    app.exit().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn link_drop_reconnects_and_keeps_the_track() {
+    use ground_core::test_support::relay::Relay;
+    use ground_ui::sim::{SimProcess, find_binary};
+
+    let sim = SimProcess::start(&find_binary().expect("telescope-sim binary")).expect("sim starts");
+    let relay = Relay::start(sim.telescope).await;
+    let app = App::new();
+    app.send(Intent::Connect {
+        telescope: relay.addr(),
+        telemetry: SocketAddr::from(([127, 0, 0, 1], sim.telemetry_port)),
+    });
+    app.wait(Duration::from_secs(10), |s| {
+        matches!(s.connection, ConnectionView::Connected { .. }) && mode(s) == Some(Mode::Hold)
+    })
+    .await;
+    app.send(Intent::TrackSweep {
+        az_rate_dps: 2.0,
+        el_rate_dps: 0.0,
+        duration: None,
+    });
+    app.wait(Duration::from_secs(5), |s| {
+        s.track
+            .as_ref()
+            .is_some_and(|t| t.phase == TrackPhase::Tracking)
+    })
+    .await;
+    sleep(Duration::from_secs(1)).await;
+
+    // Cut the command link for 2 s.
+    relay.refuse(true);
+    relay.sever();
+    app.wait(Duration::from_secs(5), |s| {
+        matches!(s.connection, ConnectionView::Reconnecting { .. })
+    })
+    .await;
+    sleep(Duration::from_secs(2)).await;
+    relay.refuse(false);
+    let snapshot = app
+        .wait(Duration::from_secs(10), |s| {
+            matches!(s.connection, ConnectionView::Connected { .. })
+                && s.track
+                    .as_ref()
+                    .is_some_and(|t| t.phase == TrackPhase::Tracking)
+        })
+        .await;
+    assert!(
+        snapshot.last_track_end.is_none(),
+        "{:?}",
+        snapshot.last_track_end
+    );
+    let logged = |text: &str| snapshot.log.iter().any(|entry| entry.text.contains(text));
+    assert!(logged("link lost"), "{:#?}", snapshot.log);
+    assert!(logged("reconnected after"), "{:#?}", snapshot.log);
+    assert!(!logged("rebooted"), "{:#?}", snapshot.log);
+
+    app.send(Intent::Stop);
+    app.wait(Duration::from_secs(5), |s| s.track.is_none())
+        .await;
+    app.send(Intent::Disconnect);
+    app.wait(Duration::from_secs(5), |s| {
+        s.connection == ConnectionView::Disconnected
+    })
+    .await;
     app.exit().await;
 }

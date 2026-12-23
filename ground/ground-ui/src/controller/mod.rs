@@ -24,7 +24,7 @@ use ephemeris::Target;
 use ground_core::pointing::OrientConfig;
 #[cfg(test)]
 use ground_core::pointing::{AxisOffset, Oriented, PointingLimits};
-use ground_core::session::{Session, SessionError, SessionState};
+use ground_core::session::{ReceivedTelemetry, Session, SessionError, SessionState};
 use ground_core::telemetry_store::TelemetryStore;
 use ground_core::time_sync::TimeSyncEstimate;
 use ground_core::tracker::{TrackEnd, TrackerStatus};
@@ -33,7 +33,7 @@ use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
@@ -112,9 +112,9 @@ pub enum Intent {
     PageChanged,
     /// Run the Orient procedure (spin, quiet reading); Stop cancels it.
     Orient,
-    /// Go to the body and follow it until it sets.
+    /// Go to the target and follow it until it sets or Stop.
     GoToTarget(Target),
-    /// Sync on the body followed.
+    /// Sync on the target followed.
     Sync,
     ClearSync,
     /// For tests: take this orientation, limits and sync as if Orient had run.
@@ -168,6 +168,13 @@ pub enum ConnectionView {
     Connected {
         telescope: SocketAddr,
     },
+    /// The link dropped; the session redials by itself.
+    Reconnecting {
+        /// When the link was lost.
+        since: SystemTime,
+        /// Dials made so far.
+        attempts: u32,
+    },
     Closed {
         reason: String,
     },
@@ -183,6 +190,8 @@ pub struct Counters {
     pub receive_errors: u64,
     pub out_of_order: u64,
     pub clock_resets: u32,
+    /// Samples the controller missed because it fell behind the session's broadcast.
+    pub telemetry_lagged: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -270,8 +279,16 @@ struct Controller {
     repaint: Arc<Mutex<Option<Repaint>>>,
 
     connection: ConnectionView,
+    /// The telescope address of the session, for `ConnectionView::Connected`.
+    telescope: Option<SocketAddr>,
+    /// The session's reconnects reported in the log so far.
+    reconnects_seen: u32,
+    /// When the session was last seen back after a drop.
+    reconnected_at: Option<SystemTime>,
     session: Option<Session>,
     session_state: Option<watch::Receiver<SessionState>>,
+    /// Every telemetry sample of the session, in order.
+    samples: Option<broadcast::Receiver<ReceivedTelemetry>>,
     connecting: Option<JoinHandle<ConnectResult>>,
     /// The simulator this app started; killed when dropped.
     sim: Option<SimProcess>,
@@ -295,6 +312,11 @@ struct Controller {
     /// A manual move of this app may be in effect: set when one is sent, cleared when a
     /// stop is accepted. Picks `ManualMove` stop while telemetry lags behind the move.
     manual_moved: bool,
+    /// The last stop could not be sent now and waits for the link: it stays unconfirmed until
+    /// telemetry from after the reconnect shows the telescope stopped.
+    stop_queued: bool,
+    /// The session's reconnects when that stop was asked for.
+    stop_reconnects: u32,
 
     jog: Jog,
     /// When the UI last sent an intent; any intent shows that it is alive.
@@ -330,6 +352,7 @@ impl Controller {
             connection: ConnectionView::Disconnected,
             session: None,
             session_state: None,
+            samples: None,
             connecting: None,
             sim: None,
             tracker: TrackerSlot::default(),
@@ -342,6 +365,11 @@ impl Controller {
             events_rx,
             stop_unconfirmed: None,
             manual_moved: false,
+            stop_queued: false,
+            stop_reconnects: 0,
+            telescope: None,
+            reconnects_seen: 0,
+            reconnected_at: None,
             jog: Jog::default(),
             last_heartbeat: Instant::now(),
             telemetry: None,
@@ -388,6 +416,9 @@ impl Controller {
                 }
                 changed = changed(&mut self.session_state), if self.session_state.is_some() => {
                     self.session_changed(changed);
+                }
+                arrived = next_samples(&mut self.samples), if self.samples.is_some() => {
+                    self.samples_arrived(arrived);
                 }
                 Some((generation, event)) = self.events_rx.recv() => match event {
                     MotionEvent::Stop(event) => self.stop_event(generation, event),
@@ -538,4 +569,52 @@ async fn changed(state: &mut Option<watch::Receiver<SessionState>>) -> bool {
         Some(state) => state.changed().await.is_ok(),
         None => false,
     }
+}
+
+/// Samples taken off the broadcast in one go.
+struct Arrived {
+    samples: Vec<ReceivedTelemetry>,
+    /// Samples missed because the controller fell behind.
+    lagged: u64,
+    /// The broadcast has ended with the session.
+    closed: bool,
+}
+
+/// Waits for a telemetry sample, then takes all that are there. Only polled while there is
+/// a session.
+async fn next_samples(samples: &mut Option<broadcast::Receiver<ReceivedTelemetry>>) -> Arrived {
+    use broadcast::error::{RecvError, TryRecvError};
+    let mut arrived = Arrived {
+        samples: Vec::new(),
+        lagged: 0,
+        closed: false,
+    };
+    let Some(receiver) = samples else {
+        return std::future::pending().await;
+    };
+    loop {
+        match receiver.recv().await {
+            Ok(sample) => {
+                arrived.samples.push(sample);
+                break;
+            }
+            Err(RecvError::Lagged(missed)) => arrived.lagged += missed,
+            Err(RecvError::Closed) => {
+                arrived.closed = true;
+                return arrived;
+            }
+        }
+    }
+    loop {
+        match receiver.try_recv() {
+            Ok(sample) => arrived.samples.push(sample),
+            Err(TryRecvError::Lagged(missed)) => arrived.lagged += missed,
+            Err(TryRecvError::Empty) => break,
+            Err(TryRecvError::Closed) => {
+                arrived.closed = true;
+                break;
+            }
+        }
+    }
+    arrived
 }

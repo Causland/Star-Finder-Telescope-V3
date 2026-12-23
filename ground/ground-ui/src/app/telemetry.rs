@@ -177,6 +177,7 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot) {
                 row("receive errors", c.receive_errors.to_string());
                 row("out of order", c.out_of_order.to_string());
                 row("clock resets", c.clock_resets.to_string());
+                row("telemetry lagged", c.telemetry_lagged.to_string());
             });
         });
     });

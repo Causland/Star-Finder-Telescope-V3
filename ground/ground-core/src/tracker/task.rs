@@ -38,6 +38,33 @@ pub(crate) async fn abort_unless_closed(session: &Session) -> Result<(), TrackEr
     }
 }
 
+/// How often a stop asked for while the link is down is offered to the session again.
+const STOP_RETRY: Duration = Duration::from_millis(50);
+
+/// Aborts the trajectory for a stop, so that it is not lost while the link is down: if the
+/// abort fails with `Reconnecting`, or the link is being redialled, the session is asked to
+/// send the stop first after its next `Hello` (`stop_when_reconnected`); until that is
+/// taken, or an abort goes through, this tries again every `STOP_RETRY`. The window where
+/// the link has died but `Reconnecting` is not yet published is covered by the retry.
+pub(crate) async fn stop_abort(session: &Session) -> Result<(), TrackError> {
+    loop {
+        let reconnecting = matches!(
+            session.state().borrow().link,
+            LinkState::Reconnecting { .. }
+        );
+        if !reconnecting {
+            match abort_unless_closed(session).await {
+                Err(TrackError::Session(SessionError::Reconnecting)) => {}
+                result => return result,
+            }
+        }
+        if session.stop_when_reconnected() {
+            return Ok(());
+        }
+        tokio::time::sleep(STOP_RETRY).await;
+    }
+}
+
 /// After the accepted start, how long telemetry outside Trajectory is taken as sent
 /// before the start took effect, unless Trajectory telemetry came first.
 const START_GRACE: Duration = Duration::from_millis(500);
@@ -71,6 +98,17 @@ pub(crate) struct Run {
     telemetry_before_start: u64,
     /// Telemetry since the start has shown Trajectory.
     seen_trajectory: bool,
+    /// The link dropped: the track waits for it, keeping the path and what was uploaded.
+    waiting: bool,
+    /// `reconnects` and `clock_resets` of the session as far as the track has dealt with.
+    known_reconnects: u32,
+    known_clock_resets: u32,
+    /// After a reconnect, the telemetry count to get past before deciding what the
+    /// telescope did meanwhile: the decision needs telemetry from after the reconnect.
+    decide_after: Option<u64>,
+    /// A clearing abort was accepted, so points may have been sent since: a failed start
+    /// then aborts. Before it, nothing of this track can be on the telescope.
+    cleared: bool,
 }
 
 impl Run {
@@ -81,6 +119,11 @@ impl Run {
         id: u32,
         claim: TrackingClaim,
     ) -> Self {
+        let (known_reconnects, known_clock_resets) = {
+            let state = session.state();
+            let state = state.borrow();
+            (state.reconnects, state.clock_resets)
+        };
         let (status, _) = watch::channel(TrackerStatus {
             phase: TrackPhase::Starting,
             trajectory_id: id,
@@ -104,6 +147,11 @@ impl Run {
             started: None,
             telemetry_before_start: 0,
             seen_trajectory: false,
+            waiting: false,
+            known_reconnects,
+            known_clock_resets,
+            decide_after: None,
+            cleared: false,
         }
     }
 
@@ -111,13 +159,25 @@ impl Run {
         self.status.subscribe()
     }
 
-    /// Uploads the first points and starts the trajectory.
-    pub(crate) async fn start(&mut self) -> Result<(), TrackError> {
+    /// Uploads the first points and starts the trajectory. `reconnects` is the session's
+    /// count the start is made under: a different count by the start means the link
+    /// dropped and came back meanwhile.
+    async fn start(&mut self, reconnects: u32) -> Result<(), TrackError> {
         self.upload(Upload::Append).await?;
         if self.last_point_us.is_none() {
             return Err(TrackError::PathEnded);
         }
-        self.telemetry_before_start = self.session.state().borrow().telemetry_count;
+        let (now_reconnects, telemetry_count) = {
+            let state = self.session.state();
+            let state = state.borrow();
+            (state.reconnects, state.telemetry_count)
+        };
+        // The link dropped and came back during the upload: what is buffered is not known,
+        // so the start is redone from the clear (and a reboot found) as for any drop.
+        if now_reconnects != reconnects {
+            return Err(SessionError::Reconnecting.into());
+        }
+        self.telemetry_before_start = telemetry_count;
         let response = self
             .session
             .request(request::Command::TrajectoryStart(TrajectoryStart {}))
@@ -127,6 +187,61 @@ impl Run {
         let phase = self.running_phase();
         self.status.send_modify(|s| s.phase = phase);
         Ok(())
+    }
+
+    /// Clears the telescope's buffer and `start`s, redone from the clear whenever the link
+    /// drops before the start is acknowledged, once the link is back. A telescope that
+    /// rebooted meanwhile ends it with `TelescopeRebooted`, with nothing more sent.
+    pub(crate) async fn start_through_drops(&mut self) -> Result<(), TrackError> {
+        let mut result = self.restart(self.known_reconnects).await;
+        while matches!(result, Err(TrackError::Session(SessionError::Reconnecting))) {
+            self.wait_connected().await?;
+            result = self.restart(self.known_reconnects).await;
+        }
+        result
+    }
+
+    /// Waits for the link to be back after the drop the track saw, and takes the session's
+    /// counts as dealt with. A closed link is an error, and so is a telescope that
+    /// rebooted while the link was down.
+    async fn wait_connected(&mut self) -> Result<(), TrackError> {
+        let known = self.known_reconnects;
+        let mut state = self.session.state();
+        let state = state
+            .wait_for(|s| match s.link {
+                LinkState::Connected => s.reconnects > known,
+                LinkState::Reconnecting { .. } => false,
+                LinkState::Closed { .. } => true,
+            })
+            .await
+            .map_err(|_| SessionError::Closed {
+                reason: "the session ended".into(),
+            })?;
+        if let LinkState::Closed { reason } = &state.link {
+            return Err(SessionError::Closed {
+                reason: reason.clone(),
+            }
+            .into());
+        }
+        if state.clock_resets > self.known_clock_resets {
+            return Err(TrackError::TelescopeRebooted);
+        }
+        self.known_reconnects = state.reconnects;
+        Ok(())
+    }
+
+    /// Clears the telescope's buffer and starts the same path afresh, under the session's
+    /// `reconnects` count (see `start`).
+    async fn restart(&mut self, reconnects: u32) -> Result<(), TrackError> {
+        abort_unless_closed(&self.session).await?;
+        self.cleared = true;
+        self.grid = None;
+        self.last_point_us = None;
+        self.end_uploaded = false;
+        self.started = None;
+        self.seen_trajectory = false;
+        self.status.send_modify(|s| s.phase = TrackPhase::Starting);
+        self.start(reconnects).await
     }
 
     /// Tops up on every `step`, splices in replaced paths, and watches the session,
@@ -147,7 +262,10 @@ impl Run {
                 biased;
                 changed = state.changed() => {
                     let end = match changed {
-                        Ok(()) => self.observed_end(),
+                        Ok(()) => match self.observed_end() {
+                            Some(end) => Some(end),
+                            None => self.check_link().await,
+                        },
                         // The command task is gone, and the link with it.
                         Err(_) => Some(self.link_closed_end().unwrap_or(TrackEnd::LinkClosed {
                             reason: "the session ended".into(),
@@ -163,7 +281,7 @@ impl Run {
                         // An end the session already shows is why the track ended, not
                         // the stop; the abort is sent all the same.
                         let end = self.observed_end().unwrap_or(TrackEnd::Stopped);
-                        let result = abort_unless_closed(&self.session).await;
+                        let result = stop_abort(&self.session).await;
                         if let Err(error) = &result {
                             self.status
                                 .send_modify(|s| s.last_error = Some(error.to_string()));
@@ -178,7 +296,11 @@ impl Run {
                             let _ = reply.send(Err(TrackError::NotTracking));
                             return;
                         }
-                        if let Err(end) = self.replace_path(path, reply).await {
+                        if self.waiting {
+                            // Resuming or restarting after the reconnect uses it.
+                            self.path = path;
+                            let _ = reply.send(Ok(()));
+                        } else if let Err(end) = self.replace_path(path, reply).await {
                             self.end(end).await;
                             return;
                         }
@@ -187,14 +309,24 @@ impl Run {
                     None => handle_alive = false,
                 },
                 _ = tick.tick() => {
-                    if let Some(end) = self.observed_end() {
+                    let end = match self.observed_end() {
+                        Some(end) => Some(end),
+                        None => self.check_link().await,
+                    };
+                    if let Some(end) = end {
                         self.end(end).await;
                         return;
                     }
-                    if let Err(error) = self.top_up().await {
-                        let end = self.failure(&error);
-                        self.end(end).await;
-                        return;
+                    if !self.waiting
+                        && let Err(error) = self.top_up().await
+                    {
+                        if is_reconnecting(&error) {
+                            self.enter_waiting();
+                        } else {
+                            let end = self.failure(&error);
+                            self.end(end).await;
+                            return;
+                        }
                     }
                 }
             }
@@ -225,6 +357,12 @@ impl Run {
             Err(TrackError::PathEnded | TrackError::InvalidPath(_)) if nothing_sent => {
                 self.path = previous;
                 Ok(())
+            }
+            // The link dropped: the new path is kept, and the track waits.
+            Err(error) if is_reconnecting(error) => {
+                self.enter_waiting();
+                let _ = reply.send(Ok(()));
+                return Ok(());
             }
             Err(error) => Err(self.failure(error)),
         };
@@ -317,6 +455,14 @@ impl Run {
         Ok(())
     }
 
+    /// After a failed start, `abort_best_effort` unless the clearing abort never went
+    /// through: then nothing of this track was sent.
+    pub(crate) async fn abort_failed_start(&self) {
+        if self.cleared {
+            self.abort_best_effort().await;
+        }
+    }
+
     /// Aborts the trajectory unless the link is closed, so accepted points do not run
     /// with nothing topping them up. A failed abort is only recorded in `last_error`.
     pub(crate) async fn abort_best_effort(&self) {
@@ -335,6 +481,14 @@ impl Run {
         }
         let state = self.session.state();
         let state = state.borrow();
+        // Telemetry from a drop, or from before the track has dealt with its reconnect,
+        // says nothing about the track: `check_link` decides from it.
+        if self.waiting
+            || state.reconnects != self.known_reconnects
+            || matches!(state.link, LinkState::Reconnecting { .. })
+        {
+            return None;
+        }
         if state.telemetry_count <= self.telemetry_before_start {
             return None;
         }
@@ -360,12 +514,113 @@ impl Run {
         ))
     }
 
+    fn enter_waiting(&mut self) {
+        if !self.waiting {
+            self.waiting = true;
+            self.status.send_modify(|s| s.phase = TrackPhase::Waiting);
+        }
+    }
+
+    /// Looks at the link after a drop: keeps waiting while it is down, and once it is back
+    /// and telemetry from after it has come, resumes the track or gives its end by what the
+    /// telescope did meanwhile.
+    async fn check_link(&mut self) -> Option<TrackEnd> {
+        let (link, reconnects, clock_resets, telemetry_count, telemetry, time_sync) = {
+            let state = self.session.state();
+            let state = state.borrow();
+            (
+                state.link.clone(),
+                state.reconnects,
+                state.clock_resets,
+                state.telemetry_count,
+                state.telemetry.as_ref().map(|t| t.message.mode()),
+                state.time_sync,
+            )
+        };
+        match link {
+            LinkState::Closed { .. } => return self.link_closed_end(),
+            LinkState::Reconnecting { .. } => {
+                self.enter_waiting();
+                self.decide_after = None;
+                return None;
+            }
+            LinkState::Connected => {}
+        }
+        // Nothing dropped yet, or a failed upload told of a drop the session has not
+        // shown: keep waiting for it.
+        if reconnects == self.known_reconnects {
+            return None;
+        }
+        self.enter_waiting();
+        if clock_resets > self.known_clock_resets {
+            return Some(TrackEnd::TelescopeRebooted);
+        }
+        let estimate = time_sync?;
+        let now_us = estimate.to_telescope_us(SystemTime::now());
+        if self
+            .path
+            .end()
+            .is_some_and(|end| estimate.to_telescope_us(end) <= now_us)
+        {
+            return Some(TrackEnd::Completed);
+        }
+        let after = *self.decide_after.get_or_insert(telemetry_count);
+        if telemetry_count <= after {
+            return None;
+        }
+        let mode = telemetry?;
+        let outcome = if self.started.is_none() {
+            self.restart(reconnects).await
+        } else {
+            match mode {
+                Mode::Trajectory => self.resume().await,
+                Mode::Hold if self.last_point_us.is_none_or(|last| last <= now_us) => {
+                    self.restart(reconnects).await
+                }
+                mode => return Some(TrackEnd::TelescopeEnded { mode }),
+            }
+        };
+        match outcome {
+            Ok(()) => {
+                self.waiting = false;
+                self.decide_after = None;
+                self.known_reconnects = reconnects;
+                self.known_clock_resets = clock_resets;
+                let phase = self.running_phase();
+                self.status.send_modify(|s| s.phase = phase);
+                None
+            }
+            // Dropped again: wait for the next reconnect and decide anew.
+            Err(error) if is_reconnecting(&error) => {
+                self.decide_after = None;
+                None
+            }
+            Err(TrackError::PathEnded) => Some(TrackEnd::Completed),
+            Err(error) => Some(self.failure(&error)),
+        }
+    }
+
+    /// The telescope still runs the trajectory: splices the path in from the margin on, in
+    /// case an upload cut off by the drop was applied after all, and tops up from there.
+    async fn resume(&mut self) -> Result<(), TrackError> {
+        self.seen_trajectory = true;
+        match self.upload(Upload::Splice).await {
+            // Everything up to the path's end is uploaded already.
+            Err(TrackError::PathEnded) => {
+                self.end_uploaded = true;
+                Ok(())
+            }
+            result => result,
+        }
+    }
+
     fn link_closed_end(&self) -> Option<TrackEnd> {
         match &self.session.state().borrow().link {
             LinkState::Closed { reason } => Some(TrackEnd::LinkClosed {
                 reason: reason.clone(),
             }),
-            LinkState::Connected => None,
+            // The track waits out a drop.
+            LinkState::Connected | LinkState::Reconnecting { .. } => None,
         }
     }
 
@@ -396,6 +651,10 @@ impl Run {
         drop(claim);
         status.send_modify(|s| s.phase = TrackPhase::Ended(end));
     }
+}
+
+fn is_reconnecting(error: &TrackError) -> bool {
+    matches!(error, TrackError::Session(SessionError::Reconnecting))
 }
 
 fn is_point_in_past(error: &TrackError) -> bool {

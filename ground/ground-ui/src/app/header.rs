@@ -6,6 +6,7 @@ use crate::controller::{ConnectionView, Intent, OrientationView, Snapshot};
 use eframe::egui::{self, Color32, RichText};
 use ground_core::session::{SessionConfig, TelemetryBind};
 use std::net::SocketAddr;
+use std::time::SystemTime;
 
 pub struct HeaderState {
     /// The telescope address field.
@@ -45,7 +46,9 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut HeaderState) -> 
     }
     let busy = matches!(
         snapshot.connection,
-        ConnectionView::Connected { .. } | ConnectionView::Connecting
+        ConnectionView::Connected { .. }
+            | ConnectionView::Connecting
+            | ConnectionView::Reconnecting { .. }
     );
     ui.horizontal(|ui| {
         let label = ui.label("telescope").id;
@@ -201,6 +204,14 @@ fn connection_label(ui: &mut egui::Ui, snapshot: &Snapshot) {
         }
         ConnectionView::Connected { telescope } => {
             ui.colored_label(Color32::GREEN, format!("● Connected {telescope}"));
+        }
+        ConnectionView::Reconnecting { since, attempts } => {
+            let down = SystemTime::now().duration_since(*since).unwrap_or_default();
+            ui.colored_label(
+                Color32::YELLOW,
+                format!("Reconnecting… ({} s)", down.as_secs()),
+            )
+            .on_hover_text(format!("attempt {attempts}"));
         }
         ConnectionView::Closed { reason } => {
             ui.colored_label(Color32::YELLOW, format!("Closed: {reason}"));

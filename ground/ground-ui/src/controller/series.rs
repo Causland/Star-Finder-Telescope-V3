@@ -56,6 +56,9 @@ fn push(series: &mut Vec<[f64; 2]>, x: f64, y: Option<f64>) {
     }
 }
 
+/// Samples further apart than this (1 s) are not joined by a line.
+const GAP_US: u64 = 1_000_000;
+
 /// A stretch of telemetry time during which a path was followed: `since_us` up to, not
 /// including, `until_us` (telescope time); open while `until_us` is `None`.
 #[derive(Clone)]
@@ -102,9 +105,16 @@ pub(crate) fn build_series(
         az: AxisSeries::with_capacity(n),
         el: AxisSeries::with_capacity(n),
     };
+    let mut previous_us = None;
     for sample in store.samples() {
         let t_us = sample.telescope_time_us;
         let x = -((newest_us - t_us) as f64) / 1e6;
+        // A longer silence than that is a gap (a reconnect): the lines do not join over it.
+        if previous_us.is_some_and(|previous| t_us - previous > GAP_US) {
+            series.az.push(x, None, None, None);
+            series.el.push(x, None, None, None);
+        }
+        previous_us = Some(t_us);
         let target = estimate.and_then(|estimate| {
             let segment = segments.iter().find(|segment| segment.covers(t_us))?;
             let utc = estimate.to_utc(t_us);
@@ -198,6 +208,32 @@ mod tests {
         assert_eq!(xs(&series.az.measured), x);
         // No path without a path.
         assert!(series.az.path.is_empty() && series.az.error.is_empty());
+    }
+
+    #[test]
+    fn gap_over_one_second_breaks_the_line() {
+        let mut store = TelemetryStore::new(Duration::from_secs(120));
+        // 10 Hz, then nothing for 2 s (a reconnect), then 10 Hz again.
+        for t_ms in [0, 100, 200, 2_300, 2_400] {
+            store.push(sample(t_ms * 1000, (t_ms as f32, 0.0), None));
+        }
+        let series = build_series(&store, None, &[]);
+        for line in [&series.az.measured, &series.el.measured] {
+            let breaks: Vec<usize> = line
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p[1].is_nan())
+                .map(|(i, _)| i)
+                .collect();
+            assert_eq!(breaks, vec![3], "{line:?}");
+        }
+        // Gaps of exactly one second and less stay joined.
+        let mut store = TelemetryStore::new(Duration::from_secs(120));
+        for t_ms in [0, 1_000, 1_900] {
+            store.push(sample(t_ms * 1000, (0.0, 0.0), None));
+        }
+        let series = build_series(&store, None, &[]);
+        assert!(series.az.measured.iter().all(|p| !p[1].is_nan()));
     }
 
     #[test]

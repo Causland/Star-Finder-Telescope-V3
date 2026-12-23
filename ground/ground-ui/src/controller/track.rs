@@ -1,4 +1,4 @@
-//! This app's track: starting one (a test sweep, or a body from `pointing`), nudging it,
+//! This app's track: starting one (a test sweep, or a target from `pointing`), nudging it,
 //! following the tracker's status and recording how the track ended.
 //!
 //! The `Tracker` itself lives in a `TrackerSlot` that the motion tasks take it from when
@@ -26,14 +26,15 @@ pub(super) fn take(slot: &TrackerSlot) -> Option<Tracker> {
     slot.lock().unwrap().take()
 }
 
-/// What the log says when a track ends: a track that follows `body` completes only where its
-/// path ends, when the body drops below the reachable elevation.
+/// What the log says when a track ends: a track that follows a target completes only where its
+/// path ends, when the target drops below the reachable elevation.
 pub(super) fn track_end_text(end: &TrackEnd, target: Option<Target>) -> String {
     match (end, target) {
         (TrackEnd::Completed, Some(target)) => format!(
             "{} dropped below the reachable elevation — track ended",
             target.name()
         ),
+        (TrackEnd::TelescopeRebooted, _) => "track ended: telescope rebooted".into(),
         _ => format!("track ended: {end:?}"),
     }
 }
@@ -61,7 +62,7 @@ impl Path for Offset {
 pub(super) struct Followed {
     /// The path asked for, or the synced path that replaced it.
     pub base: Arc<dyn Path>,
-    /// `base` as a sky path, for a track that follows a body.
+    /// `base` as a sky path, for a track that follows a target.
     pub sky: Option<SkyPath>,
     /// The nudges the tracker accepted, added up.
     pub offset: AxisTarget,
@@ -84,7 +85,7 @@ pub(super) struct Track {
     /// `None` while the track is starting.
     status: Option<watch::Receiver<TrackerStatus>>,
     pub followed: Arc<Mutex<Followed>>,
-    /// The body followed, for a go-to-body track.
+    /// The target followed, for a go-to-target track.
     pub target: Option<Target>,
     /// Telescope time the path starts being plotted at.
     since_us: u64,
@@ -93,6 +94,10 @@ pub(super) struct Track {
     /// A manual move of this app may have been in effect when the start was asked for: a
     /// start that fails (or is cancelled other than by a stop) stops the mount.
     was_moving: bool,
+    /// The track went through `Waiting` and has not been running since.
+    waited: bool,
+    /// ... and was started afresh meanwhile (`Starting` after `Waiting`).
+    restarted: bool,
 }
 
 impl Track {
@@ -298,7 +303,7 @@ impl Controller {
     }
 
     /// Starts tracking `path` from `now`, plotted from then; `sky` is the path as a sky
-    /// path for a go-to-body track. The caller has checked that no track runs, a session
+    /// path for a go-to-target track. The caller has checked that no track runs, a session
     /// and time sync exist, and logged the command.
     pub(super) fn start_track(
         &mut self,
@@ -327,6 +332,8 @@ impl Controller {
             since_us: estimate.to_telescope_us(now),
             stopping: false,
             was_moving: self.manual_moved,
+            waited: false,
+            restarted: false,
         });
         self.series_dirty = true;
         let slot = self.tracker.clone();
@@ -529,10 +536,36 @@ impl Controller {
 
     /// Takes in the track's latest status; `alive` is false once the tracker task is gone.
     pub(super) fn track_status_changed(&mut self, alive: bool) {
-        let Some(status) = self.track.as_mut().and_then(|t| t.status.as_mut()) else {
+        let Some(track) = self.track.as_mut() else {
+            return;
+        };
+        let Some(status) = track.status.as_mut() else {
             return;
         };
         let phase = status.borrow_and_update().phase.clone();
+        let resumed = match &phase {
+            TrackPhase::Waiting => {
+                track.waited = true;
+                track.restarted = false;
+                None
+            }
+            TrackPhase::Starting if track.waited => {
+                track.restarted = true;
+                None
+            }
+            TrackPhase::Tracking | TrackPhase::Finishing if track.waited => {
+                track.waited = false;
+                Some(if track.restarted {
+                    "track restarted from Hold"
+                } else {
+                    "track resumed"
+                })
+            }
+            _ => None,
+        };
+        if let Some(text) = resumed {
+            self.log(LogKind::Info, text);
+        }
         match phase {
             TrackPhase::Ended(end) => self.end_track(end),
             _ if !alive => {

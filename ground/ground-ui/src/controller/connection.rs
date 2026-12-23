@@ -1,13 +1,15 @@
 //! Connecting, disconnecting, following the session state, and stopping the telescope.
 
 use super::track::{rejected, take};
-use super::{ConnectResult, ConnectionView, Controller, Counters, LogKind};
+use super::{Arrived, ConnectResult, ConnectionView, Controller, Counters, LogKind};
 use crate::sim::{SimProcess, find_binary};
-use ground_core::session::{LinkState, Session, SessionConfig, SessionError, TelemetryBind};
+use ground_core::session::{
+    LinkState, Reconnect, Session, SessionConfig, SessionError, SessionState, TelemetryBind,
+};
 use ground_core::tracker::{TrackError, Tracker};
 use starfinder_proto::{Mode, RejectReason, TrajectoryAbort, request, response};
 use std::net::SocketAddr;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use tokio::time::timeout;
 
 /// Progress of `send_stop_until_accepted`.
@@ -21,7 +23,12 @@ pub(super) enum StopEvent {
         rejected: bool,
     },
     Accepted,
+    /// The link is down: the session sends the stop first thing after it redials.
+    Queued,
 }
+
+/// How often a stop asks again to be queued while the link is not up.
+const QUEUE_RETRY: Duration = Duration::from_millis(50);
 
 /// The stop to send when there is no tracker to stop. Once the telescope has rejected a
 /// `ManualMove` stop as not allowed in its mode (`manual_refused`), it is not in Manual, so
@@ -67,6 +74,18 @@ pub(super) async fn send_stop_until_accepted(
     let mut first = true;
     let mut manual_refused = false;
     loop {
+        // A track's own stop waits out a drop by itself. Any other is sent now, or, while
+        // the link is down, left to the session to send first once it is back.
+        if tracker.is_none() {
+            match link(session) {
+                LinkState::Closed { reason } => return Err(SessionError::Closed { reason }),
+                LinkState::Reconnecting { .. } if session.stop_when_reconnected() => {
+                    report(StopEvent::Queued);
+                    return Ok(());
+                }
+                LinkState::Reconnecting { .. } | LinkState::Connected => {}
+            }
+        }
         let manual_stop = manual_stop_wanted(mode(session), manual, first, manual_refused);
         first = false;
         let (kind, result) = match tracker.take() {
@@ -82,11 +101,25 @@ pub(super) async fn send_stop_until_accepted(
             last_kind = Some(kind);
         }
         match result {
+            Ok(()) if kind == "track stop" && !matches!(link(session), LinkState::Connected) => {
+                // The tracker left the stop to the session, for after the redial.
+                report(StopEvent::Queued);
+                return Ok(());
+            }
             Ok(()) => {
                 report(StopEvent::Accepted);
                 return Ok(());
             }
             Err(TrackError::Session(error @ SessionError::Closed { .. })) => return Err(error),
+            // The link died under the request: ask to have the stop queued at once.
+            Err(TrackError::Session(SessionError::Reconnecting)) => {
+                if session.stop_when_reconnected() {
+                    report(StopEvent::Queued);
+                    return Ok(());
+                }
+                tokio::time::sleep(QUEUE_RETRY).await;
+                continue;
+            }
             Err(error) => {
                 manual_refused |= kind == "manual stop" && wrong_mode(&error);
                 report(StopEvent::Failed {
@@ -97,6 +130,10 @@ pub(super) async fn send_stop_until_accepted(
         }
         tokio::time::sleep(backoff).await;
     }
+}
+
+fn link(session: &Session) -> LinkState {
+    session.state().borrow().link.clone()
 }
 
 fn mode(session: &Session) -> Option<Mode> {
@@ -185,6 +222,10 @@ impl Controller {
                     format!("connected to {telescope}, firmware {firmware}"),
                 );
                 self.connection = ConnectionView::Connected { telescope };
+                self.telescope = Some(telescope);
+                self.reconnects_seen = 0;
+                self.reconnected_at = None;
+                self.stop_queued = false;
                 self.store.clear();
                 self.segments.clear();
                 self.series_dirty = true;
@@ -194,6 +235,7 @@ impl Controller {
                 self.counters = Counters::default();
                 self.pointing_new_session();
                 self.session_state = Some(session.state());
+                self.samples = Some(session.telemetry_samples());
                 self.session = Some(session);
                 self.session_changed(true);
             }
@@ -231,37 +273,161 @@ impl Controller {
             return;
         };
         let state = receiver.borrow_and_update().clone();
-        let new_telemetry =
-            state.telemetry.is_some() && state.telemetry_count != self.counters.telemetry_count;
-        if let Some(received) = &state.telemetry
-            && new_telemetry
-        {
-            self.store.push(received.message.clone());
-            self.series_dirty = true;
-            self.jog.telemetry(&received.message);
-            self.telemetry = Some(received.message.clone());
-        }
         self.time_sync = state.time_sync;
-        self.counters = Counters {
-            telemetry_count: state.telemetry_count,
-            decode_errors: state.telemetry_decode_errors,
-            receive_errors: state.telemetry_receive_errors,
-            out_of_order: state.telemetry_out_of_order,
-            clock_resets: state.clock_resets,
-        };
-        self.pointing_session_changed(new_telemetry, state.clock_resets);
+        self.take_counters(&state);
+        self.pointing_clock_resets(state.clock_resets);
         let reason = match state.link {
             LinkState::Closed { reason } => reason,
-            LinkState::Connected if alive => return,
-            LinkState::Connected => "the session ended".to_string(),
+            LinkState::Connected if alive => {
+                self.link_connected(state.reconnects, state.last_reconnect);
+                return;
+            }
+            LinkState::Reconnecting {
+                since,
+                attempts,
+                reason,
+            } if alive => {
+                self.link_reconnecting(since, attempts, &reason);
+                return;
+            }
+            LinkState::Connected | LinkState::Reconnecting { .. } => {
+                "the session ended".to_string()
+            }
         };
         self.log(LogKind::Warning, format!("link closed: {reason}"));
         self.connection = ConnectionView::Closed { reason };
         self.cancel_motion();
         self.forget_motion();
         self.session_state = None;
+        self.samples = None;
         self.session = None;
         self.track_link_closed();
+    }
+
+    /// The counters the session keeps; the controller's own (`telemetry_lagged`) stay.
+    fn take_counters(&mut self, state: &SessionState) {
+        self.counters = Counters {
+            telemetry_count: state.telemetry_count,
+            decode_errors: state.telemetry_decode_errors,
+            receive_errors: state.telemetry_receive_errors,
+            out_of_order: state.telemetry_out_of_order,
+            clock_resets: state.clock_resets,
+            ..self.counters
+        };
+    }
+
+    /// The link dropped and is being redialled. Nothing that was moving is carried on.
+    fn link_reconnecting(&mut self, since: SystemTime, attempts: u32, reason: &str) {
+        let first = !matches!(self.connection, ConnectionView::Reconnecting { .. });
+        self.connection = ConnectionView::Reconnecting { since, attempts };
+        if first {
+            self.log(
+                LogKind::Warning,
+                format!("link lost: {reason} — reconnecting"),
+            );
+            self.link_lost();
+        }
+    }
+
+    /// A held jog is released and Orient is given up, and a stop goes out, as soon as the
+    /// link allows, when either may have moved the mount; neither is resumed.
+    fn link_lost(&mut self) {
+        let jogging = self.jog.release_all().is_some();
+        let orienting = self.abort_orient();
+        if orienting {
+            self.log(LogKind::Warning, "orient: aborted — link lost");
+        }
+        if jogging || orienting {
+            self.stop();
+        }
+    }
+
+    /// The session shows the link up; says so after a drop.
+    fn link_connected(&mut self, reconnects: u32, last: Option<Reconnect>) {
+        let dropped = matches!(self.connection, ConnectionView::Reconnecting { .. });
+        if dropped && let Some(telescope) = self.telescope {
+            self.connection = ConnectionView::Connected { telescope };
+        }
+        if reconnects <= self.reconnects_seen {
+            return;
+        }
+        self.reconnects_seen = reconnects;
+        self.reconnected_at = Some(SystemTime::now());
+        if !dropped {
+            // The whole drop went by between two looks at the state.
+            self.log(LogKind::Warning, "link lost and regained");
+            self.link_lost();
+        }
+        let Some(last) = last else {
+            return;
+        };
+        let rebooted = if last.rebooted {
+            " (telescope rebooted: orientation and sync dropped)"
+        } else {
+            ""
+        };
+        self.log(
+            LogKind::Info,
+            format!(
+                "reconnected after {:.1} s{rebooted}",
+                last.down_for.as_secs_f64()
+            ),
+        );
+    }
+
+    /// Takes in the telemetry samples the session accepted, in order.
+    pub(super) fn samples_arrived(&mut self, arrived: Arrived) {
+        self.counters.telemetry_lagged += arrived.lagged;
+        if arrived.closed {
+            // The session ended; its link state says how.
+            self.samples = None;
+        }
+        if arrived.lagged > 0 {
+            self.log(
+                LogKind::Warning,
+                format!("telemetry history missed {} samples", arrived.lagged),
+            );
+        }
+        if arrived.samples.is_empty() {
+            return;
+        }
+        for received in arrived.samples {
+            let sample = received.message;
+            self.store.push(sample.clone());
+            self.jog.telemetry(&sample);
+            self.telemetry = Some(sample);
+            self.pointing_telemetry();
+            self.confirm_queued_stop(received.received);
+        }
+        self.series_dirty = true;
+        // The count the session keeps is at least that of the samples shown.
+        if let Some(receiver) = self.session_state.as_ref() {
+            let state = receiver.borrow().clone();
+            self.take_counters(&state);
+        }
+    }
+
+    /// A stop that waited for the link is confirmed by a sample, received after the link was
+    /// back, that shows the telescope neither jogging nor on a trajectory.
+    fn confirm_queued_stop(&mut self, received: SystemTime) {
+        if !self.stop_queued
+            || self.stop_unconfirmed.is_none()
+            || !matches!(self.connection, ConnectionView::Connected { .. })
+            || self.reconnects_seen <= self.stop_reconnects
+            || self.reconnected_at.is_none_or(|at| received < at)
+        {
+            return;
+        }
+        let moving = self
+            .telemetry
+            .as_ref()
+            .is_none_or(|t| matches!(t.mode(), Mode::Manual | Mode::Trajectory));
+        if !moving {
+            self.stop_queued = false;
+            self.stop_unconfirmed = None;
+            self.manual_moved = false;
+            self.log(LogKind::Info, "stop confirmed by telemetry");
+        }
     }
 
     /// Without a session nothing is held or moving; the next step starts from telemetry.
@@ -280,6 +446,8 @@ impl Controller {
             return;
         };
         self.stop_unconfirmed = None;
+        self.stop_queued = false;
+        self.stop_reconnects = self.reconnects_seen;
         self.track_stopping();
         let events = self.events.clone();
         let slot = self.tracker.clone();
@@ -320,7 +488,17 @@ impl Controller {
                 if self.stop_unconfirmed.take().is_some() {
                     self.log(LogKind::Info, "stop accepted");
                 }
+                self.stop_queued = false;
                 self.manual_moved = false;
+            }
+            StopEvent::Queued => {
+                self.log(
+                    LogKind::Warning,
+                    "stop queued: the link is down, it is sent when the link is back",
+                );
+                self.stop_unconfirmed =
+                    Some("the link is down: the stop is sent when it is back".into());
+                self.stop_queued = true;
             }
         }
     }
@@ -333,6 +511,7 @@ impl Controller {
         }
         self.cancel_motion();
         self.session_state = None;
+        self.samples = None;
         let tracker = take(&self.tracker);
         let manual = self.manual_moved;
         self.forget_motion();
@@ -342,6 +521,7 @@ impl Controller {
         };
         let generation = self.motion_generation;
         let backoff = self.config.stop_retry_backoff;
+        self.stop_queued = false;
         let stopped = timeout(
             self.config.exit_stop_wait,
             send_stop_until_accepted(&session, tracker, manual, backoff, |event| {
@@ -350,12 +530,14 @@ impl Controller {
             }),
         )
         .await;
-        if stopped.is_err() {
+        // A stop queued for the link's return is lost with the session: not confirmed.
+        if stopped.is_err() || self.stop_queued {
             self.log(
                 LogKind::Warning,
                 "closing the link without a confirmed stop",
             );
         }
+        self.stop_queued = false;
         self.stop_unconfirmed = None;
         session.close().await;
         self.track_closed();

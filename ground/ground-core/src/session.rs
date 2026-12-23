@@ -6,15 +6,15 @@ use crate::framing::FrameError;
 use crate::telemetry_task;
 use crate::time_sync::TimeSyncEstimate;
 use starfinder_proto::{
-    AzElAngle, AzElRate, Hello, ManualMove, ProtocolVersion, RejectReason, Response, Telemetry,
+    AzElAngle, AzElRate, ManualMove, ProtocolVersion, RejectReason, Response, Telemetry,
     manual_move, request, response,
 };
 use std::net::SocketAddr;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, SystemTime};
 use tokio::net::{TcpStream, UdpSocket};
-use tokio::sync::{Notify, mpsc, oneshot, watch};
+use tokio::sync::{Notify, broadcast, mpsc, oneshot, watch};
 
 /// Where telemetry is received.
 #[derive(Debug)]
@@ -31,8 +31,11 @@ pub struct SessionConfig {
     pub telemetry: TelemetryBind,
     /// Ping after this long without an exchange; well under the telescope's 3 s timeout.
     pub idle_ping: Duration,
-    /// A response not arriving within this closes the session.
+    /// A response not arriving within this counts as a lost link: the request fails and
+    /// the link is redialled. Also the connect timeout of every dial.
     pub request_timeout: Duration,
+    /// A lost link is redialled this often, until it is back or the session is closed.
+    pub reconnect_period: Duration,
 }
 
 impl Default for SessionConfig {
@@ -42,6 +45,7 @@ impl Default for SessionConfig {
             telemetry: TelemetryBind::Addr(SocketAddr::from(([0, 0, 0, 0], 8001))),
             idle_ping: Duration::from_secs(1),
             request_timeout: Duration::from_secs(2),
+            reconnect_period: Duration::from_secs(1),
         }
     }
 }
@@ -49,7 +53,28 @@ impl Default for SessionConfig {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LinkState {
     Connected,
-    Closed { reason: String },
+    /// The link dropped; the session redials every `reconnect_period`.
+    Reconnecting {
+        /// When the link was lost.
+        since: SystemTime,
+        /// Dials made so far, the one in progress included.
+        attempts: u32,
+        /// Why the link was lost.
+        reason: String,
+    },
+    /// Closed for good: `close()`, every clone dropped, or a protocol mismatch.
+    Closed {
+        reason: String,
+    },
+}
+
+/// The last time the link was lost and recovered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reconnect {
+    /// How long the link was down.
+    pub down_for: Duration,
+    /// Whether the telescope rebooted meanwhile.
+    pub rebooted: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -72,12 +97,19 @@ pub struct SessionState {
     pub time_sync: Option<TimeSyncEstimate>,
     pub clock_resets: u32,
     pub telemetry: Option<ReceivedTelemetry>,
+    /// Set after a telescope reboot until the first datagram of the new boot arrives: only
+    /// telemetry stamped at or before this clock estimate (plus a second) is taken, so a
+    /// datagram from before the drop, still in flight, does not pass for current.
+    pub(crate) telemetry_after_reboot: Option<TimeSyncEstimate>,
     pub telemetry_count: u64,
     pub telemetry_decode_errors: u64,
     /// Failed receives on the telemetry socket; telemetry goes stale while they last.
     pub telemetry_receive_errors: u64,
     /// Datagrams dropped for being older than the telemetry already held (reordered).
     pub telemetry_out_of_order: u64,
+    /// Times the link was lost and recovered.
+    pub reconnects: u32,
+    pub last_reconnect: Option<Reconnect>,
 }
 
 impl SessionState {
@@ -88,10 +120,13 @@ impl SessionState {
             time_sync: None,
             clock_resets: 0,
             telemetry: None,
+            telemetry_after_reboot: None,
             telemetry_count: 0,
             telemetry_decode_errors: 0,
             telemetry_receive_errors: 0,
             telemetry_out_of_order: 0,
+            reconnects: 0,
+            last_reconnect: None,
         }
     }
 }
@@ -106,7 +141,7 @@ pub enum SessionError {
     ProtocolMismatch { telescope: u32 },
     #[error("unexpected reply from the telescope")]
     UnexpectedReply,
-    #[error("Hello is sent by connect only")]
+    #[error("Hello is sent by the session itself, on every connect and redial")]
     HelloNotAllowed,
     #[error("rejected: {reason:?} {detail}")]
     Rejected {
@@ -115,6 +150,8 @@ pub enum SessionError {
     },
     #[error("the telescope did not answer in time")]
     Timeout,
+    #[error("reconnecting to the telescope")]
+    Reconnecting,
     #[error("session closed: {reason}")]
     Closed { reason: String },
 }
@@ -127,6 +164,23 @@ struct Shared {
     finished: watch::Receiver<()>,
     /// Set while a tracker runs on this session: one at a time.
     tracking: Arc<AtomicBool>,
+    /// A stop asked for while reconnecting; see `Session::stop_when_reconnected`.
+    pending_stop: PendingStop,
+}
+
+/// Whether a stop is waiting for the next reconnect. The lock makes "the link is down, so
+/// record it" and "the link is back, so take it" one step each: a stop is never recorded
+/// just after the reconnect looked, and so lost.
+#[derive(Clone, Default)]
+pub(crate) struct PendingStop(Arc<Mutex<bool>>);
+
+impl PendingStop {
+    /// Holds the lock; the guard's value is whether a stop is pending.
+    pub(crate) fn lock(&self) -> std::sync::MutexGuard<'_, bool> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 
 /// A connected telescope. Cheap to clone; every clone sends through the same link,
@@ -135,6 +189,7 @@ struct Shared {
 pub struct Session {
     commands: mpsc::Sender<Envelope>,
     state: watch::Receiver<SessionState>,
+    samples: broadcast::Sender<ReceivedTelemetry>,
     telemetry_addr: SocketAddr,
     shared: Arc<Shared>,
 }
@@ -145,6 +200,7 @@ pub struct Session {
 pub(crate) struct WeakSession {
     commands: mpsc::WeakSender<Envelope>,
     state: watch::Receiver<SessionState>,
+    samples: broadcast::Sender<ReceivedTelemetry>,
     telemetry_addr: SocketAddr,
     shared: Weak<Shared>,
 }
@@ -154,6 +210,7 @@ impl WeakSession {
         Some(Session {
             commands: self.commands.upgrade()?,
             state: self.state.clone(),
+            samples: self.samples.clone(),
             telemetry_addr: self.telemetry_addr,
             shared: self.shared.upgrade()?,
         })
@@ -161,6 +218,9 @@ impl WeakSession {
 }
 
 const COMMAND_QUEUE: usize = 32;
+
+/// Samples a telemetry subscriber may fall behind by before it loses the oldest.
+pub const TELEMETRY_SAMPLES_CAPACITY: usize = 1024;
 
 impl Session {
     /// Binds telemetry, connects, and exchanges Hello. A telemetry bind failure makes no
@@ -185,21 +245,17 @@ impl Session {
         stream.set_nodelay(true)?;
 
         let (state_tx, state_rx) = watch::channel(SessionState::new());
-        let mut task = CommandTask::new(stream, config.idle_ping, config.request_timeout, state_tx);
-        let reply = task
-            .exchange(request::Command::Hello(Hello {
-                protocol_version: ProtocolVersion::Current as u32,
-            }))
-            .await?;
-        let hello = match check_rejected(reply)?.result {
-            Some(response::Result::Hello(hello)) => hello,
-            _ => return Err(SessionError::UnexpectedReply),
-        };
-        if hello.protocol_version != ProtocolVersion::Current as u32 {
-            return Err(SessionError::ProtocolMismatch {
-                telescope: hello.protocol_version,
-            });
-        }
+        let pending_stop = PendingStop::default();
+        let mut task = CommandTask::new(
+            stream,
+            config.telescope,
+            config.idle_ping,
+            config.request_timeout,
+            config.reconnect_period,
+            state_tx,
+            pending_stop.clone(),
+        );
+        let hello = task.hello().await?;
         task.state().send_modify(|state| {
             state.hello = HelloInfo {
                 protocol_version: hello.protocol_version,
@@ -209,10 +265,12 @@ impl Session {
 
         // Datagrams that arrived since the bind wait in the socket's buffer.
         let telemetry_addr = telemetry_socket.local_addr()?;
+        let (samples, _) = broadcast::channel(TELEMETRY_SAMPLES_CAPACITY);
         let telemetry = telemetry_task::spawn(
             telemetry_socket,
             config.telescope.ip(),
             task.state().clone(),
+            samples.clone(),
         );
         task.stop_on_close(telemetry);
 
@@ -223,11 +281,13 @@ impl Session {
         Ok(Session {
             commands,
             state: state_rx,
+            samples,
             telemetry_addr,
             shared: Arc::new(Shared {
                 shutdown,
                 finished,
                 tracking: Arc::new(AtomicBool::new(false)),
+                pending_stop,
             }),
         })
     }
@@ -244,7 +304,7 @@ impl Session {
         if matches!(command, request::Command::Hello(_)) {
             return Err(SessionError::HelloNotAllowed);
         }
-        if let Some(error) = self.closed_error() {
+        if let Some(error) = self.link_error() {
             return Err(error);
         }
         let (reply, response) = oneshot::channel();
@@ -287,6 +347,32 @@ impl Session {
         self.state.clone()
     }
 
+    /// Every telemetry sample accepted from now on, in the order accepted. A receiver that
+    /// falls more than `TELEMETRY_SAMPLES_CAPACITY` behind gets `RecvError::Lagged(n)`
+    /// with the count it missed, then carries on.
+    pub fn telemetry_samples(&self) -> broadcast::Receiver<ReceivedTelemetry> {
+        self.samples.subscribe()
+    }
+
+    /// While the link is being redialled, records that a stop is wanted and returns `true`:
+    /// after the next `Hello` the session sends `TrajectoryAbort` then a manual stop before
+    /// any other command. Otherwise does nothing and returns `false`.
+    ///
+    /// On `false` the stop is not queued, and the caller must still get it sent: send it
+    /// directly (`TrajectoryAbort`, then a manual stop). If that fails with
+    /// `Reconnecting`, or the link is not `Connected` (the drop is not yet published),
+    /// call this again about every 50 ms until it returns `true` or a direct stop
+    /// succeeds. A `Closed` link needs nothing: the telescope runs out its buffer and
+    /// holds.
+    pub fn stop_when_reconnected(&self) -> bool {
+        let mut pending = self.shared.pending_stop.lock();
+        let reconnecting = matches!(self.state.borrow().link, LinkState::Reconnecting { .. });
+        if reconnecting {
+            *pending = true;
+        }
+        reconnecting
+    }
+
     /// Where telemetry is received.
     pub fn telemetry_addr(&self) -> SocketAddr {
         self.telemetry_addr
@@ -309,6 +395,7 @@ impl Session {
         WeakSession {
             commands: self.commands.downgrade(),
             state: self.state.clone(),
+            samples: self.samples.clone(),
             telemetry_addr: self.telemetry_addr,
             shared: Arc::downgrade(&self.shared),
         }
@@ -319,23 +406,25 @@ impl Session {
         &self.shared.tracking
     }
 
-    fn closed_error(&self) -> Option<SessionError> {
+    /// Why requests fail now, if they do.
+    fn link_error(&self) -> Option<SessionError> {
         match &self.state.borrow().link {
             LinkState::Closed { reason } => Some(SessionError::Closed {
                 reason: reason.clone(),
             }),
+            LinkState::Reconnecting { .. } => Some(SessionError::Reconnecting),
             LinkState::Connected => None,
         }
     }
 
     fn closed_error_or_unknown(&self) -> SessionError {
-        self.closed_error().unwrap_or_else(|| SessionError::Closed {
+        self.link_error().unwrap_or_else(|| SessionError::Closed {
             reason: "command task ended".into(),
         })
     }
 }
 
-fn check_rejected(response: Response) -> Result<Response, SessionError> {
+pub(crate) fn check_rejected(response: Response) -> Result<Response, SessionError> {
     match response.result {
         Some(response::Result::Rejected(rejected)) => Err(SessionError::Rejected {
             reason: rejected.reason(),
@@ -355,7 +444,9 @@ pub(crate) fn expect_accepted(response: Response) -> Result<(), SessionError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{FIRMWARE, connect_fake, connected, test_config, wait_state};
+    use crate::test_support::{
+        FIRMWARE, connect_fake, connected, send_telemetry, test_config, wait_state,
+    };
     use starfinder_proto::{
         AzElRate, ClearFault, Hello, ManualMove, Message, Mode, RejectReason, Rejected, Telemetry,
         manual_move, request, response,
@@ -364,6 +455,13 @@ mod tests {
     use std::time::{Duration, SystemTime};
     use tokio::net::TcpListener;
     use tokio::time::{Instant, timeout};
+
+    async fn wait_reconnecting(session: &Session, within: Duration) -> SessionState {
+        wait_state(session, within, |s| {
+            matches!(s.link, LinkState::Reconnecting { .. })
+        })
+        .await
+    }
 
     async fn wait_closed(session: &Session, within: Duration) {
         let mut state = session.state();
@@ -483,25 +581,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn request_times_out_and_closes() {
+    async fn request_times_out_and_reconnects() {
         let (session, _fake) = connected().await;
         let start = Instant::now();
         let result = session
             .request(request::Command::ClearFault(ClearFault {}))
             .await;
         let elapsed = start.elapsed();
-        assert!(matches!(result, Err(SessionError::Timeout)), "{result:?}");
+        assert!(
+            matches!(result, Err(SessionError::Reconnecting)),
+            "{result:?}"
+        );
         assert!(
             elapsed >= Duration::from_millis(300) && elapsed < Duration::from_millis(600),
             "timed out after {elapsed:?}"
         );
         assert!(matches!(
             session.state().borrow().link,
-            LinkState::Closed { .. }
+            LinkState::Reconnecting { .. }
         ));
         assert!(matches!(
             session.manual_stop().await,
-            Err(SessionError::Closed { .. })
+            Err(SessionError::Reconnecting)
         ));
     }
 
@@ -509,14 +610,14 @@ mod tests {
     async fn peer_close_while_idle_is_noticed() {
         let (session, fake) = connected().await;
         drop(fake);
-        wait_closed(&session, Duration::from_millis(50)).await;
+        wait_reconnecting(&session, Duration::from_millis(50)).await;
     }
 
     #[tokio::test]
     async fn unsolicited_bytes_close_the_session() {
         let (session, mut fake) = connected().await;
         fake.accept().await;
-        wait_closed(&session, Duration::from_millis(50)).await;
+        wait_reconnecting(&session, Duration::from_millis(50)).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -583,6 +684,48 @@ mod tests {
         assert_eq!(latest.message.mode(), Mode::Hold);
         let age = SystemTime::now().duration_since(latest.received).unwrap();
         assert!(age < Duration::from_secs(1), "received {age:?} ago");
+    }
+
+    fn sample(time_us: u64) -> Telemetry {
+        Telemetry {
+            telescope_time_us: time_us,
+            mode: Mode::Hold as i32,
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn telemetry_samples_delivers_every_sample_in_order() {
+        let (session, _fake) = connected().await;
+        let mut samples = session.telemetry_samples();
+        for n in 1..=200 {
+            send_telemetry(&session, sample(n)).await;
+        }
+        for n in 1..=200 {
+            let received = timeout(Duration::from_secs(1), samples.recv())
+                .await
+                .expect("sample missing")
+                .unwrap();
+            assert_eq!(received.message.telescope_time_us, n);
+        }
+    }
+
+    #[tokio::test]
+    async fn telemetry_samples_reports_lag() {
+        let (session, _fake) = connected().await;
+        let mut samples = session.telemetry_samples();
+        for n in 1..=1100 {
+            send_telemetry(&session, sample(n)).await;
+        }
+        wait_state(&session, Duration::from_secs(2), |s| {
+            s.telemetry_count == 1100
+        })
+        .await;
+        assert_eq!(
+            samples.recv().await,
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(76))
+        );
+        assert_eq!(samples.recv().await.unwrap().message.telescope_time_us, 77);
     }
 
     #[tokio::test]
@@ -661,7 +804,8 @@ mod tests {
             let (session, fake) = connected().await;
             let addr = session.telemetry_addr();
             drop(fake);
-            wait_closed(&session, Duration::from_secs(1)).await;
+            wait_reconnecting(&session, Duration::from_secs(1)).await;
+            session.close().await;
             if let Err(error) = tokio::net::UdpSocket::bind(addr).await {
                 panic!("attempt {attempt}: telemetry socket still bound after Closed: {error}");
             }
@@ -676,11 +820,248 @@ mod tests {
             let result = session
                 .request(request::Command::ClearFault(ClearFault {}))
                 .await;
-            assert!(matches!(result, Err(SessionError::Timeout)), "{result:?}");
+            assert!(
+                matches!(result, Err(SessionError::Reconnecting)),
+                "{result:?}"
+            );
+            session.close().await;
             if let Err(error) = tokio::net::UdpSocket::bind(addr).await {
                 panic!("attempt {attempt}: telemetry socket still bound after the error: {error}");
             }
         }
+    }
+
+    /// A session connected to a fake telescope whose listener stays open for redials.
+    async fn connected_with_listener() -> (Session, crate::test_support::Fake, TcpListener) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config = test_config(listener.local_addr().unwrap());
+        let (session, (fake, _)) = tokio::join!(
+            Session::connect(config),
+            crate::test_support::accept_fake(&listener, 1)
+        );
+        (session.unwrap(), fake, listener)
+    }
+
+    #[tokio::test]
+    async fn drop_enters_reconnecting_then_reconnects() {
+        let (session, fake, listener) = connected_with_listener().await;
+        // The new boot's clock must not read lower than the old one's last stamp.
+        let clock_us = fake.clock_us + 100_000;
+        drop(fake);
+        let state = wait_reconnecting(&session, Duration::from_secs(1)).await;
+        assert!(
+            matches!(state.link, LinkState::Reconnecting { attempts, .. } if attempts >= 1),
+            "{:?}",
+            state.link
+        );
+        let (_fake, hello) = timeout(
+            Duration::from_secs(1),
+            crate::test_support::accept_fake_at(&listener, 1, clock_us),
+        )
+        .await
+        .expect("no redial");
+        assert!(matches!(hello.command, Some(request::Command::Hello(_))));
+        let state = wait_state(&session, Duration::from_secs(1), |s| {
+            s.link == LinkState::Connected
+        })
+        .await;
+        assert_eq!(state.reconnects, 1);
+        let reconnect = state.last_reconnect.unwrap();
+        assert!(reconnect.down_for > Duration::ZERO);
+        assert!(!reconnect.rebooted);
+    }
+
+    #[tokio::test]
+    async fn request_while_reconnecting_fails_with_reconnecting() {
+        let (session, fake, _listener) = connected_with_listener().await;
+        drop(fake);
+        wait_reconnecting(&session, Duration::from_secs(1)).await;
+        let error = session
+            .request(request::Command::ClearFault(ClearFault {}))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, SessionError::Reconnecting), "{error:?}");
+        assert_eq!(error.to_string(), "reconnecting to the telescope");
+    }
+
+    #[tokio::test]
+    async fn queued_and_in_flight_requests_fail_with_reconnecting() {
+        let (session, mut fake, _listener) = connected_with_listener().await;
+        let ask = |session: Session| {
+            tokio::spawn(async move {
+                session
+                    .request(request::Command::ClearFault(ClearFault {}))
+                    .await
+            })
+        };
+        let in_flight = ask(session.clone());
+        // The first request is on the wire and never answered.
+        fake.next_command().await;
+        let queued = ask(session.clone());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        drop(fake);
+        for result in [in_flight.await.unwrap(), queued.await.unwrap()] {
+            assert!(
+                matches!(result, Err(SessionError::Reconnecting)),
+                "{result:?}"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn close_while_reconnecting_stops_retrying() {
+        let (session, fake, listener) = connected_with_listener().await;
+        let addr = session.telemetry_addr();
+        drop(fake);
+        drop(listener);
+        wait_reconnecting(&session, Duration::from_secs(1)).await;
+        let state = session.state();
+        timeout(Duration::from_secs(1), session.close())
+            .await
+            .expect("close() did not return");
+        assert!(matches!(state.borrow().link, LinkState::Closed { .. }));
+        tokio::net::UdpSocket::bind(addr)
+            .await
+            .expect("telemetry port still bound");
+    }
+
+    #[tokio::test]
+    async fn reconnect_with_other_protocol_closes_for_good() {
+        let (session, fake, listener) = connected_with_listener().await;
+        drop(fake);
+        let (_fake, _) = crate::test_support::accept_fake(&listener, 2).await;
+        wait_closed(&session, Duration::from_secs(1)).await;
+        let LinkState::Closed { reason } = session.state().borrow().link.clone() else {
+            unreachable!()
+        };
+        assert!(reason.contains("protocol version 2"), "{reason}");
+        assert!(
+            timeout(Duration::from_secs(3), listener.accept())
+                .await
+                .is_err(),
+            "the session dialled again after a protocol mismatch"
+        );
+    }
+
+    async fn jump_clock(session: &Session, fake: &mut crate::test_support::Fake, to_us: u64) {
+        fake.clock_us = to_us - 1;
+        let telescope = async {
+            fake.next_command().await;
+            fake.accept().await;
+        };
+        let (result, ()) = tokio::join!(
+            session.request(request::Command::ClearFault(ClearFault {})),
+            telescope
+        );
+        result.unwrap();
+    }
+
+    fn telemetry_at(time_us: u64) -> Telemetry {
+        Telemetry {
+            telescope_time_us: time_us,
+            mode: Mode::Hold as i32,
+            ..Default::default()
+        }
+    }
+
+    /// Runs a drop with the fake's clock at 100 s and a redial answered with a clock of
+    /// `redial_us`; waits for `Connected` again.
+    async fn drop_and_redial(redial_us: u64) -> (Session, crate::test_support::Fake, SessionState) {
+        let (session, mut fake, listener) = connected_with_listener().await;
+        jump_clock(&session, &mut fake, 100_000_000).await;
+        send_telemetry(&session, telemetry_at(100_000_000)).await;
+        wait_state(&session, Duration::from_secs(1), |s| s.telemetry_count == 1).await;
+        drop(fake);
+        wait_reconnecting(&session, Duration::from_secs(1)).await;
+        let (fake, _) = timeout(
+            Duration::from_secs(1),
+            crate::test_support::accept_fake_at(&listener, 1, redial_us),
+        )
+        .await
+        .expect("no redial");
+        let state = wait_state(&session, Duration::from_secs(1), |s| {
+            s.link == LinkState::Connected
+        })
+        .await;
+        assert_eq!(state.reconnects, 1);
+        (session, fake, state)
+    }
+
+    #[tokio::test]
+    async fn reconnect_after_reboot_counts_a_clock_reset() {
+        let (_session, _fake, state) = drop_and_redial(1_000_000).await;
+        assert!(state.last_reconnect.unwrap().rebooted);
+        assert_eq!(state.clock_resets, 1);
+        assert!(state.telemetry.is_none());
+    }
+
+    #[tokio::test]
+    async fn reconnect_without_reboot_keeps_clock_resets() {
+        let (_session, _fake, state) = drop_and_redial(100_300_000).await;
+        assert!(!state.last_reconnect.unwrap().rebooted);
+        assert_eq!(state.clock_resets, 0);
+        assert!(state.telemetry.is_some());
+    }
+
+    #[tokio::test]
+    async fn pending_stop_is_sent_first_even_without_telemetry() {
+        let (session, fake, listener) = connected_with_listener().await;
+        drop(fake);
+        wait_reconnecting(&session, Duration::from_secs(1)).await;
+        assert!(session.stop_when_reconnected());
+        let (mut fake, _) = timeout(
+            Duration::from_secs(1),
+            crate::test_support::accept_fake(&listener, 1),
+        )
+        .await
+        .expect("no redial");
+        wait_state(&session, Duration::from_secs(1), |s| {
+            s.link == LinkState::Connected
+        })
+        .await;
+        let other = {
+            let session = session.clone();
+            tokio::spawn(async move {
+                session
+                    .request(request::Command::ClearFault(ClearFault {}))
+                    .await
+            })
+        };
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            seen.push(fake.next_command().await);
+            fake.accept().await;
+        }
+        other.await.unwrap().unwrap();
+        assert_eq!(
+            seen,
+            vec![
+                request::Command::TrajectoryAbort(starfinder_proto::TrajectoryAbort {}),
+                request::Command::ManualMove(ManualMove {
+                    r#move: Some(manual_move::Move::Stop(manual_move::Stop {}))
+                }),
+                request::Command::ClearFault(ClearFault {}),
+            ]
+        );
+        // The pending stop is spent: a connected session records none.
+        assert!(!session.stop_when_reconnected());
+    }
+
+    #[tokio::test]
+    async fn late_pre_drop_telemetry_is_not_current_after_reboot() {
+        let (session, _fake, _) = drop_and_redial(1_000_000).await;
+        send_telemetry(&session, telemetry_at(100_000_000)).await;
+        let state = wait_state(&session, Duration::from_secs(1), |s| {
+            s.telemetry_out_of_order == 1
+        })
+        .await;
+        assert!(state.telemetry.is_none());
+        send_telemetry(&session, telemetry_at(1_500_000)).await;
+        let state = wait_state(&session, Duration::from_secs(1), |s| s.telemetry.is_some()).await;
+        assert_eq!(
+            state.telemetry.unwrap().message.telescope_time_us,
+            1_500_000
+        );
     }
 
     #[tokio::test]

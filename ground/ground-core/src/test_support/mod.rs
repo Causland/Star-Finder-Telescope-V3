@@ -2,6 +2,7 @@
 //! requests the way the test tells it to.
 
 pub mod geometry;
+pub mod relay;
 
 use crate::session::{Session, SessionConfig, SessionError, SessionState, TelemetryBind};
 use starfinder_proto::{
@@ -24,6 +25,7 @@ pub fn test_config(telescope: SocketAddr) -> SessionConfig {
         telemetry: TelemetryBind::Addr("127.0.0.1:0".parse().unwrap()),
         idle_ping: Duration::from_millis(100),
         request_timeout: Duration::from_millis(300),
+        reconnect_period: Duration::from_millis(50),
     }
 }
 
@@ -125,10 +127,20 @@ pub async fn connect_fake(
 /// Accepts the next connection on `listener` as a fake telescope that answers Hello
 /// with `version`; for tests where something else calls `Session::connect`.
 pub async fn accept_fake(listener: &TcpListener, version: u32) -> (Fake, Request) {
+    accept_fake_at(listener, version, BOOT_CLOCK_US).await
+}
+
+/// [`accept_fake`] with the fake's clock starting at `clock_us`, so a test can pick how far
+/// the clock moved while the link was down.
+pub async fn accept_fake_at(
+    listener: &TcpListener,
+    version: u32,
+    clock_us: u64,
+) -> (Fake, Request) {
     let (stream, _) = listener.accept().await.unwrap();
     let mut fake = Fake {
         stream,
-        clock_us: BOOT_CLOCK_US,
+        clock_us,
         booted: Instant::now(),
     };
     let hello = fake.read_request().await.unwrap();
