@@ -168,7 +168,10 @@ snapshot and page state in, intents out.
 - **Reconnecting**: when the session loses the link the header shows `Reconnecting… (N s)`
   (hover: the attempt number) and the log `link lost: <reason> — reconnecting`; Disconnect
   gives the session up. Held jogs are released and Orient is aborted (`orient: aborted —
-  link lost`), each with a stop; neither is resumed. The controller refuses moves, tracks and
+  link lost`), each with a stop; neither is resumed. An Orient request that fails with
+  `Reconnecting` before the controller has seen the drop aborts it the same way, once.
+  Orient's own stop follows the same rule as `Tracker::stop()` (queued with the session
+  while the link is down). The controller refuses moves, tracks and
   Orient (logged `reconnecting`; the Pointing page greys its buttons with that reason). **Stop is not**: with a track it goes through
   `Tracker::stop()`, which waits for the link by itself; without one, or while a track is
   still starting, the controller tries the stop directly and, if the link is down
@@ -201,7 +204,8 @@ snapshot and page state in, intents out.
 
 - **Pointing** (`ground-core::pointing`, design and figures in
   [05](05-pointing-and-time.md#mount-model)): `orient` (spin, hard-iron fit, quiet
-  reading, solve the base's orientation), `declination_deg` (WMM2025), `SkyPath` (a target
+  reading, solve the base's orientation; every exit after the spin was commanded stops
+  the mount, through `stop_when_reconnected` while the link is down), `declination_deg` (WMM2025), `SkyPath` (a target
   in axis angles, with the sync and the nudge), `check_plan` / `plan_end` (reachable
   elevation, axis rates and accelerations from `ConfigGet`), `settled_axes` and
   `sync_offset`. Tested against a geared `telescope-sim` in

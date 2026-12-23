@@ -335,7 +335,7 @@ impl Controller {
         let jogging = self.jog.release_all().is_some();
         let orienting = self.abort_orient();
         if orienting {
-            self.log(LogKind::Warning, "orient: aborted — link lost");
+            self.log(LogKind::Warning, super::pointing::ORIENT_LINK_LOST);
         }
         if jogging || orienting {
             self.stop();

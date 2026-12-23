@@ -18,6 +18,7 @@ use ground_core::pointing::{
     PointingError, PointingLimits, SkyPath, check_plan, fetch_limits, orient, plan_end,
     settled_axes, sync_offset,
 };
+use ground_core::session::SessionError;
 use ground_core::time_sync::TimeSyncEstimate;
 use ground_core::tracker::path::{AxisTarget, Path};
 use starfinder_proto::{Mode, Telemetry};
@@ -170,6 +171,9 @@ impl Pointing {
     }
 }
 
+/// Logged when Orient is given up because the link dropped.
+pub(super) const ORIENT_LINK_LOST: &str = "orient: aborted — link lost";
+
 /// Progress of Orient, and of a sync or a cleared sync replacing a running path.
 #[derive(Debug)]
 pub(super) enum PointingEvent {
@@ -179,7 +183,7 @@ pub(super) enum PointingEvent {
     },
     Oriented {
         id: u64,
-        result: Result<(Box<Oriented>, PointingLimits), String>,
+        result: Result<(Box<Oriented>, PointingLimits), PointingError>,
     },
     /// Orient was cancelled (by a stop, or the session closing) before it finished.
     OrientCancelled {
@@ -450,8 +454,7 @@ impl Controller {
                     let oriented = orient(&session, config, progress).await?;
                     Ok::<_, PointingError>((Box::new(oriented), limits))
                 }
-                .await
-                .map_err(|error| error.to_string());
+                .await;
                 guard.send(PointingEvent::Oriented { id, result });
             }
         });
@@ -794,6 +797,14 @@ impl Controller {
                 self.pointing.orienting = None;
                 match result {
                     Ok((oriented, limits)) => self.oriented(*oriented, limits),
+                    // The link dropped under a request, and the controller may not have seen
+                    // the drop yet: aborted as the drop aborts it, stop included, as the
+                    // spin may have the mount turning. Orient is over, so the drop, when it
+                    // is seen, neither logs nor stops for it again.
+                    Err(PointingError::Session(SessionError::Reconnecting)) => {
+                        self.log(LogKind::Warning, ORIENT_LINK_LOST);
+                        self.stop();
+                    }
                     Err(error) => {
                         let kept = if self.pointing.oriented.is_some() {
                             " (the orientation before is kept)"

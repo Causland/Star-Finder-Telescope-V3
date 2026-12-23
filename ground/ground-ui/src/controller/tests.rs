@@ -1948,7 +1948,7 @@ mod reconnect {
     use ground_core::session::ReceivedTelemetry;
     use ground_core::test_support::accept_fake_at;
     use ground_core::test_support::relay::Relay;
-    use starfinder_proto::AxisState;
+    use starfinder_proto::{AxisState, Config, ConfigGetReply, response};
     use tokio::sync::broadcast;
 
     /// A controller connected through a relay that can cut the link, to a fake telescope.
@@ -2264,6 +2264,78 @@ mod reconnect {
             rig.controller.snapshot().borrow().pointing.orientation,
             OrientationView::NotOriented { .. }
         ));
+    }
+
+    /// With the spin's rate on the wire the mount may be turning: whichever of the failed
+    /// request and the published drop the controller sees first, a stop is what the
+    /// telescope hears first after the redial.
+    #[tokio::test]
+    async fn orient_stops_the_mount_when_the_link_drops_mid_spin() {
+        let site = site();
+        let mut rig = rig().await;
+        send_telemetry_to(
+            rig.port,
+            fixed(telescope_now(&rig.controller), site.observer),
+        )
+        .await;
+        wait_snapshot(&rig.controller, |s| s.telemetry.is_some()).await;
+        rig.controller.send(Intent::Orient);
+        let command = next(&mut rig.fake).await;
+        assert!(
+            matches!(command, request::Command::ConfigGet(_)),
+            "{command:?}"
+        );
+        rig.fake
+            .reply(response::Result::ConfigGet(ConfigGetReply {
+                config: Some(Config::default()),
+            }))
+            .await;
+        // The spin's rate is on the wire and never answered.
+        let command = next(&mut rig.fake).await;
+        assert!(rate(&command).is_some(), "not the spin: {command:?}");
+
+        rig.cut();
+        let snapshot = wait_snapshot(&rig.controller, |s| {
+            logged_text(s, "orient: aborted — link lost")
+        })
+        .await;
+        assert!(matches!(
+            snapshot.pointing.orientation,
+            OrientationView::NotOriented { .. }
+        ));
+        let mut fake = rig.restore_running().await;
+        match timeout(Duration::from_millis(1500), fake.try_next_command()).await {
+            Ok(Some(command)) => {
+                assert!(is_abort(&command), "{command:?}");
+                fake.accept().await;
+            }
+            other => panic!(
+                "no stop after the redial ({other:?}); log: {:?}",
+                rig.controller.snapshot().borrow().log
+            ),
+        }
+        let command = next(&mut fake).await;
+        assert!(is_manual_stop(&command), "{command:?}");
+        fake.accept().await;
+        // It is not resumed: whatever else comes is no rate.
+        while let Ok(Some(command)) =
+            timeout(Duration::from_millis(400), fake.try_next_command()).await
+        {
+            assert!(rate(&command).is_none(), "resumed: {command:?}");
+            fake.accept().await;
+        }
+        let snapshot = rig.controller.snapshot().borrow().clone();
+        let aborts = snapshot
+            .log
+            .iter()
+            .filter(|entry| entry.text.contains("orient: aborted — link lost"))
+            .count();
+        assert_eq!(aborts, 1, "{:?}", snapshot.log);
+        assert!(
+            !logged_text(&snapshot, "orient failed"),
+            "{:?}",
+            snapshot.log
+        );
     }
 
     #[tokio::test]

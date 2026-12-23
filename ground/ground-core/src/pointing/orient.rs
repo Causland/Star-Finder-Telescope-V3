@@ -144,7 +144,9 @@ struct Measured {
 }
 
 /// Sends a manual stop unless disarmed: awaited by `stop_now`, or from a spawned task when
-/// dropped (the orient future dropped mid-procedure).
+/// dropped (the orient future dropped mid-procedure). While the link is down the stop is
+/// left to the session to send first once it is back (`stop_or_queue`): the spin may have
+/// the mount turning.
 struct StopGuard {
     session: Option<Session>,
 }
@@ -160,12 +162,12 @@ impl StopGuard {
         self.session = None;
     }
 
-    /// Sends the stop and waits for its answer; a refusal or a closed link is ignored, as
-    /// there is nothing more to do about either. Still armed while waiting, so dropping this
-    /// future sends another stop.
+    /// Sends the stop and waits for its answer, or for the session to take it for after the
+    /// redial; a refusal or a closed link is ignored, as there is nothing more to do about
+    /// either. Still armed while waiting, so dropping this future sends another stop.
     async fn stop_now(mut self) {
         if let Some(session) = &self.session {
-            let _ = session.manual_stop().await;
+            stop(session).await;
         }
         self.session = None;
     }
@@ -176,11 +178,19 @@ impl Drop for StopGuard {
         if let Some(session) = self.session.take()
             && let Ok(runtime) = tokio::runtime::Handle::try_current()
         {
-            runtime.spawn(async move {
-                let _ = session.manual_stop().await;
-            });
+            runtime.spawn(async move { stop(&session).await });
         }
     }
+}
+
+/// A manual stop, sent now or queued for after the redial.
+async fn stop(session: &Session) {
+    let _ = session
+        .stop_or_queue(
+            || session.manual_stop(),
+            |error| matches!(error, SessionError::Reconnecting),
+        )
+        .await;
 }
 
 /// The GPS fix and the axis epochs, if the telescope may be oriented now.
