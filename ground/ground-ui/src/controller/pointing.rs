@@ -193,6 +193,11 @@ pub(super) enum PointingEvent {
     OrientCancelled {
         id: u64,
     },
+    /// Orient did not start: the focus stop before it failed, for `reason`.
+    OrientRefused {
+        id: u64,
+        reason: String,
+    },
     /// Track `id` follows `path` (with `sync`, and the nudges as before or reset) from about
     /// telescope time `at_us`. `uncertain` as for a nudge. `seq` is the pointing's
     /// `sync_seq` when the replacement was asked for.
@@ -298,6 +303,11 @@ impl Controller {
             );
         }
         orienting
+    }
+
+    /// Whether Orient runs.
+    pub(super) fn pointing_orienting(&self) -> bool {
+        self.pointing.orienting.is_some()
     }
 
     /// Gives up a running Orient; true if there was one. Its task is not cancelled here: the
@@ -410,8 +420,10 @@ impl Controller {
         self.pointing.stars = stars;
     }
 
-    /// Starts Orient: limits by ConfigGet, then the procedure. Refused without a fix, while a
-    /// jog is held, a stop is unconfirmed, a track runs, or Orient already runs.
+    /// Starts Orient: focus stopped when a focus move may be active (the quiet reading needs
+    /// its servo unpowered), limits by ConfigGet, then the procedure. Refused without a fix,
+    /// while a jog is held, a stop is unconfirmed, a track runs, or Orient already runs, and
+    /// when the focus stop fails.
     pub(super) fn orient(&mut self) {
         let what = "orient";
         if !self.connected_for(what) || self.jog_held_for(what) || self.stop_pending_for(what) {
@@ -449,6 +461,7 @@ impl Controller {
         );
         let config = self.config.orient.clone();
         let events = self.events.clone();
+        let focus_stop = self.focus_stop_wanted();
         self.spawn_motion(false, move |generation| {
             let guard = OrientGuard {
                 id,
@@ -461,6 +474,12 @@ impl Controller {
                     let event = PointingEvent::OrientPhase { id, phase };
                     let _ = events.send((generation, event.into()));
                 };
+                if let Some(focus_stop) = focus_stop
+                    && let Err(reason) = focus_stop.once().await
+                {
+                    guard.send(PointingEvent::OrientRefused { id, reason });
+                    return;
+                }
                 let result = async {
                     let limits = fetch_limits(&session).await?;
                     let oriented = orient(&session, config, progress).await?;
@@ -800,6 +819,12 @@ impl Controller {
                 if current(&self.pointing, id) {
                     self.pointing.orienting = None;
                     self.log(LogKind::Info, "orient cancelled");
+                }
+            }
+            PointingEvent::OrientRefused { id, reason } => {
+                if current(&self.pointing, id) {
+                    self.pointing.orienting = None;
+                    self.log(LogKind::Warning, format!("orient refused: {reason}"));
                 }
             }
             PointingEvent::Oriented { id, result } => {

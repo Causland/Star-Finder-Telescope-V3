@@ -3383,3 +3383,221 @@ mod logs {
         assert_eq!(data.join("logs"), PathBuf::from("/x/data/starfinder/logs"));
     }
 }
+
+mod focus {
+    use super::jog::logged_text;
+    use super::pointing::{fixed, send, site};
+    use super::track::telescope_now;
+    use super::*;
+    use ground_core::focus::FocusLimit;
+    use ground_core::test_support::queued_stop_commands;
+    use starfinder_proto::{AxisState, focus};
+
+    fn axis(angle_deg: f32, setpoint_deg: Option<f32>) -> AxisState {
+        AxisState {
+            angle_deg,
+            setpoint_deg,
+            feedback_ok: true,
+            ..Default::default()
+        }
+    }
+
+    /// Hold telemetry at 1 s, before every reply of the fake, with focus in `focus`.
+    fn with_focus(focus: AxisState) -> Telemetry {
+        Telemetry {
+            focus: Some(focus),
+            ..hold(1_000_000)
+        }
+    }
+
+    /// Connected, with `focus` in the controller's telemetry.
+    async fn focus_ready(focus: AxisState) -> (ControllerHandle, Fake) {
+        let (controller, fake, port) = connected().await;
+        send(&controller, port, with_focus(focus)).await;
+        (controller, fake)
+    }
+
+    fn go_to(deg: f32) -> request::Command {
+        request::Command::Focus(starfinder_proto::Focus {
+            r#move: Some(focus::Move::GoToDeg(deg)),
+        })
+    }
+
+    fn focus_stop() -> request::Command {
+        queued_stop_commands().pop().unwrap()
+    }
+
+    fn out_fine() -> Intent {
+        Intent::FocusNudge {
+            dir: FocusDir::Out,
+            step: StepSize::Fine,
+        }
+    }
+
+    const QUIET: Duration = Duration::from_millis(200);
+
+    #[tokio::test]
+    async fn a_nudge_sends_a_go_to_from_the_measured_angle() {
+        let (controller, mut fake) = focus_ready(axis(12.0, None)).await;
+        controller.send(Intent::FocusNudge {
+            dir: FocusDir::In,
+            step: StepSize::Medium,
+        });
+        assert_eq!(next(&mut fake).await, go_to(2.0));
+        fake.accept().await;
+        let snapshot = wait_snapshot(&controller, |s| s.focus.status.target_deg.is_some()).await;
+        assert_eq!(snapshot.focus.status.target_deg, Some(2.0));
+        assert_eq!(snapshot.focus.last_error, None);
+    }
+
+    #[tokio::test]
+    async fn nudges_during_a_request_coalesce_and_add_up() {
+        let (controller, mut fake) = focus_ready(axis(0.0, None)).await;
+        for _ in 0..5 {
+            controller.send(out_fine());
+        }
+        assert_eq!(next(&mut fake).await, go_to(2.0));
+        // Every press is in before the first request is answered.
+        controller.send(Intent::FocusStep(StepSize::Medium));
+        wait_snapshot(&controller, |s| s.focus.step == StepSize::Medium).await;
+        fake.accept().await;
+        assert_eq!(next(&mut fake).await, go_to(10.0));
+        fake.accept().await;
+        fake.expect_no_command(QUIET).await;
+    }
+
+    #[tokio::test]
+    async fn stop_right_after_a_nudge_stops_focus() {
+        let (controller, mut fake) = focus_ready(axis(0.0, None)).await;
+        controller.send(out_fine());
+        assert_eq!(next(&mut fake).await, go_to(2.0));
+        // Telemetry has shown no setpoint yet.
+        controller.send(Intent::Stop);
+        fake.accept().await;
+        assert!(is_abort(&next(&mut fake).await));
+        fake.accept().await;
+        assert_eq!(next(&mut fake).await, focus_stop());
+        fake.accept().await;
+        fake.expect_no_command(QUIET).await;
+    }
+
+    #[tokio::test]
+    async fn stop_sends_the_focus_stop_after_the_az_el_stop() {
+        let (controller, mut fake) = focus_ready(axis(3.0, Some(20.0))).await;
+        controller.send(Intent::Stop);
+        assert!(is_abort(&next(&mut fake).await));
+        // Not even queued behind it: the focus stop waits for the az/el stop's answer.
+        fake.expect_no_command(QUIET).await;
+        fake.accept().await;
+        assert_eq!(next(&mut fake).await, focus_stop());
+        fake.accept().await;
+        fake.expect_no_command(QUIET).await;
+    }
+
+    #[tokio::test]
+    async fn stop_without_focus_activity_sends_no_focus_stop() {
+        let (controller, mut fake) = focus_ready(axis(3.0, None)).await;
+        controller.send(Intent::Stop);
+        assert!(is_abort(&next(&mut fake).await));
+        fake.accept().await;
+        fake.expect_no_command(QUIET).await;
+    }
+
+    #[tokio::test]
+    async fn a_refused_focus_stop_is_not_retried() {
+        let (controller, mut fake) = focus_ready(axis(3.0, Some(20.0))).await;
+        controller.send(Intent::Stop);
+        assert!(is_abort(&next(&mut fake).await));
+        fake.accept().await;
+        assert_eq!(next(&mut fake).await, focus_stop());
+        fake.reject(RejectReason::WrongMode).await;
+        let snapshot = wait_snapshot(&controller, |s| s.focus.last_error.is_some()).await;
+        let error = snapshot.focus.last_error.as_deref().unwrap();
+        assert!(error.starts_with("focus refused: WrongMode"), "{error:?}");
+        fake.expect_no_command(QUIET).await;
+    }
+
+    #[tokio::test]
+    async fn orient_stops_focus_first() {
+        let site = site();
+        let (controller, mut fake, port) = connected().await;
+        wait_snapshot(&controller, |s| s.time_sync.is_some()).await;
+        let telemetry = Telemetry {
+            focus: Some(axis(3.0, Some(20.0))),
+            ..fixed(telescope_now(&controller), site.observer)
+        };
+        send(&controller, port, telemetry).await;
+        controller.send(Intent::Orient);
+        assert_eq!(next(&mut fake).await, focus_stop());
+        fake.expect_no_command(QUIET).await;
+        fake.accept().await;
+        let command = next(&mut fake).await;
+        assert!(
+            matches!(command, request::Command::ConfigGet(_)),
+            "{command:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_focus_stop_refuses_orient() {
+        let site = site();
+        let (controller, mut fake, port) = connected().await;
+        wait_snapshot(&controller, |s| s.time_sync.is_some()).await;
+        let telemetry = Telemetry {
+            focus: Some(axis(3.0, Some(20.0))),
+            ..fixed(telescope_now(&controller), site.observer)
+        };
+        send(&controller, port, telemetry).await;
+        controller.send(Intent::Orient);
+        assert_eq!(next(&mut fake).await, focus_stop());
+        fake.reject(RejectReason::WrongMode).await;
+        let snapshot = wait_snapshot(&controller, |s| {
+            logged_text(s, "orient refused: focus refused: WrongMode")
+        })
+        .await;
+        assert!(!matches!(
+            snapshot.pointing.orientation,
+            OrientationView::Orienting(_)
+        ));
+        fake.expect_no_command(QUIET).await;
+    }
+
+    #[tokio::test]
+    async fn a_nudge_toward_an_active_limit_shows_an_error() {
+        let at_switch = AxisState {
+            limit_high: true,
+            ..axis(190.0, None)
+        };
+        let (controller, mut fake) = focus_ready(at_switch).await;
+        controller.send(out_fine());
+        let snapshot = wait_snapshot(&controller, |s| s.focus.last_error.is_some()).await;
+        assert_eq!(
+            snapshot.focus.last_error.as_deref(),
+            Some("at the outer limit")
+        );
+        assert_eq!(snapshot.focus.status.limit, Some(FocusLimit::High));
+        assert!(logged(&snapshot, LogKind::Warning));
+        fake.expect_no_command(QUIET).await;
+    }
+
+    #[tokio::test]
+    async fn a_nudge_without_a_session_is_refused() {
+        let controller = spawn();
+        controller.send(out_fine());
+        let snapshot = wait_snapshot(&controller, |s| s.focus.last_error.is_some()).await;
+        assert_eq!(
+            snapshot.focus.last_error.as_deref(),
+            Some("focus: not connected")
+        );
+    }
+
+    #[tokio::test]
+    async fn step_selection_is_published() {
+        let controller = spawn();
+        assert_eq!(controller.snapshot().borrow().focus.step, StepSize::Fine);
+        controller.send(Intent::FocusStep(StepSize::Coarse));
+        wait_snapshot(&controller, |s| s.focus.step == StepSize::Coarse).await;
+        let degrees = [StepSize::Fine, StepSize::Medium, StepSize::Coarse].map(StepSize::degrees);
+        assert_eq!(degrees, [2.0, 10.0, 45.0]);
+    }
+}

@@ -244,6 +244,7 @@ impl Controller {
                 self.session_state = Some(session.state());
                 self.samples = Some(session.telemetry_samples());
                 self.logs = Some(session.log_lines());
+                self.focus_new_session(&session);
                 self.session = Some(session);
                 self.config_new_session();
                 self.session_changed(true);
@@ -311,6 +312,7 @@ impl Controller {
         self.samples = None;
         self.logs = None;
         self.session = None;
+        self.focus_session_closed();
         self.track_link_closed();
     }
 
@@ -368,7 +370,11 @@ impl Controller {
             self.log(LogKind::Warning, "link lost and regained");
             self.link_lost();
         }
-        self.config_reconnected(last.as_ref().is_some_and(|last| last.rebooted));
+        let rebooted = last.as_ref().is_some_and(|last| last.rebooted);
+        if rebooted {
+            self.focus_rebooted();
+        }
+        self.config_reconnected(rebooted);
         let Some(last) = last else {
             return;
         };
@@ -407,6 +413,7 @@ impl Controller {
             self.store.push(sample.clone());
             self.jog.telemetry(&sample);
             self.telemetry = Some(sample);
+            self.focus_telemetry();
             self.pointing_telemetry();
             self.confirm_queued_stop(received.received);
         }
@@ -466,15 +473,26 @@ impl Controller {
         let own_track = self.own_track();
         let manual = self.manual_moved;
         let backoff = self.config.stop_retry_backoff;
+        let focus_stop = self.focus_stop_wanted();
         self.spawn_motion(true, move |generation| async move {
             // Taken now, not when the stop was queued: a track start before it may have
             // just left its tracker.
             let tracker = take(&slot).filter(|_| own_track);
+            let mut queued = false;
             // A closed link shows in the session state.
-            let _ = send_stop_until_accepted(&session, tracker, manual, backoff, |event| {
+            let sent = send_stop_until_accepted(&session, tracker, manual, backoff, |event| {
+                queued |= matches!(event, StopEvent::Queued);
                 let _ = events.send((generation, event.into()));
             })
             .await;
+            // Focus is stopped after the az/el stop, never before. A stop queued for the
+            // redial stops focus too.
+            if let Some(focus_stop) = focus_stop
+                && sent.is_ok()
+                && !queued
+            {
+                focus_stop.until_accepted(&session, backoff).await;
+            }
         });
     }
 
@@ -527,6 +545,7 @@ impl Controller {
         let tracker = take(&self.tracker);
         let manual = self.manual_moved;
         self.forget_motion();
+        self.focus_session_closed();
         let Some(session) = self.session.take() else {
             self.track_closed();
             return;

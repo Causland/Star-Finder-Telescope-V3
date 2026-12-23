@@ -4,6 +4,7 @@
 
 mod config;
 mod connection;
+mod focus;
 mod jog;
 mod logs;
 mod motion;
@@ -16,6 +17,8 @@ mod track;
 use self::config::{ConfigEvent, ConfigState};
 pub use self::config::{ConfigFile, ConfigOp, ConfigView};
 use self::connection::StopEvent;
+pub use self::focus::{FocusDir, FocusView, StepSize};
+use self::focus::{FocusEvent, FocusState};
 use self::jog::Jog;
 pub use self::jog::JogView;
 use self::logs::next_logs;
@@ -167,6 +170,13 @@ pub enum Intent {
     ConfigImport(String),
     /// Read the config folder again into `ConfigView::files`.
     ConfigListFiles,
+    /// Nudge focus one `step` towards `dir`.
+    FocusNudge {
+        dir: FocusDir,
+        step: StepSize,
+    },
+    /// Pick the step the focus keys and buttons use.
+    FocusStep(StepSize),
     /// For tests: take this orientation, limits and sync as if Orient had run.
     #[cfg(test)]
     TestPointing {
@@ -209,6 +219,7 @@ pub struct Snapshot {
     /// Oldest first.
     pub log: LogView,
     pub config: ConfigView,
+    pub focus: FocusView,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -401,6 +412,11 @@ struct Controller {
     telescope_config: ConfigState,
     config_events: mpsc::UnboundedSender<(u64, ConfigEvent)>,
     config_events_rx: mpsc::UnboundedReceiver<(u64, ConfigEvent)>,
+
+    /// The session's focuser, the step choice and the focus request in flight.
+    focus: FocusState,
+    focus_events: mpsc::UnboundedSender<(u64, FocusEvent)>,
+    focus_events_rx: mpsc::UnboundedReceiver<(u64, FocusEvent)>,
 }
 
 impl Controller {
@@ -411,6 +427,7 @@ impl Controller {
     ) -> Controller {
         let (events, events_rx) = mpsc::unbounded_channel();
         let (config_events, config_events_rx) = mpsc::unbounded_channel();
+        let (focus_events, focus_events_rx) = mpsc::unbounded_channel();
         Controller {
             store: TelemetryStore::new(config.history_window),
             config,
@@ -453,6 +470,9 @@ impl Controller {
             telescope_config: ConfigState::default(),
             config_events,
             config_events_rx,
+            focus: FocusState::default(),
+            focus_events,
+            focus_events_rx,
         }
     }
 
@@ -504,6 +524,9 @@ impl Controller {
                 },
                 Some((session_id, event)) = self.config_events_rx.recv() => {
                     self.config_event(session_id, event);
+                }
+                Some((session_id, event)) = self.focus_events_rx.recv() => {
+                    self.focus_event(session_id, event);
                 }
                 _ = targets.tick() => self.refresh_targets(),
                 alive = track::status_changed(&mut self.track), if self.track_started() => {
@@ -561,6 +584,8 @@ impl Controller {
             Intent::ConfigExport { name, overwrite } => self.config_export(&name, overwrite),
             Intent::ConfigImport(name) => self.config_import(&name),
             Intent::ConfigListFiles => self.config_list_files(),
+            Intent::FocusNudge { dir, step } => self.focus_nudge(dir, step),
+            Intent::FocusStep(step) => self.focus_step(step),
             #[cfg(test)]
             Intent::TestPointing {
                 oriented,
@@ -585,6 +610,7 @@ impl Controller {
             pointing: self.pointing.view(self.tracking_target()),
             log: self.log_view(),
             config: self.telescope_config.view(),
+            focus: self.focus_view(),
         };
         self.snapshot.send_replace(Arc::new(snapshot));
         let repaint = self.repaint.lock().unwrap().clone();
