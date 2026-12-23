@@ -11,6 +11,7 @@ const WAIT: Duration = Duration::from_secs(2);
 /// fire it; `watchdog_config` is for the tests of the watchdog itself.
 fn config() -> ControllerConfig {
     ControllerConfig {
+        telescope_log_addr: ([127, 0, 0, 1], 0).into(),
         heartbeat_timeout: Duration::from_millis(300),
         stop_retry_backoff: Duration::from_millis(20),
         ..ControllerConfig::default()

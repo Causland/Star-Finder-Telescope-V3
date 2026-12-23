@@ -4,8 +4,9 @@ mod common;
 
 use common::{SimOptions, SimProcess, wait_for};
 use ground_core::session::{
-    LinkState, Session, SessionConfig, SessionError, SessionState, TelemetryBind,
+    LinkState, LogBind, Session, SessionConfig, SessionError, SessionState, TelemetryBind,
 };
+use ground_core::test_support::local_logs;
 use ground_core::test_support::relay::Relay;
 use starfinder_proto::{
     ClearFault, Mode, Ping, RejectReason, SetTelemetryRate, Telemetry, request,
@@ -17,6 +18,7 @@ async fn start() -> (SimProcess, Session) {
     let session = Session::connect(SessionConfig {
         telescope: sim.command,
         telemetry: TelemetryBind::Socket(telemetry),
+        logs: local_logs(),
         ..SessionConfig::default()
     })
     .await
@@ -209,6 +211,7 @@ async fn severed_link_reconnects_and_telemetry_continues() {
     let session = Session::connect(SessionConfig {
         telescope: relay.addr(),
         telemetry: TelemetryBind::Socket(telemetry),
+        logs: local_logs(),
         ..SessionConfig::default()
     })
     .await
@@ -246,6 +249,7 @@ async fn restarted_sim_is_detected_as_rebooted() {
     let session = Session::connect(SessionConfig {
         telescope: relay.addr(),
         telemetry: TelemetryBind::Socket(telemetry),
+        logs: local_logs(),
         ..SessionConfig::default()
     })
     .await
@@ -311,4 +315,37 @@ async fn every_sample_reaches_the_subscriber_at_50_hz() {
         "received {received}, counted {}",
         after - before
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn telescope_log_line_arrives() {
+    let log = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let log_port = log.local_addr().unwrap().port();
+    let (sim, telemetry) = SimProcess::start_with(SimOptions {
+        log_port: Some(log_port),
+        ..SimOptions::default()
+    });
+    let session = Session::connect(SessionConfig {
+        telescope: sim.command,
+        telemetry: TelemetryBind::Socket(telemetry),
+        logs: LogBind::Socket(log),
+        ..SessionConfig::default()
+    })
+    .await
+    .expect("connect to telescope-sim");
+    let mut lines = session.log_lines();
+    session.manual_rate(0.5, 0.0).await.unwrap();
+    session.manual_stop().await.unwrap();
+    let found = tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            let line = lines.recv().await.expect("log channel closed");
+            if line.text.contains("event: mode") {
+                return line;
+            }
+        }
+    })
+    .await
+    .expect("no mode event line within 1 s");
+    assert!(!found.truncated);
+    session.close().await;
 }

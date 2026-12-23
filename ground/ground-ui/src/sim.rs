@@ -85,6 +85,8 @@ impl SimProcess {
             .arg("0")
             .arg("--telemetry-port")
             .arg(telemetry_port.to_string())
+            .arg("--log-port")
+            .arg("0")
             .arg("--truth-port")
             .arg(truth_port.to_string())
             .arg("--settings")

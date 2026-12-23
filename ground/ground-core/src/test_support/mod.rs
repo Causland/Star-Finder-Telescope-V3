@@ -4,11 +4,11 @@
 pub mod geometry;
 pub mod relay;
 
-use crate::session::{Session, SessionConfig, SessionError, SessionState, TelemetryBind};
+use crate::session::{LogBind, Session, SessionConfig, SessionError, SessionState, TelemetryBind};
 use starfinder_proto::{
-    Accepted, Axis, AxisState, FaultReason, GpsFix, HelloReply, ImuState, ManualMove, Message,
-    Mode, RejectReason, Rejected, Request, Response, Telemetry, Vec3 as ProtoVec3, fault_reason,
-    manual_move, request, response,
+    Accepted, Axis, AxisState, FaultReason, GpsFix, HelloReply, ImuState, LogLine, ManualMove,
+    Message, Mode, RejectReason, Rejected, Request, Response, Telemetry, Vec3 as ProtoVec3,
+    fault_reason, manual_move, request, response,
 };
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -23,10 +23,16 @@ pub fn test_config(telescope: SocketAddr) -> SessionConfig {
     SessionConfig {
         telescope,
         telemetry: TelemetryBind::Addr("127.0.0.1:0".parse().unwrap()),
+        logs: local_logs(),
         idle_ping: Duration::from_millis(100),
         request_timeout: Duration::from_millis(300),
         reconnect_period: Duration::from_millis(50),
     }
+}
+
+/// A log socket of its own on loopback, for tests that do not look at logs.
+pub fn local_logs() -> LogBind {
+    LogBind::Addr("127.0.0.1:0".parse().unwrap())
 }
 
 /// The fake telescope's side of one connection.
@@ -183,6 +189,14 @@ pub async fn send_telemetry_to(port: u16, telemetry: Telemetry) {
         .send_to(&telemetry.encode_to_vec(), to)
         .await
         .unwrap();
+}
+
+/// Sends `line` to `127.0.0.1:port` from the address `source` (another loopback address
+/// stands for another host).
+pub async fn send_log_to(port: u16, source: &str, line: LogLine) {
+    let to = SocketAddr::from(([127, 0, 0, 1], port));
+    let socket = tokio::net::UdpSocket::bind((source, 0)).await.unwrap();
+    socket.send_to(&line.encode_to_vec(), to).await.unwrap();
 }
 
 /// How often the fake mount publishes telemetry.

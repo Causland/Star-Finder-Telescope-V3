@@ -9,7 +9,7 @@ use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 
 /// Larger than any telemetry message; a bigger datagram is truncated and fails to decode.
-const DATAGRAM_BYTES: usize = 2048;
+pub(crate) const DATAGRAM_BYTES: usize = 2048;
 
 /// Telemetry is taken only from the telescope's IP; the source port does not matter.
 pub(crate) fn accepts(source: SocketAddr, telescope_ip: IpAddr) -> bool {

@@ -1,7 +1,8 @@
-//! Ground station core: the session with the telescope (command link, time sync, telemetry).
+//! Ground station core: the session with the telescope (command link, time sync, telemetry, logs).
 
 mod command_task;
 pub mod framing;
+mod log_task;
 pub mod pointing;
 pub mod session;
 pub mod telemetry_store;

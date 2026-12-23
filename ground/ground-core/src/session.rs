@@ -3,8 +3,8 @@
 
 use crate::command_task::{CommandTask, Envelope};
 use crate::framing::FrameError;
-use crate::telemetry_task;
 use crate::time_sync::TimeSyncEstimate;
+use crate::{log_task, telemetry_task};
 use starfinder_proto::{
     AzElAngle, AzElRate, ManualMove, ProtocolVersion, RejectReason, Response, Telemetry,
     manual_move, request, response,
@@ -25,10 +25,20 @@ pub enum TelemetryBind {
     Socket(std::net::UdpSocket),
 }
 
+/// Where log lines are received.
+#[derive(Debug)]
+pub enum LogBind {
+    /// Bind a new socket here (the real telescope sends to port 8002).
+    Addr(SocketAddr),
+    /// Use a socket that is already bound (tests pass its port to the simulator).
+    Socket(std::net::UdpSocket),
+}
+
 #[derive(Debug)]
 pub struct SessionConfig {
     pub telescope: SocketAddr,
     pub telemetry: TelemetryBind,
+    pub logs: LogBind,
     /// Ping after this long without an exchange; well under the telescope's 3 s timeout.
     pub idle_ping: Duration,
     /// A response not arriving within this counts as a lost link: the request fails and
@@ -43,6 +53,7 @@ impl Default for SessionConfig {
         SessionConfig {
             telescope: SocketAddr::from(([192, 168, 4, 1], 8000)),
             telemetry: TelemetryBind::Addr(SocketAddr::from(([0, 0, 0, 0], 8001))),
+            logs: LogBind::Addr(SocketAddr::from(([0, 0, 0, 0], 8002))),
             idle_ping: Duration::from_secs(1),
             request_timeout: Duration::from_secs(2),
             reconnect_period: Duration::from_secs(1),
@@ -90,6 +101,15 @@ pub struct ReceivedTelemetry {
     pub received: SystemTime,
 }
 
+/// One log line from the telescope and the laptop time it arrived.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReceivedLogLine {
+    pub text: String,
+    /// The telescope cut the line to fit its limit.
+    pub truncated: bool,
+    pub received: SystemTime,
+}
+
 #[derive(Clone, Debug)]
 pub struct SessionState {
     pub link: LinkState,
@@ -107,6 +127,8 @@ pub struct SessionState {
     pub telemetry_receive_errors: u64,
     /// Datagrams dropped for being older than the telemetry already held (reordered).
     pub telemetry_out_of_order: u64,
+    /// Log datagrams that did not decode.
+    pub log_decode_errors: u64,
     /// Times the link was lost and recovered.
     pub reconnects: u32,
     pub last_reconnect: Option<Reconnect>,
@@ -125,6 +147,7 @@ impl SessionState {
             telemetry_decode_errors: 0,
             telemetry_receive_errors: 0,
             telemetry_out_of_order: 0,
+            log_decode_errors: 0,
             reconnects: 0,
             last_reconnect: None,
         }
@@ -190,7 +213,9 @@ pub struct Session {
     commands: mpsc::Sender<Envelope>,
     state: watch::Receiver<SessionState>,
     samples: broadcast::Sender<ReceivedTelemetry>,
+    logs: broadcast::Sender<ReceivedLogLine>,
     telemetry_addr: SocketAddr,
+    log_addr: SocketAddr,
     shared: Arc<Shared>,
 }
 
@@ -201,7 +226,9 @@ pub(crate) struct WeakSession {
     commands: mpsc::WeakSender<Envelope>,
     state: watch::Receiver<SessionState>,
     samples: broadcast::Sender<ReceivedTelemetry>,
+    logs: broadcast::Sender<ReceivedLogLine>,
     telemetry_addr: SocketAddr,
+    log_addr: SocketAddr,
     shared: Weak<Shared>,
 }
 
@@ -211,7 +238,9 @@ impl WeakSession {
             commands: self.commands.upgrade()?,
             state: self.state.clone(),
             samples: self.samples.clone(),
+            logs: self.logs.clone(),
             telemetry_addr: self.telemetry_addr,
+            log_addr: self.log_addr,
             shared: self.shared.upgrade()?,
         })
     }
@@ -222,8 +251,11 @@ const COMMAND_QUEUE: usize = 32;
 /// Samples a telemetry subscriber may fall behind by before it loses the oldest.
 pub const TELEMETRY_SAMPLES_CAPACITY: usize = 1024;
 
+/// Log lines a subscriber may fall behind by before it loses the oldest.
+pub const LOG_LINES_CAPACITY: usize = 1024;
+
 impl Session {
-    /// Binds telemetry, connects, and exchanges Hello. A telemetry bind failure makes no
+    /// Binds telemetry and logs, connects, and exchanges Hello. A bind failure makes no
     /// TCP connection.
     pub async fn connect(config: SessionConfig) -> Result<Session, SessionError> {
         let telemetry_socket = match config.telemetry {
@@ -234,6 +266,18 @@ impl Session {
                 )
             })?,
             TelemetryBind::Socket(socket) => {
+                socket.set_nonblocking(true)?;
+                UdpSocket::from_std(socket)?
+            }
+        };
+        let log_socket = match config.logs {
+            LogBind::Addr(addr) => UdpSocket::bind(addr).await.map_err(|error| {
+                std::io::Error::new(
+                    error.kind(),
+                    format!("cannot bind the log socket {addr}: {error}"),
+                )
+            })?,
+            LogBind::Socket(socket) => {
                 socket.set_nonblocking(true)?;
                 UdpSocket::from_std(socket)?
             }
@@ -274,6 +318,17 @@ impl Session {
         );
         task.stop_on_close(telemetry);
 
+        // Like telemetry, one log task for the session's life: a redial changes nothing.
+        let log_addr = log_socket.local_addr()?;
+        let (logs, _) = broadcast::channel(LOG_LINES_CAPACITY);
+        let log = log_task::spawn(
+            log_socket,
+            config.telescope.ip(),
+            task.state().clone(),
+            logs.clone(),
+        );
+        task.stop_on_close(log);
+
         let (commands, receiver) = mpsc::channel(COMMAND_QUEUE);
         let shutdown = Arc::new(Notify::new());
         let (finished_tx, finished) = watch::channel(());
@@ -282,7 +337,9 @@ impl Session {
             commands,
             state: state_rx,
             samples,
+            logs,
             telemetry_addr,
+            log_addr,
             shared: Arc::new(Shared {
                 shutdown,
                 finished,
@@ -354,6 +411,13 @@ impl Session {
         self.samples.subscribe()
     }
 
+    /// Every log line received from now on, in the order received; kept across reconnects.
+    /// A receiver that falls more than `LOG_LINES_CAPACITY` behind gets
+    /// `RecvError::Lagged(n)` with the count it missed, then carries on.
+    pub fn log_lines(&self) -> broadcast::Receiver<ReceivedLogLine> {
+        self.logs.subscribe()
+    }
+
     /// While the link is being redialled, records that a stop is wanted and returns `true`:
     /// after the next `Hello` the session sends `TrajectoryAbort` then a manual stop before
     /// any other command. Otherwise does nothing and returns `false`.
@@ -378,8 +442,13 @@ impl Session {
         self.telemetry_addr
     }
 
+    /// Where log lines are received.
+    pub fn log_addr(&self) -> SocketAddr {
+        self.log_addr
+    }
+
     /// Closes the link for every clone and waits for the command task to finish; the
-    /// telemetry socket is free when this returns. Dropping the last clone also closes the
+    /// telemetry and log sockets are free when this returns. Dropping the last clone also closes the
     /// session, but without waiting: to reconnect on the same telemetry port, `close()`
     /// first. A running track holds a clone (see `Session::track`), so dropping every
     /// other handle does not close the session while it runs; `close()` does, at once,
@@ -396,7 +465,9 @@ impl Session {
             commands: self.commands.downgrade(),
             state: self.state.clone(),
             samples: self.samples.clone(),
+            logs: self.logs.clone(),
             telemetry_addr: self.telemetry_addr,
+            log_addr: self.log_addr,
             shared: Arc::downgrade(&self.shared),
         }
     }
@@ -445,11 +516,11 @@ pub(crate) fn expect_accepted(response: Response) -> Result<(), SessionError> {
 mod tests {
     use super::*;
     use crate::test_support::{
-        FIRMWARE, connect_fake, connected, send_telemetry, test_config, wait_state,
+        FIRMWARE, connect_fake, connected, send_log_to, send_telemetry, test_config, wait_state,
     };
     use starfinder_proto::{
-        AzElRate, ClearFault, Hello, ManualMove, Message, Mode, RejectReason, Rejected, Telemetry,
-        manual_move, request, response,
+        AzElRate, ClearFault, Hello, LogLine, ManualMove, Message, Mode, RejectReason, Rejected,
+        Telemetry, manual_move, request, response,
     };
     use std::net::SocketAddr;
     use std::time::{Duration, SystemTime};
@@ -472,6 +543,89 @@ mod tests {
         .await
         .expect("session did not close in time")
         .unwrap();
+    }
+
+    fn line(text: &str, truncated: bool) -> LogLine {
+        LogLine {
+            text: text.to_string(),
+            truncated,
+        }
+    }
+
+    #[tokio::test]
+    async fn log_lines_reach_the_subscriber() {
+        let (session, _fake) = connected().await;
+        let mut lines = session.log_lines();
+        let port = session.log_addr().port();
+        send_log_to(port, "127.0.0.1", line("I (10) event: mode hold", false)).await;
+        send_log_to(port, "127.0.0.1", line("W (20) event: limit hit", false)).await;
+        send_log_to(port, "127.0.0.1", line("cut off", true)).await;
+        let mut received = Vec::new();
+        for _ in 0..3 {
+            received.push(
+                timeout(Duration::from_secs(2), lines.recv())
+                    .await
+                    .expect("log line did not arrive")
+                    .unwrap(),
+            );
+        }
+        let texts: Vec<_> = received.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "I (10) event: mode hold",
+                "W (20) event: limit hit",
+                "cut off"
+            ]
+        );
+        let truncated: Vec<_> = received.iter().map(|l| l.truncated).collect();
+        assert_eq!(truncated, [false, false, true]);
+    }
+
+    #[tokio::test]
+    async fn undecodable_log_datagram_is_counted() {
+        let (session, _fake) = connected().await;
+        let to = SocketAddr::from(([127, 0, 0, 1], session.log_addr().port()));
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        // A truncated length-delimited field cannot decode as a `LogLine`.
+        socket.send_to(&[0x0a, 0x7f, b'x'], to).await.unwrap();
+        let state = wait_state(&session, Duration::from_secs(2), |s| {
+            s.log_decode_errors == 1
+        })
+        .await;
+        assert_eq!(state.log_decode_errors, 1);
+    }
+
+    #[tokio::test]
+    async fn log_from_another_ip_is_ignored() {
+        let (session, _fake) = connected().await;
+        let mut lines = session.log_lines();
+        let port = session.log_addr().port();
+        send_log_to(port, "127.0.0.2", line("from a stranger", false)).await;
+        send_log_to(port, "127.0.0.1", line("from the telescope", false)).await;
+        let first = timeout(Duration::from_secs(2), lines.recv())
+            .await
+            .expect("log line did not arrive")
+            .unwrap();
+        assert_eq!(first.text, "from the telescope");
+        assert_eq!(session.state().borrow().log_decode_errors, 0);
+    }
+
+    #[tokio::test]
+    async fn log_channel_survives_a_reconnect_and_frees_its_port_on_close() {
+        let (session, fake) = connected().await;
+        let mut lines = session.log_lines();
+        let port = session.log_addr().port();
+        drop(fake);
+        wait_reconnecting(&session, Duration::from_secs(2)).await;
+        send_log_to(port, "127.0.0.1", line("while down", false)).await;
+        let received = timeout(Duration::from_secs(2), lines.recv())
+            .await
+            .expect("log line did not arrive while reconnecting")
+            .unwrap();
+        assert_eq!(received.text, "while down");
+        session.close().await;
+        std::net::UdpSocket::bind(("127.0.0.1", port)).expect("log port freed by close");
     }
 
     #[tokio::test]

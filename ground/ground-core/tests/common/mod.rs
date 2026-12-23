@@ -25,6 +25,9 @@ pub struct SimOptions {
     /// simulator reaches the session that is already bound there (see
     /// [`SimProcess::restart_to`]).
     pub telemetry_port: Option<u16>,
+    /// Send log lines to this port at the session's address (`--log-port`); none turns
+    /// them off, so a test that does not read logs never sends to the real port 8002.
+    pub log_port: Option<u16>,
 }
 
 /// One truth datagram (`telescope/host/sim/include/sim/truth_publisher.hpp`).
@@ -180,6 +183,8 @@ impl SimProcess {
             .arg("0")
             .arg("--telemetry-port")
             .arg(telemetry_port.to_string())
+            .arg("--log-port")
+            .arg(options.log_port.unwrap_or(0).to_string())
             .arg("--truth-port")
             .arg(truth.local_addr().unwrap().port().to_string())
             .arg("--settings")

@@ -22,7 +22,10 @@ struct App {
 
 impl App {
     fn new() -> App {
-        App::with_config(ControllerConfig::default())
+        App::with_config(ControllerConfig {
+            telescope_log_addr: ([127, 0, 0, 1], 0).into(),
+            ..ControllerConfig::default()
+        })
     }
 
     fn with_config(config: ControllerConfig) -> App {

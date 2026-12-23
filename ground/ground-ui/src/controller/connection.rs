@@ -4,7 +4,8 @@ use super::track::{rejected, take};
 use super::{Arrived, ConnectResult, ConnectionView, Controller, Counters, LogKind};
 use crate::sim::{SimProcess, find_binary};
 use ground_core::session::{
-    LinkState, Reconnect, Session, SessionConfig, SessionError, SessionState, TelemetryBind,
+    LinkState, LogBind, Reconnect, Session, SessionConfig, SessionError, SessionState,
+    TelemetryBind,
 };
 use ground_core::tracker::{TrackError, Tracker};
 use starfinder_proto::{Mode, RejectReason, TrajectoryAbort, request, response};
@@ -206,6 +207,7 @@ impl Controller {
         let config = SessionConfig {
             telescope,
             telemetry: TelemetryBind::Addr(telemetry),
+            logs: LogBind::Addr(self.config.telescope_log_addr),
             ..SessionConfig::default()
         };
         self.connecting = Some(tokio::spawn(async move {

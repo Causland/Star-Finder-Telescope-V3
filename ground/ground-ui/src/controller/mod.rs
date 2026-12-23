@@ -49,6 +49,8 @@ pub struct ControllerConfig {
     pub history_window: Duration,
     /// How many log entries to keep.
     pub log_capacity: usize,
+    /// Where the session receives the telescope's log lines.
+    pub telescope_log_addr: SocketAddr,
     /// The simulator `StartSim` runs; `None` looks for it (`sim::find_binary`).
     pub sim_binary: Option<std::path::PathBuf>,
     /// How Orient runs.
@@ -68,6 +70,7 @@ impl Default for ControllerConfig {
             exit_stop_wait: Duration::from_secs(1),
             history_window: Duration::from_secs(120),
             log_capacity: 500,
+            telescope_log_addr: SocketAddr::from(([0, 0, 0, 0], 8002)),
             sim_binary: None,
             orient: OrientConfig::default(),
             sync_overshoot_deg: 0.2,

@@ -57,7 +57,7 @@ pub(crate) struct CommandTask {
     /// A stop was pending when the link came back: sent before anything else.
     stop_first: bool,
     last_exchange: Instant,
-    stop_on_close: Option<JoinHandle<()>>,
+    stop_on_close: Vec<JoinHandle<()>>,
 }
 
 impl CommandTask {
@@ -82,13 +82,13 @@ impl CommandTask {
             pending_stop,
             stop_first: false,
             last_exchange: Instant::now(),
-            stop_on_close: None,
+            stop_on_close: Vec::new(),
         }
     }
 
-    /// A task (telemetry) to stop when this one ends, however it ends.
+    /// A task (telemetry, logs) to stop when this one ends, however it ends.
     pub(crate) fn stop_on_close(&mut self, task: JoinHandle<()>) {
-        self.stop_on_close = Some(task);
+        self.stop_on_close.push(task);
     }
 
     pub(crate) fn state(&self) -> &watch::Sender<SessionState> {
@@ -171,7 +171,7 @@ impl CommandTask {
                 }
             }
         };
-        self.stop_telemetry().await;
+        self.stop_receivers().await;
         self.publish_closed(&reason);
         commands.close();
         while let Some((_, reply)) = commands.recv().await {
@@ -362,10 +362,10 @@ impl CommandTask {
         }
     }
 
-    /// Stops the telemetry task and waits until it is gone, so its socket is free before
-    /// anyone learns the session closed (a caller may reconnect at once).
-    async fn stop_telemetry(&mut self) {
-        if let Some(task) = self.stop_on_close.take() {
+    /// Stops the telemetry and log tasks and waits until they are gone, so their sockets
+    /// are free before anyone learns the session closed (a caller may reconnect at once).
+    async fn stop_receivers(&mut self) {
+        for task in std::mem::take(&mut self.stop_on_close) {
             task.abort();
             let _ = task.await;
         }

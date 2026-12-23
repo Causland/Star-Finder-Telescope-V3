@@ -74,6 +74,16 @@ the first slice of `ground-core`, tested against `telescope-sim`:
   is dropped and counted in `telemetry_out_of_order` (neither stored nor broadcast);
   without a reboot it is judged like any datagram, dropped within the 1 s reorder window
   behind the held one and otherwise accepted as the current state.
+- **Logs**: the session binds a second UDP socket (`SessionConfig::logs`, port 8002 by
+  default; `LogBind::Socket` takes one already bound) and one task receives from the
+  telescope's IP only, one `LogLine` per datagram. Each is broadcast as a
+  `ReceivedLogLine` (`text`, `truncated`, laptop arrival time) to every
+  `Session::log_lines()` subscriber (capacity 1024; a subscriber that falls behind gets
+  `Lagged(n)`). A datagram that does not decode is counted in `log_decode_errors`. Like
+  telemetry, the task and socket belong to the session: they keep running across
+  reconnects and stop only when the session closes (`close()` returns with the port
+  free). The telescope sends logs only while its command link is up, so nothing arrives
+  while the session is reconnecting and the first lines of a new link follow `Hello`.
 - **Tracker** (the planner's rolling trajectory, without the planning):
   `Session::track(path, config)` follows a `Path` (axis angles at a UTC time; `Sweep`
   and `Point` so far). It first sends `TrajectoryAbort` to clear stale points, uploads
