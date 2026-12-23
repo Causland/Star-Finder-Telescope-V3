@@ -152,13 +152,87 @@ TEST(EventLogger, LimitHitAndReleased)
   ControlSnapshot_t hit{snap(1000)};
   hit.axes[core::EL].limitHigh = true;
   detector.observe(hit);
-  detector.observe(snap(3000));
+  detector.observe(snap(2'000'000));
   const auto events{drainAll(detector)};
   ASSERT_EQ(events.size(), 2U);
   EXPECT_EQ(core::formatEvent(events[0]).level, core::LogLevel::WARN);
   EXPECT_EQ(text(events[0]), "W (1) event: limit hit: EL high");
   EXPECT_EQ(core::formatEvent(events[1]).level, core::LogLevel::INFO);
-  EXPECT_EQ(text(events[1]), "I (3) event: limit released: EL high");
+  EXPECT_EQ(text(events[1]), "I (2000) event: limit released: EL high");
+}
+
+TEST(EventLogger, ChatteringLimitIsRateLimitedAndSettledStateLogged)
+{
+  TickEventDetector detector;
+  prime(detector);
+  // Toggle EL high every 1 ms tick for 3 s, ending released (even count of ticks).
+  bool active{};
+  uint64_t nowUs{0};
+  for (int tick{}; tick < 3000; ++tick)
+  {
+    nowUs += 1000;
+    active = !active;
+    ControlSnapshot_t snapshot{snap(nowUs)};
+    snapshot.axes[core::EL].limitHigh = active;
+    detector.observe(snapshot);
+  }
+  // Chatter stops with the switch held active.
+  ControlSnapshot_t held{snap(nowUs)};
+  held.axes[core::EL].limitHigh = true;
+  for (int tick{}; tick < 1500; ++tick)
+  {
+    held.nowUs += 1000;
+    detector.observe(held);
+  }
+  EXPECT_EQ(detector.dropped(), 0U);
+  const auto events{drainAll(detector)};
+  EXPECT_LE(events.size(), 5U);
+  ASSERT_FALSE(events.empty());
+  EXPECT_EQ(events.back().kind, EventKind::LIMIT_HIT); // settled state reported
+  EXPECT_NE(text(events.back()).find("limit hit: EL high"), std::string::npos);
+  EXPECT_NE(text(events[1]).find("changes suppressed"), std::string::npos);
+}
+
+TEST(EventLogger, ChatterEventsCountAtMostFourInThreeSeconds)
+{
+  TickEventDetector detector;
+  prime(detector);
+  bool active{};
+  for (int tick{1}; tick <= 3000; ++tick)
+  {
+    active = !active;
+    ControlSnapshot_t snapshot{snap(1000ULL * static_cast<uint64_t>(tick))};
+    snapshot.axes[core::AZ].limitLow = active;
+    detector.observe(snapshot);
+  }
+  EXPECT_LE(drainAll(detector).size(), 4U);
+}
+
+TEST(EventLogger, FaultRaisedMidChatterIsStillRecorded)
+{
+  TickEventDetector detector;
+  prime(detector);
+  bool active{};
+  for (int tick{1}; tick <= 2000; ++tick)
+  {
+    active = !active;
+    ControlSnapshot_t snapshot{snap(1000ULL * static_cast<uint64_t>(tick))};
+    snapshot.axes[core::EL].limitLow = active;
+    snapshot.imu.plausible = active;
+    if (tick >= 1500)
+    {
+      snapshot.supervisor.mode = Mode::FAULT;
+      snapshot.supervisor.faultReason = core::FaultReason_t{FaultKind::FEEDBACK_LOST, AxisId::EL};
+    }
+    detector.observe(snapshot);
+  }
+  EXPECT_EQ(detector.dropped(), 0U);
+  bool raised{};
+  for (const auto& event : drainAll(detector))
+  {
+    raised = raised || event.kind == EventKind::FAULT_RAISED;
+  }
+  EXPECT_TRUE(raised);
 }
 
 TEST(EventLogger, LimitLowOnFocus)
@@ -180,11 +254,11 @@ TEST(EventLogger, ImuImplausibleThenPlausible)
   ControlSnapshot_t bad{snap(1000)};
   bad.imu.plausible = false;
   detector.observe(bad);
-  detector.observe(snap(2000));
+  detector.observe(snap(2'000'000));
   const auto events{drainAll(detector)};
   ASSERT_EQ(events.size(), 2U);
   EXPECT_EQ(text(events[0]), "W (1) event: IMU implausible");
-  EXPECT_EQ(text(events[1]), "I (2) event: IMU plausible");
+  EXPECT_EQ(text(events[1]), "I (2000) event: IMU plausible");
 }
 
 TEST(EventLogger, OverrunsIncreasingIsWarnAndRateLimited)

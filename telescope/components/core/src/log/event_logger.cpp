@@ -18,6 +18,9 @@ namespace
 /// Least time between two overrun events, in µs; overruns in between are folded into the next.
 constexpr uint64_t OVERRUN_EVENT_INTERVAL_US{1'000'000};
 
+/// Least time between two events from one limit switch side or the IMU, in µs.
+constexpr uint64_t CHANGE_EVENT_INTERVAL_US{1'000'000};
+
 constexpr uint32_t NO_AXIS{0xFFU};
 
 uint32_t packAxis(const std::optional<AxisId>& axis)
@@ -125,10 +128,19 @@ LogLevel levelOf(EventKind kind)
   return LogLevel::INFO;
 }
 
+void addSuppressed(TextBuilder& text, const EventRecord_t& record)
+{
+  if (record.count > 0)
+  {
+    text.add(" (").add(record.count).add(" changes suppressed)");
+  }
+}
+
 void addLimit(TextBuilder& text, const EventRecord_t& record)
 {
   text.add(record.axis.has_value() ? axisName(*record.axis) : std::string_view{"?"})
       .add(record.high ? " high" : " low");
+  addSuppressed(text, record);
 }
 
 void eventText(TextBuilder& text, const EventRecord_t& record)
@@ -158,9 +170,11 @@ void eventText(TextBuilder& text, const EventRecord_t& record)
     break;
   case EventKind::IMU_IMPLAUSIBLE:
     text.add("IMU implausible");
+    addSuppressed(text, record);
     break;
   case EventKind::IMU_PLAUSIBLE:
     text.add("IMU plausible");
+    addSuppressed(text, record);
     break;
   case EventKind::OVERRUNS:
     text.add("control overruns: ").add(record.count).add(" total");
@@ -257,6 +271,31 @@ uint32_t EventRing::dropped() const
   return m_dropped.load(std::memory_order_relaxed);
 }
 
+std::optional<uint32_t> TickEventDetector::gateDue(ChangeGate_t& gate, uint64_t nowUs, bool value)
+{
+  if (value != gate.raw)
+  {
+    gate.raw = value;
+    ++gate.suppressed; // every change counts; an event reports all but its own
+  }
+  if (value == gate.reported)
+  {
+    // Back to the reported value: nothing to report; the changes stay counted for the next event.
+    return std::nullopt;
+  }
+  if (gate.seen && nowUs - gate.lastUs < CHANGE_EVENT_INTERVAL_US)
+  {
+    return std::nullopt; // held until the window ends, then the settled state is reported
+  }
+  const uint32_t suppressed{gate.suppressed > 0 ? gate.suppressed - 1
+                                                : 0}; // the reported change is not suppressed
+  gate.suppressed = 0;
+  gate.reported = value;
+  gate.seen = true;
+  gate.lastUs = nowUs;
+  return suppressed;
+}
+
 void TickEventDetector::observe(const ControlSnapshot_t& snapshot)
 {
   const uint64_t nowUs{snapshot.nowUs};
@@ -269,6 +308,15 @@ void TickEventDetector::observe(const ControlSnapshot_t& snapshot)
     m_ring.push({.nowUs = nowUs, .kind = EventKind::MODE_CHANGED, .mode = mode});
     m_seen = true;
     m_overrunsLogged = snapshot.overruns;
+    for (std::size_t i{}; i < AXIS_COUNT; ++i)
+    {
+      m_gates.at(i * 2) = {.raw = snapshot.axes.at(i).limitLow,
+                           .reported = snapshot.axes.at(i).limitLow};
+      m_gates.at((i * 2) + 1) = {.raw = snapshot.axes.at(i).limitHigh,
+                                 .reported = snapshot.axes.at(i).limitHigh};
+    }
+    m_gates.at(GATE_COUNT - 1) = {.raw = snapshot.imu.plausible,
+                                  .reported = snapshot.imu.plausible};
   }
   else
   {
@@ -295,20 +343,26 @@ void TickEventDetector::observe(const ControlSnapshot_t& snapshot)
       const std::array<bool, 2> now{snapshot.axes.at(i).limitLow, snapshot.axes.at(i).limitHigh};
       for (std::size_t side{}; side < 2; ++side)
       {
-        if (now.at(side) != m_limits.at(i).at(side))
+        ChangeGate_t& gate{m_gates.at((i * 2) + side)};
+        if (const auto suppressed{gateDue(gate, nowUs, now.at(side))})
         {
           m_ring.push({.nowUs = nowUs,
                        .kind = now.at(side) ? EventKind::LIMIT_HIT : EventKind::LIMIT_RELEASED,
                        .axis = static_cast<AxisId>(i),
-                       .high = side == 1});
+                       .high = side == 1,
+                       .count = *suppressed});
         }
       }
     }
-    if (snapshot.imu.plausible != m_imuPlausible)
     {
-      m_ring.push(
-          {.nowUs = nowUs,
-           .kind = snapshot.imu.plausible ? EventKind::IMU_PLAUSIBLE : EventKind::IMU_IMPLAUSIBLE});
+      ChangeGate_t& gate{m_gates.at(GATE_COUNT - 1)};
+      if (const auto suppressed{gateDue(gate, nowUs, snapshot.imu.plausible)})
+      {
+        m_ring.push(
+            {.nowUs = nowUs,
+             .kind = snapshot.imu.plausible ? EventKind::IMU_PLAUSIBLE : EventKind::IMU_IMPLAUSIBLE,
+             .count = *suppressed});
+      }
     }
     if (snapshot.overruns > m_overrunsLogged &&
         (!m_overrunEventSeen || nowUs - m_lastOverrunEventUs >= OVERRUN_EVENT_INTERVAL_US))
@@ -322,11 +376,6 @@ void TickEventDetector::observe(const ControlSnapshot_t& snapshot)
 
   m_mode = mode;
   m_fault = fault;
-  for (std::size_t i{}; i < AXIS_COUNT; ++i)
-  {
-    m_limits.at(i) = {snapshot.axes.at(i).limitLow, snapshot.axes.at(i).limitHigh};
-  }
-  m_imuPlausible = snapshot.imu.plausible;
 }
 
 void NetworkEventDetector::observe(uint64_t nowUs, LinkState link,

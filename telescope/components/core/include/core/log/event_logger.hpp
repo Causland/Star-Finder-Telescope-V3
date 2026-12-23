@@ -116,14 +116,25 @@ public:
 
 private:
   EventRing m_ring;
-  bool m_seen{};                                          ///< A snapshot has been observed.
-  Mode m_mode{Mode::HOLD};                                ///< Mode of the previous snapshot.
-  std::optional<FaultReason_t> m_fault;                   ///< Fault of the previous snapshot.
-  std::array<std::array<bool, 2>, AXIS_COUNT> m_limits{}; ///< Previous [low, high] per axis.
-  bool m_imuPlausible{};                                  ///< Previous plausibility.
-  uint32_t m_overrunsLogged{};                            ///< Overruns already recorded.
-  uint64_t m_lastOverrunEventUs{};                        ///< Time of the last overrun record.
-  bool m_overrunEventSeen{};                              ///< An overrun was recorded.
+  bool m_seen{};                        ///< A snapshot has been observed.
+  Mode m_mode{Mode::HOLD};              ///< Mode of the previous snapshot.
+  std::optional<FaultReason_t> m_fault; ///< Fault of the previous snapshot.
+  /// Rate limiter for one flapping input (a limit switch side or IMU plausibility).
+  struct ChangeGate_t
+  {
+    bool raw{};            ///< Value in the previous snapshot.
+    bool reported{};       ///< Value the last event reported.
+    bool seen{};           ///< An event was recorded.
+    uint64_t lastUs{};     ///< Time of the last event.
+    uint32_t suppressed{}; ///< Changes since the last event.
+  };
+  static constexpr std::size_t GATE_COUNT{(AXIS_COUNT * 2) + 1}; ///< Limits, then IMU.
+  std::array<ChangeGate_t, GATE_COUNT> m_gates{};
+  /// Update a gate; return the changes it suppressed when an event for `value` is due now.
+  static std::optional<uint32_t> gateDue(ChangeGate_t& gate, uint64_t nowUs, bool value);
+  uint32_t m_overrunsLogged{};     ///< Overruns already recorded.
+  uint64_t m_lastOverrunEventUs{}; ///< Time of the last overrun record.
+  bool m_overrunEventSeen{};       ///< An overrun was recorded.
 };
 
 /// Detects link, GPS and boot-config events, on the network task.
