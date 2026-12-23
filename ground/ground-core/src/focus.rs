@@ -2,13 +2,8 @@
 //! from telemetry. Camera autofocus will build on this.
 
 use crate::session::{Session, SessionError};
-use starfinder_proto::{AxisState, focus};
+use starfinder_proto::{AxisState, Telemetry, focus};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
-
-/// How long after a go-to telemetry may still lack its setpoint: the sample in flight was
-/// taken before the telescope saw the command. Covers a few periods at the default rate.
-const SETPOINT_LAG: Duration = Duration::from_millis(500);
 
 /// A focus limit switch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,14 +41,25 @@ struct State {
     target: Option<f64>,
     /// The focus epoch last seen; a change means the angle jumped.
     epoch: Option<u32>,
-    /// When the target was sent.
-    sent: Option<Instant>,
+    /// The `telescope_time_us` of the reply that accepted the target's go-to. Telemetry
+    /// stamped earlier was sampled before the telescope took the command.
+    accepted_at_us: Option<u64>,
+    /// Bumped whenever the target is cancelled, so a go-to still in flight does not bring
+    /// it back.
+    generation: u64,
 }
 
 impl State {
-    /// A go-to sent so recently that telemetry may not show its setpoint yet.
-    fn in_flight(&self) -> bool {
-        self.sent.is_some_and(|sent| sent.elapsed() < SETPOINT_LAG)
+    fn cancel(&mut self) {
+        self.target = None;
+        self.accepted_at_us = None;
+        self.generation += 1;
+    }
+
+    /// Whether the sample predates the last accepted go-to, so it says nothing about it.
+    fn is_stale(&self, telemetry: &Telemetry) -> bool {
+        self.accepted_at_us
+            .is_some_and(|accepted| telemetry.telescope_time_us < accepted)
     }
 }
 
@@ -87,28 +93,48 @@ impl Focuser {
     }
 
     /// Call on every telemetry sample: drops the target when the move has ended, a limit
-    /// switch is active or the focus epoch changed.
-    pub fn observe(&self, focus: Option<&AxisState>) {
-        let Some(focus) = focus else { return };
+    /// switch is active or the focus epoch changed. A sample older than the last accepted
+    /// go-to cannot show that move ended, so it drops nothing but an epoch change.
+    pub fn observe(&self, telemetry: Option<&Telemetry>) {
+        let Some(telemetry) = telemetry else { return };
+        let Some(focus) = telemetry.focus.as_ref() else {
+            return;
+        };
         let mut state = self.state();
         let epoch_changed = state.epoch.is_some_and(|epoch| epoch != focus.epoch);
         state.epoch = Some(focus.epoch);
-        let ended = focus.setpoint_deg.is_none() && !state.in_flight();
-        if epoch_changed || ended || active_limit(focus).is_some() {
-            state.target = None;
+        let ended = !state.is_stale(telemetry)
+            && (focus.setpoint_deg.is_none() || active_limit(focus).is_some());
+        if epoch_changed || ended {
+            state.cancel();
         }
     }
 
-    /// Drops the target and the epoch, after a reboot or on a new session.
+    /// Drops the target, the epoch and the reply time, after a reboot or on a new session
+    /// (the telescope's clock restarts).
     pub fn forget(&self) {
-        *self.state() = State::default();
+        let mut state = self.state();
+        state.cancel();
+        state.epoch = None;
     }
 
     /// Moves focus `step_deg` on (negative = in): from the target while a move is active,
-    /// else from the measured angle. Returns the new target.
-    pub async fn nudge(&self, step_deg: f64, focus: Option<&AxisState>) -> Result<f64, FocusError> {
-        let focus = focus.ok_or(FocusError::NoTelemetry)?;
-        let limit = active_limit(focus);
+    /// else from the measured angle. Returns the new target. Callers must not overlap
+    /// nudges (two would read the same base); coalesce them instead.
+    pub async fn nudge(
+        &self,
+        step_deg: f64,
+        telemetry: Option<&Telemetry>,
+    ) -> Result<f64, FocusError> {
+        let telemetry = telemetry.ok_or(FocusError::NoTelemetry)?;
+        let focus = telemetry.focus.as_ref().ok_or(FocusError::NoTelemetry)?;
+        let (held, stale) = {
+            let state = self.state();
+            (state.target, state.is_stale(telemetry))
+        };
+        // A stale sample's limit flags and setpoint predate the last go-to; the held
+        // target is then the truth.
+        let limit = if stale { None } else { active_limit(focus) };
         match limit {
             Some(FocusLimit::High) if step_deg > 0.0 => {
                 return Err(FocusError::AtLimit(FocusLimit::High));
@@ -118,38 +144,36 @@ impl Focuser {
             }
             _ => {}
         }
-        let held = {
-            let state = self.state();
-            state
-                .target
-                .filter(|_| focus.setpoint_deg.is_some() || state.in_flight())
-        };
         let base = match held {
-            Some(target) if limit.is_none() => target,
+            Some(target) if stale || (focus.setpoint_deg.is_some() && limit.is_none()) => target,
             _ => f64::from(focus.angle_deg),
         };
         let target = base + step_deg;
-        self.state().epoch = Some(focus.epoch);
         self.move_to(target).await?;
         Ok(target)
     }
 
-    /// Goes to `angle_deg` and holds it as the target.
+    /// Goes to `angle_deg` and holds it as the target. A failure other than a refusal
+    /// keeps the old target: the go-to may have landed.
     pub async fn move_to(&self, angle_deg: f64) -> Result<(), FocusError> {
+        let generation = self.state().generation;
         match self
             .session
             .focus(focus::Move::GoToDeg(angle_deg as f32))
             .await
         {
-            Ok(()) => {
+            Ok(accepted_at_us) => {
                 let mut state = self.state();
-                state.target = Some(angle_deg);
-                state.sent = Some(Instant::now());
+                // A stop or refusal while the go-to was in flight cancelled it.
+                if state.generation == generation {
+                    state.target = Some(angle_deg);
+                    state.accepted_at_us = Some(accepted_at_us);
+                }
                 Ok(())
             }
             Err(error) => {
                 if matches!(error, SessionError::Rejected { .. }) {
-                    self.state().target = None;
+                    self.state().cancel();
                 }
                 Err(map_error(error))
             }
@@ -158,22 +182,29 @@ impl Focuser {
 
     /// Stops focus where it is (a jog of 0°) and drops the target.
     pub async fn stop(&self) -> Result<(), FocusError> {
-        self.state().target = None;
+        self.state().cancel();
         self.session
             .focus(focus::Move::JogDeg(0.0))
             .await
+            .map(|_| ())
             .map_err(map_error)
     }
 
-    pub fn status(&self, focus: Option<&AxisState>) -> FocusStatus {
-        let Some(focus) = focus else {
+    pub fn status(&self, telemetry: Option<&Telemetry>) -> FocusStatus {
+        let Some(telemetry) = telemetry else {
             return FocusStatus::default();
         };
-        let moving = focus.setpoint_deg.is_some();
+        let Some(focus) = telemetry.focus.as_ref() else {
+            return FocusStatus::default();
+        };
+        let state = self.state();
+        // A sample from before the go-to cannot show it yet: the held target is moving.
+        let pending = state.is_stale(telemetry) && state.target.is_some();
+        let moving = focus.setpoint_deg.is_some() || pending;
         FocusStatus {
             angle_deg: Some(f64::from(focus.angle_deg)),
             target_deg: if moving {
-                self.state().target.or(focus.setpoint_deg.map(f64::from))
+                state.target.or(focus.setpoint_deg.map(f64::from))
             } else {
                 None
             },
@@ -208,6 +239,19 @@ mod tests {
         AxisState {
             angle_deg,
             feedback_ok: true,
+            ..Default::default()
+        }
+    }
+
+    /// A sample stamped after every reply the fake sends.
+    fn fresh(focus: AxisState) -> Telemetry {
+        at(u64::MAX, focus)
+    }
+
+    fn at(telescope_time_us: u64, focus: AxisState) -> Telemetry {
+        Telemetry {
+            telescope_time_us,
+            focus: Some(focus),
             ..Default::default()
         }
     }
@@ -248,7 +292,7 @@ mod tests {
     async fn nudge_from_idle_starts_at_the_measured_angle() {
         let (focuser, mut fake) = setup().await;
         let state = axis(12.0);
-        let (result, command) = exchange(&mut fake, focuser.nudge(2.0, Some(&state))).await;
+        let (result, command) = exchange(&mut fake, focuser.nudge(2.0, Some(&fresh(state)))).await;
         assert_eq!(result.unwrap(), 14.0);
         assert_eq!(command, go_to(14.0));
         assert!(focuser.holds_target());
@@ -257,18 +301,20 @@ mod tests {
     #[tokio::test]
     async fn quick_nudges_add_up_from_the_target() {
         let (focuser, mut fake) = setup().await;
-        let (first, command) = exchange(&mut fake, focuser.nudge(2.0, Some(&axis(12.0)))).await;
+        let (first, command) =
+            exchange(&mut fake, focuser.nudge(2.0, Some(&fresh(axis(12.0))))).await;
         assert_eq!((first.unwrap(), command), (14.0, go_to(14.0)));
         // The measured angle lags; the setpoint shows the move is active.
         let lagging = moving(12.5, 14.0);
-        let (second, command) = exchange(&mut fake, focuser.nudge(2.0, Some(&lagging))).await;
+        let (second, command) =
+            exchange(&mut fake, focuser.nudge(2.0, Some(&fresh(lagging)))).await;
         assert_eq!((second.unwrap(), command), (16.0, go_to(16.0)));
     }
 
     #[tokio::test]
     async fn stop_sends_a_zero_jog_and_clears_the_target() {
         let (focuser, mut fake) = setup().await;
-        exchange(&mut fake, focuser.nudge(2.0, Some(&axis(0.0))))
+        exchange(&mut fake, focuser.nudge(2.0, Some(&fresh(axis(0.0)))))
             .await
             .0
             .unwrap();
@@ -286,7 +332,7 @@ mod tests {
 
     async fn held_target() -> (Focuser, Fake) {
         let (focuser, mut fake) = setup().await;
-        exchange(&mut fake, focuser.nudge(2.0, Some(&axis(0.0))))
+        exchange(&mut fake, focuser.nudge(2.0, Some(&fresh(axis(0.0)))))
             .await
             .0
             .unwrap();
@@ -294,60 +340,107 @@ mod tests {
         (focuser, fake)
     }
 
-    /// Pretends the go-to went out long ago.
-    fn age_the_send(focuser: &Focuser) {
-        focuser.state().sent = Instant::now().checked_sub(2 * SETPOINT_LAG);
+    /// A sample from before any reply the fake sends.
+    fn stale(focus: AxisState) -> Telemetry {
+        at(0, focus)
     }
 
     #[tokio::test]
     async fn the_end_of_a_move_drops_the_target() {
         let (focuser, _fake) = held_target().await;
-        // Telemetry taken before the telescope saw the go-to proves nothing.
-        focuser.observe(Some(&axis(0.0)));
+        focuser.observe(Some(&fresh(moving(1.0, 2.0))));
         assert!(focuser.holds_target());
-        age_the_send(&focuser);
-        focuser.observe(Some(&moving(1.0, 2.0)));
-        assert!(focuser.holds_target());
-        focuser.observe(Some(&axis(2.0)));
+        focuser.observe(Some(&fresh(axis(2.0))));
         assert!(!focuser.holds_target());
     }
 
     #[tokio::test]
-    async fn a_nudge_right_after_a_nudge_adds_up_before_telemetry_shows_the_move() {
+    async fn a_sample_older_than_the_go_to_cannot_end_the_move() {
         let (focuser, mut fake) = setup().await;
         let idle = axis(12.0);
-        exchange(&mut fake, focuser.nudge(2.0, Some(&idle)))
+        exchange(&mut fake, focuser.nudge(2.0, Some(&fresh(idle))))
             .await
             .0
             .unwrap();
-        focuser.observe(Some(&idle));
-        let (second, command) = exchange(&mut fake, focuser.nudge(2.0, Some(&idle))).await;
+        // Sampled before the telescope took the command: no setpoint yet, and says nothing.
+        focuser.observe(Some(&stale(idle)));
+        assert!(focuser.holds_target());
+        let (second, command) = exchange(&mut fake, focuser.nudge(2.0, Some(&stale(idle)))).await;
         assert_eq!((second.unwrap(), command), (16.0, go_to(16.0)));
-        // Later, an idle sample is the end of the move and the next nudge starts afresh.
-        age_the_send(&focuser);
-        let (third, command) = exchange(&mut fake, focuser.nudge(2.0, Some(&idle))).await;
+        // A newer sample without a setpoint is the end of the move.
+        focuser.observe(Some(&fresh(idle)));
+        assert!(!focuser.holds_target());
+        let (third, command) = exchange(&mut fake, focuser.nudge(2.0, Some(&fresh(idle)))).await;
         assert_eq!((third.unwrap(), command), (14.0, go_to(14.0)));
+    }
+
+    #[tokio::test]
+    async fn a_stale_limit_does_not_drop_a_back_off_target() {
+        let (focuser, mut fake) = setup().await;
+        let at_switch = AxisState {
+            limit_high: true,
+            ..axis(190.0)
+        };
+        exchange(&mut fake, focuser.nudge(-2.0, Some(&fresh(at_switch))))
+            .await
+            .0
+            .unwrap();
+        focuser.observe(Some(&stale(at_switch)));
+        assert!(focuser.holds_target());
+        let (second, command) =
+            exchange(&mut fake, focuser.nudge(-2.0, Some(&stale(at_switch)))).await;
+        assert_eq!((second.unwrap(), command), (186.0, go_to(186.0)));
+        focuser.observe(Some(&fresh(at_switch)));
+        assert!(!focuser.holds_target());
+    }
+
+    #[tokio::test]
+    async fn a_stop_during_a_nudge_in_flight_is_not_undone() {
+        let (focuser, mut fake) = setup().await;
+        let sample = fresh(axis(12.0));
+        let nudge = focuser.nudge(2.0, Some(&sample));
+        let stop = async {
+            let stopper = focuser.clone();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            stopper.stop().await
+        };
+        let answer = async {
+            assert_eq!(fake.next_command().await, go_to(14.0));
+            // The stop is queued behind the go-to; answer both.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            fake.accept().await;
+            fake.next_command().await;
+            fake.accept().await;
+        };
+        let (nudged, stopped, ()) = tokio::join!(nudge, stop, answer);
+        nudged.unwrap();
+        stopped.unwrap();
+        assert!(!focuser.holds_target());
+        let (next, command) =
+            exchange(&mut fake, focuser.nudge(2.0, Some(&fresh(axis(12.0))))).await;
+        assert_eq!((next.unwrap(), command), (14.0, go_to(14.0)));
     }
 
     #[tokio::test]
     async fn a_limit_drops_the_target() {
         let (focuser, _fake) = held_target().await;
-        focuser.observe(Some(&AxisState {
+        focuser.observe(Some(&fresh(AxisState {
             limit_high: true,
             ..moving(190.0, 200.0)
-        }));
+        })));
         assert!(!focuser.holds_target());
     }
 
     #[tokio::test]
     async fn an_epoch_change_drops_the_target() {
         let (focuser, _fake) = held_target().await;
-        focuser.observe(Some(&moving(1.0, 2.0)));
+        focuser.observe(Some(&fresh(moving(1.0, 2.0))));
         assert!(focuser.holds_target());
-        focuser.observe(Some(&AxisState {
+        // Even a stale sample shows the angle jumped.
+        focuser.observe(Some(&stale(AxisState {
             epoch: 1,
             ..moving(1.0, 2.0)
-        }));
+        })));
         assert!(!focuser.holds_target());
     }
 
@@ -366,18 +459,18 @@ mod tests {
             ..axis(190.0)
         };
         assert!(matches!(
-            focuser.nudge(2.0, Some(&state)).await,
+            focuser.nudge(2.0, Some(&fresh(state))).await,
             Err(FocusError::AtLimit(FocusLimit::High))
         ));
         fake.expect_no_command(Duration::from_millis(100)).await;
-        let (back, command) = exchange(&mut fake, focuser.nudge(-2.0, Some(&state))).await;
+        let (back, command) = exchange(&mut fake, focuser.nudge(-2.0, Some(&fresh(state)))).await;
         assert_eq!((back.unwrap(), command), (188.0, go_to(188.0)));
         let low = AxisState {
             limit_low: true,
             ..axis(-190.0)
         };
         assert!(matches!(
-            focuser.nudge(-2.0, Some(&low)).await,
+            focuser.nudge(-2.0, Some(&fresh(low))).await,
             Err(FocusError::AtLimit(FocusLimit::Low))
         ));
     }
@@ -398,8 +491,8 @@ mod tests {
             fake.next_command().await;
             fake.reject(RejectReason::WrongMode).await;
         };
-        let state = moving(1.0, 2.0);
-        let (result, ()) = tokio::join!(focuser.nudge(2.0, Some(&state)), refuse);
+        let sample = fresh(moving(1.0, 2.0));
+        let (result, ()) = tokio::join!(focuser.nudge(2.0, Some(&sample)), refuse);
         assert!(matches!(result, Err(FocusError::Refused { .. })));
         assert!(!focuser.holds_target());
     }
@@ -419,7 +512,7 @@ mod tests {
             ..moving(1.0, 2.0)
         };
         assert_eq!(
-            focuser.status(Some(&state)),
+            focuser.status(Some(&fresh(state))),
             FocusStatus {
                 angle_deg: Some(1.0),
                 target_deg: Some(2.0),
@@ -428,7 +521,7 @@ mod tests {
                 feedback_ok: true,
             }
         );
-        let idle = focuser.status(Some(&axis(5.0)));
+        let idle = focuser.status(Some(&fresh(axis(5.0))));
         assert!(!idle.moving && idle.target_deg.is_none() && idle.limit.is_none());
     }
 }

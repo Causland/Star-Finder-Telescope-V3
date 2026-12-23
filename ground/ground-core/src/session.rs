@@ -410,14 +410,18 @@ impl Session {
             .await
     }
 
-    /// Sends one `Focus` command (a go-to or a jog of the focus axis).
-    pub async fn focus(&self, move_: focus::Move) -> Result<(), SessionError> {
+    /// Sends one `Focus` command (a go-to or a jog of the focus axis). Returns the reply's
+    /// `telescope_time_us`: the control tick that took the command, so telemetry stamped
+    /// earlier does not show its effect yet.
+    pub async fn focus(&self, move_: focus::Move) -> Result<u64, SessionError> {
         let response = self
             .request(request::Command::Focus(Focus {
                 r#move: Some(move_),
             }))
             .await?;
-        expect_accepted(response)
+        let accepted_at_us = response.telescope_time_us;
+        expect_accepted(response)?;
+        Ok(accepted_at_us)
     }
 
     async fn manual(&self, r#move: manual_move::Move) -> Result<(), SessionError> {
