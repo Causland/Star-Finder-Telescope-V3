@@ -2565,6 +2565,26 @@ mod logs {
     }
 
     #[tokio::test]
+    async fn a_busy_log_port_warns_once_and_commands_still_work() {
+        let held = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let busy = held.local_addr().unwrap().port();
+        let (controller, mut fake, port) = connected_with(config_on(busy)).await;
+        send_telemetry_to(port, hold(1_000_000)).await;
+        wait_snapshot(&controller, |s| s.telemetry.is_some()).await;
+        controller.send(Intent::Stop);
+        assert!(is_abort(&next(&mut fake).await));
+        fake.accept().await;
+        let snapshot = wait_snapshot(&controller, |s| logged(s, LogKind::Command)).await;
+        let warnings: Vec<_> = snapshot
+            .log
+            .iter()
+            .filter(|e| e.kind == LogKind::Warning && e.text.contains("telescope logs off"))
+            .collect();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].text.contains(&busy.to_string()));
+    }
+
+    #[tokio::test]
     async fn resubscribes_on_a_new_session() {
         let log_port = free_udp_port();
         let controller = spawn_with(config_on(log_port));

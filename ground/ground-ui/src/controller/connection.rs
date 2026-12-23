@@ -224,6 +224,10 @@ impl Controller {
                     LogKind::Info,
                     format!("connected to {telescope}, firmware {firmware}"),
                 );
+                let log_bind_error = session.state().borrow().log_bind_error.clone();
+                if let Some(reason) = log_bind_error {
+                    self.log(LogKind::Warning, format!("telescope logs off: {reason}"));
+                }
                 self.connection = ConnectionView::Connected { telescope };
                 self.telescope = Some(telescope);
                 self.reconnects_seen = 0;

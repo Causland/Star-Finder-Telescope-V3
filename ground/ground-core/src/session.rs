@@ -1,5 +1,5 @@
 //! The session with the telescope: one command link over TCP, idle pings, time sync and
-//! telemetry, published as `SessionState` on a `watch` channel.
+//! telemetry and log lines, published as `SessionState` on a `watch` channel.
 
 use crate::command_task::{CommandTask, Envelope};
 use crate::framing::FrameError;
@@ -129,6 +129,8 @@ pub struct SessionState {
     pub telemetry_out_of_order: u64,
     /// Log datagrams that did not decode.
     pub log_decode_errors: u64,
+    /// Why the log socket could not be bound: the session runs without log lines.
+    pub log_bind_error: Option<String>,
     /// Times the link was lost and recovered.
     pub reconnects: u32,
     pub last_reconnect: Option<Reconnect>,
@@ -148,6 +150,7 @@ impl SessionState {
             telemetry_receive_errors: 0,
             telemetry_out_of_order: 0,
             log_decode_errors: 0,
+            log_bind_error: None,
             reconnects: 0,
             last_reconnect: None,
         }
@@ -258,8 +261,9 @@ pub const TELEMETRY_SAMPLES_CAPACITY: usize = 1024;
 pub const LOG_LINES_CAPACITY: usize = 1024;
 
 impl Session {
-    /// Binds telemetry and logs, connects, and exchanges Hello. A bind failure makes no
-    /// TCP connection.
+    /// Binds telemetry and logs, connects, and exchanges Hello. A telemetry bind failure
+    /// makes no TCP connection. A log bind failure on `LogBind::Addr` does not: the session
+    /// runs without log lines and `SessionState::log_bind_error` says why.
     pub async fn connect(config: SessionConfig) -> Result<Session, SessionError> {
         let telemetry_socket = match config.telemetry {
             TelemetryBind::Addr(addr) => UdpSocket::bind(addr).await.map_err(|error| {
@@ -273,16 +277,25 @@ impl Session {
                 UdpSocket::from_std(socket)?
             }
         };
-        let log_socket = match config.logs {
-            LogBind::Addr(addr) => UdpSocket::bind(addr).await.map_err(|error| {
-                std::io::Error::new(
-                    error.kind(),
-                    format!("cannot bind the log socket {addr}: {error}"),
-                )
-            })?,
+        // A busy log port must not make the telescope uncommandable: the session runs
+        // without log lines and says why. A socket the caller passed in stays strict.
+        let (log_socket, log_addr, log_bind_error) = match config.logs {
+            LogBind::Addr(addr) => match UdpSocket::bind(addr).await {
+                Ok(socket) => {
+                    let bound = socket.local_addr()?;
+                    (Some(socket), bound, None)
+                }
+                Err(error) => (
+                    None,
+                    addr,
+                    Some(format!("cannot bind the log socket {addr}: {error}")),
+                ),
+            },
             LogBind::Socket(socket) => {
                 socket.set_nonblocking(true)?;
-                UdpSocket::from_std(socket)?
+                let socket = UdpSocket::from_std(socket)?;
+                let bound = socket.local_addr()?;
+                (Some(socket), bound, None)
             }
         };
         let stream =
@@ -322,15 +335,19 @@ impl Session {
         task.stop_on_close(telemetry);
 
         // Like telemetry, one log task for the session's life: a redial changes nothing.
-        let log_addr = log_socket.local_addr()?;
+        // Without a socket there is no task; the channel stays valid and never sends.
         let (logs, _) = broadcast::channel(LOG_LINES_CAPACITY);
-        let log = log_task::spawn(
-            log_socket,
-            config.telescope.ip(),
-            task.state().clone(),
-            logs.clone(),
-        );
-        task.stop_on_close(log);
+        if let Some(log_socket) = log_socket {
+            let log = log_task::spawn(
+                log_socket,
+                config.telescope.ip(),
+                task.state().clone(),
+                logs.clone(),
+            );
+            task.stop_on_close(log);
+        }
+        task.state()
+            .send_modify(|state| state.log_bind_error = log_bind_error);
 
         let (commands, receiver) = mpsc::channel(COMMAND_QUEUE);
         let shutdown = Arc::new(Notify::new());
@@ -479,9 +496,9 @@ impl Session {
     }
 
     /// Closes the link for every clone and waits for the command task to finish; the
-    /// telemetry and log sockets are free when this returns. Dropping the last clone also closes the
-    /// session, but without waiting: to reconnect on the same telemetry port, `close()`
-    /// first. A running track holds a clone (see `Session::track`), so dropping every
+    /// telemetry and log sockets are free when this returns. Dropping the last clone also
+    /// closes the session, but without waiting: to reconnect on the same telemetry or log
+    /// port, `close()` first. A running track holds a clone (see `Session::track`), so dropping every
     /// other handle does not close the session while it runs; `close()` does, at once,
     /// and the track ends as `LinkClosed`.
     pub async fn close(self) {
@@ -657,6 +674,36 @@ mod tests {
         assert_eq!(received.text, "while down");
         session.close().await;
         std::net::UdpSocket::bind(("127.0.0.1", port)).expect("log port freed by close");
+    }
+
+    #[tokio::test]
+    async fn a_busy_log_port_does_not_stop_the_session() {
+        let held = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let busy = held.local_addr().unwrap();
+        let (session, mut fake, _) = connect_fake(
+            |telescope| SessionConfig {
+                logs: LogBind::Addr(busy),
+                ..test_config(telescope)
+            },
+            1,
+        )
+        .await;
+        let session = session.expect("connects without the log port");
+        let reason = session.state().borrow().log_bind_error.clone();
+        let reason = reason.expect("the reason is recorded");
+        assert!(reason.contains(&busy.to_string()), "{reason}");
+        // Lines never come, but the subscription is valid and commands work.
+        let _lines = session.log_lines();
+        let stop = tokio::spawn({
+            let session = session.clone();
+            async move { session.manual_stop().await }
+        });
+        assert!(fake.read_request().await.is_some());
+        fake.accept().await;
+        stop.await.unwrap().unwrap();
+        // A bound log port records no error.
+        let (healthy, _fake) = connected().await;
+        assert_eq!(healthy.state().borrow().log_bind_error, None);
     }
 
     #[tokio::test]
