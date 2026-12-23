@@ -3,14 +3,17 @@
 mod common;
 
 use common::{SimOptions, SimProcess, wait_for};
+use ground_core::config_fields::{Value, partial_config};
 use ground_core::session::{
     LinkState, LogBind, Session, SessionConfig, SessionError, SessionState, TelemetryBind,
 };
 use ground_core::test_support::local_logs;
 use ground_core::test_support::relay::Relay;
 use starfinder_proto::{
-    ClearFault, Mode, Ping, RejectReason, SetTelemetryRate, Telemetry, request,
+    ClearFault, Config, ConfigGet, ConfigReset, ConfigSave, ConfigSet, ConfigSetReply, Mode, Ping,
+    RejectReason, Response, SetTelemetryRate, Telemetry, request, response,
 };
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 async fn start() -> (SimProcess, Session) {
@@ -348,4 +351,127 @@ async fn telescope_log_line_arrives() {
     .expect("no mode event line within 1 s");
     assert!(!found.truncated);
     session.close().await;
+}
+
+async fn config_get(session: &Session) -> Config {
+    let response = session
+        .request(request::Command::ConfigGet(ConfigGet {}))
+        .await
+        .expect("ConfigGet");
+    let Some(response::Result::ConfigGet(reply)) = response.result else {
+        panic!("not a ConfigGetReply: {response:?}");
+    };
+    reply.config.expect("config in the reply")
+}
+
+async fn config_set(
+    session: &Session,
+    edits: &[(&'static str, Value)],
+) -> Result<Response, SessionError> {
+    let config = partial_config(&BTreeMap::from_iter(edits.iter().copied()));
+    session
+        .request(request::Command::ConfigSet(ConfigSet {
+            config: Some(config),
+        }))
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn config_set_and_save_survive_a_restart() {
+    let (mut sim, telemetry) = SimProcess::start();
+    let telemetry_port = telemetry.local_addr().unwrap().port();
+    let relay = Relay::start(sim.command).await;
+    let session = Session::connect(SessionConfig {
+        telescope: relay.addr(),
+        telemetry: TelemetryBind::Socket(telemetry),
+        logs: local_logs(),
+        ..SessionConfig::default()
+    })
+    .await
+    .expect("connect through the relay");
+
+    let kp = config_get(&session)
+        .await
+        .az
+        .unwrap()
+        .pid
+        .unwrap()
+        .kp
+        .unwrap()
+        + 0.1;
+    let response = config_set(
+        &session,
+        &[
+            ("az.pid.kp", Value::F64(kp)),
+            ("network.telemetry_rate_hz", Value::F32(5.0)),
+        ],
+    )
+    .await
+    .expect("ConfigSet");
+    assert_eq!(
+        response.result,
+        Some(response::Result::ConfigSet(ConfigSetReply {
+            reboot_required: true
+        }))
+    );
+    let check = |c: &Config| {
+        assert_eq!(c.az.as_ref().unwrap().pid.as_ref().unwrap().kp, Some(kp));
+        assert_eq!(c.network.as_ref().unwrap().telemetry_rate_hz, Some(5.0));
+    };
+    check(&config_get(&session).await);
+    let saved = session
+        .request(request::Command::ConfigSave(ConfigSave {}))
+        .await
+        .expect("ConfigSave");
+    assert!(
+        matches!(saved.result, Some(response::Result::Accepted(_))),
+        "{saved:?}"
+    );
+
+    relay.refuse(true);
+    sim.kill();
+    relay.sever();
+    wait_for(&mut session.state(), Duration::from_secs(5), |s| {
+        matches!(s.link, LinkState::Reconnecting { .. })
+    })
+    .await;
+    let restarted = SimProcess::restart_to(SimOptions {
+        settings: sim.stored_settings(),
+        telemetry_port: Some(telemetry_port),
+        ..SimOptions::default()
+    });
+    relay.set_upstream(restarted.command);
+    relay.refuse(false);
+    wait_for(&mut session.state(), Duration::from_secs(10), |s| {
+        s.link == LinkState::Connected
+    })
+    .await;
+    check(&config_get(&session).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn config_reset_restores_the_defaults() {
+    let (_sim, session) = start().await;
+    let before = config_get(&session).await;
+    let kp = before.az.unwrap().pid.unwrap().kp.unwrap() + 0.1;
+    config_set(&session, &[("az.pid.kp", Value::F64(kp))])
+        .await
+        .expect("ConfigSet");
+    assert_ne!(config_get(&session).await, before);
+    session
+        .request(request::Command::ConfigReset(ConfigReset {}))
+        .await
+        .expect("ConfigReset");
+    assert_eq!(config_get(&session).await, before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn config_set_out_of_bounds_names_the_field() {
+    let (_sim, session) = start().await;
+    let result = config_set(&session, &[("az.output.center_us", Value::U32(5000))]).await;
+    let Err(SessionError::Rejected { reason, detail }) = result else {
+        panic!("expected a rejection: {result:?}");
+    };
+    assert_eq!(reason, RejectReason::ConfigInvalid);
+    assert_eq!(detail, "az.output.center_us");
 }

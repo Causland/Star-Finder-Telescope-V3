@@ -228,6 +228,12 @@ impl SimProcess {
         *self.truth.latest.lock().unwrap()
     }
 
+    /// The bytes of the simulator's settings file, as `ConfigSave` left them; none if absent.
+    #[allow(dead_code)] // Only the config tests use it.
+    pub fn stored_settings(&self) -> Option<Vec<u8>> {
+        std::fs::read(self._files.path().join("settings.bin")).ok()
+    }
+
     pub fn kill(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();

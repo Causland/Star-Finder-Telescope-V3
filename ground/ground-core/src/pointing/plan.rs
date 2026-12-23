@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime};
 use ephemeris::{Ephemeris, Observer, Target};
 
 use ephemeris::events::next_below;
-use starfinder_proto::{AxisConfig, ConfigGet, ConfigGetReply, request, response};
+use starfinder_proto::{AxisConfig, Config, ConfigGet, ConfigGetReply, request, response};
 
 use super::PointingError;
 use super::sky_path::SkyPath;
@@ -79,7 +79,31 @@ pub const FIRMWARE_DEFAULT_LIMITS: PointingLimits = PointingLimits {
     horizon_limit_deg: 10.0,
 };
 
-/// Reads the limits with ConfigGet; a field the reply leaves out takes its
+impl PointingLimits {
+    /// The limits in `config`; a field it leaves out takes its [`FIRMWARE_DEFAULT_LIMITS`] value.
+    pub fn from_config(config: &Config) -> PointingLimits {
+        let caps = |axis: &Option<AxisConfig>, default: AxisCaps| {
+            let axis = (*axis).unwrap_or_default();
+            AxisCaps {
+                max_rate_dps: axis.max_rate_dps.unwrap_or(default.max_rate_dps),
+                max_accel_dps2: axis.max_accel_dps2.unwrap_or(default.max_accel_dps2),
+                hold_band_deg: axis.hold_band_deg.unwrap_or(default.hold_band_deg),
+            }
+        };
+        let d = FIRMWARE_DEFAULT_LIMITS;
+        PointingLimits {
+            az: caps(&config.az, d.az),
+            el: caps(&config.el, d.el),
+            horizon_limit_deg: config
+                .supervisor
+                .as_ref()
+                .and_then(|s| s.horizon_limit_deg)
+                .unwrap_or(d.horizon_limit_deg),
+        }
+    }
+}
+
+/// Reads the limits with ConfigGet (see [`PointingLimits::from_config`]); a field the reply leaves out takes its
 /// [`FIRMWARE_DEFAULT_LIMITS`] value. A reply that is not a ConfigGetReply with a config is
 /// `SessionError::UnexpectedReply`.
 pub async fn fetch_limits(session: &Session) -> Result<PointingLimits, PointingError> {
@@ -92,23 +116,7 @@ pub async fn fetch_limits(session: &Session) -> Result<PointingLimits, PointingE
     else {
         return Err(SessionError::UnexpectedReply.into());
     };
-    let caps = |axis: Option<AxisConfig>, default: AxisCaps| {
-        let axis = axis.unwrap_or_default();
-        AxisCaps {
-            max_rate_dps: axis.max_rate_dps.unwrap_or(default.max_rate_dps),
-            max_accel_dps2: axis.max_accel_dps2.unwrap_or(default.max_accel_dps2),
-            hold_band_deg: axis.hold_band_deg.unwrap_or(default.hold_band_deg),
-        }
-    };
-    let d = FIRMWARE_DEFAULT_LIMITS;
-    Ok(PointingLimits {
-        az: caps(config.az, d.az),
-        el: caps(config.el, d.el),
-        horizon_limit_deg: config
-            .supervisor
-            .and_then(|s| s.horizon_limit_deg)
-            .unwrap_or(d.horizon_limit_deg),
-    })
+    Ok(PointingLimits::from_config(&config))
 }
 
 /// When `target`'s apparent elevation first drops below the reachable elevation
@@ -217,10 +225,12 @@ mod tests {
     use super::super::sky_path::AxisOffset;
     use super::super::sky_path::stub::{FnEphemeris, observer, secs, t0};
     use super::*;
+    use crate::config_fields::{Value, partial_config};
     use crate::test_support::connected;
     use ephemeris::Body;
     use ephemeris::Horizontal;
-    use starfinder_proto::{Config, SupervisorConfig};
+    use starfinder_proto::SupervisorConfig;
+    use std::collections::BTreeMap;
     use std::sync::Arc;
 
     fn limits() -> PointingLimits {
@@ -450,5 +460,17 @@ mod tests {
             matches!(limits, Err(PointingError::Session(_))),
             "{limits:?}"
         );
+    }
+
+    #[test]
+    fn limits_from_config_fill_absent_fields_with_firmware_defaults() {
+        let c = partial_config(&BTreeMap::from([
+            ("el.max_rate_dps", Value::F64(3.0)),
+            ("supervisor.horizon_limit_deg", Value::F64(15.0)),
+        ]));
+        let l = PointingLimits::from_config(&c);
+        assert_eq!(l.el.max_rate_dps, 3.0);
+        assert_eq!(l.horizon_limit_deg, 15.0);
+        assert_eq!(l.az, FIRMWARE_DEFAULT_LIMITS.az);
     }
 }
