@@ -248,6 +248,9 @@ impl WeakSession {
 
 const COMMAND_QUEUE: usize = 32;
 
+/// How often a stop asked for while the link is down is offered to the session again.
+pub(crate) const STOP_RETRY: Duration = Duration::from_millis(50);
+
 /// Samples a telemetry subscriber may fall behind by before it loses the oldest.
 pub const TELEMETRY_SAMPLES_CAPACITY: usize = 1024;
 
@@ -435,6 +438,34 @@ impl Session {
             *pending = true;
         }
         reconnecting
+    }
+
+    /// Gets a stop out by the rule of `stop_when_reconnected`: sends it with `send` while the
+    /// link is not being redialled, and has the session send it after the next `Hello`
+    /// while it is; a send that fails as `is_reconnecting` says, or a link not yet shown
+    /// down, is offered to the session again every `STOP_RETRY` until it takes it or a
+    /// send gets through. Any other outcome of `send` is returned as is.
+    pub(crate) async fn stop_or_queue<E, F>(
+        &self,
+        mut send: impl FnMut() -> F,
+        is_reconnecting: impl Fn(&E) -> bool,
+    ) -> Result<(), E>
+    where
+        F: std::future::Future<Output = Result<(), E>>,
+    {
+        loop {
+            let reconnecting = matches!(self.state.borrow().link, LinkState::Reconnecting { .. });
+            if !reconnecting {
+                match send().await {
+                    Err(error) if is_reconnecting(&error) => {}
+                    result => return result,
+                }
+            }
+            if self.stop_when_reconnected() {
+                return Ok(());
+            }
+            tokio::time::sleep(STOP_RETRY).await;
+        }
     }
 
     /// Where telemetry is received.
@@ -1060,6 +1091,48 @@ mod tests {
                 "{result:?}"
             );
         }
+    }
+
+    /// A caller that looks at the link after its request failed with `Reconnecting` sees the
+    /// drop: it is published before the failure is sent. The request is polled in a busy
+    /// loop on its own thread, so the failure is seen the moment it is sent.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn reconnecting_is_published_before_the_in_flight_request_fails() {
+        let (session, mut fake, _listener) = connected_with_listener().await;
+        let mut seen = session.state();
+        seen.borrow_and_update();
+        let in_flight = {
+            let session = session.clone();
+            std::thread::spawn(move || {
+                let request = session.request(request::Command::ClearFault(ClearFault {}));
+                let mut request = std::pin::pin!(request);
+                let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+                let give_up = std::time::Instant::now() + Duration::from_secs(5);
+                while std::time::Instant::now() < give_up {
+                    if let std::task::Poll::Ready(result) = request.as_mut().poll(&mut cx) {
+                        // Whether anything was published before the failure.
+                        return Some((result, seen.has_changed().unwrap()));
+                    }
+                }
+                None
+            })
+        };
+        fake.next_command().await;
+        drop(fake);
+        let (result, published) = tokio::task::spawn_blocking(move || in_flight.join())
+            .await
+            .unwrap()
+            .unwrap()
+            .expect("the request never failed");
+        assert!(
+            matches!(result, Err(SessionError::Reconnecting)),
+            "{result:?}"
+        );
+        assert!(published, "failed before the drop was published");
+        assert!(matches!(
+            session.state().borrow().link,
+            LinkState::Reconnecting { .. }
+        ));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

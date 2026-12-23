@@ -38,31 +38,17 @@ pub(crate) async fn abort_unless_closed(session: &Session) -> Result<(), TrackEr
     }
 }
 
-/// How often a stop asked for while the link is down is offered to the session again.
-const STOP_RETRY: Duration = Duration::from_millis(50);
-
 /// Aborts the trajectory for a stop, so that it is not lost while the link is down: if the
 /// abort fails with `Reconnecting`, or the link is being redialled, the session is asked to
-/// send the stop first after its next `Hello` (`stop_when_reconnected`); until that is
-/// taken, or an abort goes through, this tries again every `STOP_RETRY`. The window where
-/// the link has died but `Reconnecting` is not yet published is covered by the retry.
+/// send the stop first after its next `Hello` (`Session::stop_or_queue`). The window where
+/// the link has died but `Reconnecting` is not yet published is covered by its retry.
 pub(crate) async fn stop_abort(session: &Session) -> Result<(), TrackError> {
-    loop {
-        let reconnecting = matches!(
-            session.state().borrow().link,
-            LinkState::Reconnecting { .. }
-        );
-        if !reconnecting {
-            match abort_unless_closed(session).await {
-                Err(TrackError::Session(SessionError::Reconnecting)) => {}
-                result => return result,
-            }
-        }
-        if session.stop_when_reconnected() {
-            return Ok(());
-        }
-        tokio::time::sleep(STOP_RETRY).await;
-    }
+    session
+        .stop_or_queue(
+            || abort_unless_closed(session),
+            |error| matches!(error, TrackError::Session(SessionError::Reconnecting)),
+        )
+        .await
 }
 
 /// After the accepted start, how long telemetry outside Trajectory is taken as sent

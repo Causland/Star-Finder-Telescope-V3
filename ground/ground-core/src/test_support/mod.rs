@@ -40,6 +40,8 @@ pub struct Fake {
     pub stream: TcpStream,
     /// The `telescope_time_us` of the last reply.
     pub clock_us: u64,
+    /// The clock at `booted`: the stamps run on from here in real time.
+    boot_clock_us: u64,
     booted: Instant,
 }
 
@@ -69,7 +71,7 @@ impl Fake {
     /// next stamp (`clock_us + 1`).
     pub async fn reply(&mut self, result: response::Result) {
         let since_boot = u64::try_from(self.booted.elapsed().as_micros()).unwrap();
-        self.clock_us = (self.clock_us + 1).max(BOOT_CLOCK_US + since_boot);
+        self.clock_us = (self.clock_us + 1).max(self.boot_clock_us + since_boot);
         let response = Response {
             telescope_time_us: self.clock_us,
             result: Some(result),
@@ -147,6 +149,7 @@ pub async fn accept_fake_at(
     let mut fake = Fake {
         stream,
         clock_us,
+        boot_clock_us: clock_us,
         booted: Instant::now(),
     };
     let hello = fake.read_request().await.unwrap();

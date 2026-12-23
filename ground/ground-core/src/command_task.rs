@@ -20,11 +20,11 @@ use tokio::net::TcpStream;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
+/// Where a request's outcome goes.
+type Reply = oneshot::Sender<Result<Response, SessionError>>;
+
 /// A command and where to send its outcome.
-pub(crate) type Envelope = (
-    request::Command,
-    oneshot::Sender<Result<Response, SessionError>>,
-);
+pub(crate) type Envelope = (request::Command, Reply);
 
 /// Why a redial attempt failed.
 enum DialError {
@@ -38,8 +38,21 @@ enum DialError {
 enum Ended {
     /// The session is over, for this reason.
     Closed(String),
-    /// The link dropped, for this reason; redial.
-    Lost(String),
+    /// The link dropped, for this reason; redial. `failed` is the request that was in
+    /// flight: it fails with `Reconnecting` once that is published.
+    Lost {
+        reason: String,
+        failed: Option<Reply>,
+    },
+}
+
+impl Ended {
+    fn lost(reason: String) -> Self {
+        Ended::Lost {
+            reason,
+            failed: None,
+        }
+    }
 }
 
 pub(crate) struct CommandTask {
@@ -164,8 +177,11 @@ impl CommandTask {
         let reason = loop {
             match self.serve(&mut commands, &shutdown).await {
                 Ended::Closed(reason) => break reason,
-                Ended::Lost(reason) => {
-                    if let Some(reason) = self.reconnect(&mut commands, &shutdown, reason).await {
+                Ended::Lost { reason, failed } => {
+                    if let Some(reason) = self
+                        .reconnect(&mut commands, &shutdown, reason, failed)
+                        .await
+                    {
                         break reason;
                     }
                 }
@@ -189,7 +205,7 @@ impl CommandTask {
             if let Err(error) = self.send_stop().await {
                 // Still wanted: the next reconnect sends it.
                 *self.pending_stop.lock() = true;
-                return Ended::Lost(format!("stop after reconnecting failed: {error}"));
+                return Ended::lost(format!("stop after reconnecting failed: {error}"));
             }
         }
         loop {
@@ -208,19 +224,21 @@ impl CommandTask {
                             let _ = reply.send(Ok(response));
                         }
                         Err(error) => {
-                            let _ = reply.send(Err(SessionError::Reconnecting));
-                            return Ended::Lost(error.to_string());
+                            return Ended::Lost {
+                                reason: error.to_string(),
+                                failed: Some(reply),
+                            };
                         }
                     }
                 }
                 () = tokio::time::sleep_until(idle_deadline) => {
                     if let Err(error) = self.exchange(request::Command::Ping(Ping {})).await {
-                        return Ended::Lost(format!("idle ping failed: {error}"));
+                        return Ended::lost(format!("idle ping failed: {error}"));
                     }
                 }
                 readable = self.readable() => {
                     if let Some(reason) = self.check_idle_socket(readable) {
-                        return Ended::Lost(reason);
+                        return Ended::lost(reason);
                     }
                 }
             }
@@ -241,12 +259,15 @@ impl CommandTask {
 
     /// Redials until connected. Returns `None` once connected again, or the reason the
     /// session must close (shutdown, every `Session` dropped, or a protocol mismatch).
-    /// Requests that arrive meanwhile fail at once with `Reconnecting`.
+    /// `failed`, the request in flight when the link dropped, and requests that arrive
+    /// meanwhile fail with `Reconnecting`, always after it is published: a caller that
+    /// looks at the link on that failure sees the drop.
     async fn reconnect(
         &mut self,
         commands: &mut mpsc::Receiver<Envelope>,
         shutdown: &Notify,
         reason: String,
+        mut failed: Option<Reply>,
     ) -> Option<String> {
         // Closing the socket lets the telescope see the link is gone.
         self.stream = None;
@@ -264,6 +285,9 @@ impl CommandTask {
                     reason: reason.clone(),
                 };
             });
+            if let Some(reply) = failed.take() {
+                let _ = reply.send(Err(SessionError::Reconnecting));
+            }
             let attempt_started = tokio::time::Instant::now();
             let outcome = match interruptible(commands, shutdown, self.dial()).await {
                 Ok(outcome) => outcome,
