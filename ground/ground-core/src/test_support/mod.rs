@@ -17,6 +17,20 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
 
+/// The commands a queued stop sends after a redial, in order: the session's stop for
+/// az/el, then the focus stop.
+pub fn queued_stop_commands() -> Vec<request::Command> {
+    vec![
+        request::Command::TrajectoryAbort(starfinder_proto::TrajectoryAbort {}),
+        request::Command::ManualMove(ManualMove {
+            r#move: Some(manual_move::Move::Stop(manual_move::Stop {})),
+        }),
+        request::Command::Focus(starfinder_proto::Focus {
+            r#move: Some(starfinder_proto::focus::Move::JogDeg(0.0)),
+        }),
+    ]
+}
+
 pub const FIRMWARE: &str = "test-fw";
 
 pub fn test_config(telescope: SocketAddr) -> SessionConfig {

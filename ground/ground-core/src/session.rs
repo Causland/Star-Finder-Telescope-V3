@@ -453,11 +453,14 @@ impl Session {
     }
 
     /// While the link is being redialled, records that a stop is wanted and returns `true`:
-    /// after the next `Hello` the session sends `TrajectoryAbort` then a manual stop before
-    /// any other command. Otherwise does nothing and returns `false`.
+    /// after the next `Hello` the session sends `TrajectoryAbort`, a manual stop, then a
+    /// focus stop (`Focus` with a zero jog) before any other command. A rejected focus
+    /// stop (such as `WRONG_MODE`) does not fail the queued stop; a link error does, and
+    /// the whole stop is queued again for the next redial. Otherwise does nothing and returns `false`.
     ///
     /// On `false` the stop is not queued, and the caller must still get it sent: send it
-    /// directly (`TrajectoryAbort`, then a manual stop). If that fails with
+    /// directly (`TrajectoryAbort`, then a manual stop; a focus stop only when focus may
+    /// be moving). If that fails with
     /// `Reconnecting`, or the link is not `Connected` (the drop is not yet published),
     /// call this again about every 50 ms until it returns `true` or a direct stop
     /// succeeds. A `Closed` link needs nothing: the telescope runs out its buffer and
@@ -1291,13 +1294,25 @@ mod tests {
         assert!(state.telemetry.is_some());
     }
 
-    #[tokio::test]
-    async fn pending_stop_is_sent_first_even_without_telemetry() {
+    /// The fake's next command; a test fails instead of hanging when none comes.
+    async fn next_within(fake: &mut crate::test_support::Fake) -> request::Command {
+        timeout(Duration::from_secs(2), fake.next_command())
+            .await
+            .expect("the fake telescope received no command")
+    }
+
+    fn focus_stop() -> request::Command {
+        crate::test_support::queued_stop_commands().pop().unwrap()
+    }
+
+    /// Drops the link, queues a stop, and lets the session redial; returns the fake on the
+    /// new connection, already past `Hello`.
+    async fn queue_stop_and_redial() -> (Session, crate::test_support::Fake) {
         let (session, fake, listener) = connected_with_listener().await;
         drop(fake);
         wait_reconnecting(&session, Duration::from_secs(1)).await;
         assert!(session.stop_when_reconnected());
-        let (mut fake, _) = timeout(
+        let (fake, _) = timeout(
             Duration::from_secs(1),
             crate::test_support::accept_fake(&listener, 1),
         )
@@ -1307,6 +1322,12 @@ mod tests {
             s.link == LinkState::Connected
         })
         .await;
+        (session, fake)
+    }
+
+    #[tokio::test]
+    async fn pending_stop_is_sent_first_even_without_telemetry() {
+        let (session, mut fake) = queue_stop_and_redial().await;
         let other = {
             let session = session.clone();
             tokio::spawn(async move {
@@ -1316,23 +1337,61 @@ mod tests {
             })
         };
         let mut seen = Vec::new();
-        for _ in 0..3 {
-            seen.push(fake.next_command().await);
+        for _ in 0..4 {
+            seen.push(next_within(&mut fake).await);
             fake.accept().await;
         }
         other.await.unwrap().unwrap();
         assert_eq!(
             seen,
-            vec![
-                request::Command::TrajectoryAbort(starfinder_proto::TrajectoryAbort {}),
-                request::Command::ManualMove(ManualMove {
-                    r#move: Some(manual_move::Move::Stop(manual_move::Stop {}))
-                }),
-                request::Command::ClearFault(ClearFault {}),
+            [
+                crate::test_support::queued_stop_commands(),
+                vec![request::Command::ClearFault(ClearFault {})]
             ]
+            .concat()
         );
         // The pending stop is spent: a connected session records none.
         assert!(!session.stop_when_reconnected());
+    }
+
+    #[tokio::test]
+    async fn queued_stop_after_reconnect_also_stops_focus() {
+        let (_session, mut fake) = queue_stop_and_redial().await;
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            seen.push(next_within(&mut fake).await);
+            fake.accept().await;
+        }
+        assert_eq!(seen[2], focus_stop());
+    }
+
+    #[tokio::test]
+    async fn a_refused_focus_stop_does_not_fail_the_queued_stop() {
+        let (session, mut fake) = queue_stop_and_redial().await;
+        for _ in 0..2 {
+            next_within(&mut fake).await;
+            fake.accept().await;
+        }
+        assert_eq!(next_within(&mut fake).await, focus_stop());
+        fake.reject(starfinder_proto::RejectReason::WrongMode).await;
+        // Still connected, nothing re-queued, and no second attempt at the stop.
+        fake.expect_no_command(Duration::from_millis(300)).await;
+        assert_eq!(session.state().borrow().link, LinkState::Connected);
+        assert!(!session.stop_when_reconnected());
+    }
+
+    #[tokio::test]
+    async fn a_link_error_on_the_focus_stop_requeues_the_stop() {
+        let (session, mut fake) = queue_stop_and_redial().await;
+        for _ in 0..2 {
+            next_within(&mut fake).await;
+            fake.accept().await;
+        }
+        assert_eq!(next_within(&mut fake).await, focus_stop());
+        drop(fake);
+        wait_reconnecting(&session, Duration::from_secs(1)).await;
+        // The stop is queued again for the next redial: nothing to do for the caller.
+        assert!(session.stop_when_reconnected());
     }
 
     #[tokio::test]

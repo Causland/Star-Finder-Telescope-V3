@@ -8,8 +8,8 @@ use crate::session::{
 };
 use crate::time_sync::{DEFAULT_WINDOW, Sample, TimeSync, rebooted_across};
 use starfinder_proto::{
-    Hello, HelloReply, ManualMove, Ping, ProtocolVersion, Request, Response, TrajectoryAbort,
-    manual_move, request, response,
+    Focus, Hello, HelloReply, ManualMove, Ping, ProtocolVersion, Request, Response,
+    TrajectoryAbort, focus, manual_move, request, response,
 };
 use std::future::Future;
 use std::net::SocketAddr;
@@ -245,13 +245,19 @@ impl CommandTask {
         }
     }
 
-    /// `TrajectoryAbort`, then a manual stop: the abort is accepted in every mode and
-    /// the stop ends a manual move. A rejection is no failure; only the link can fail.
+    /// `TrajectoryAbort`, a manual stop, then a zero focus jog: the abort is accepted in
+    /// every mode, the stop ends a manual move, and the jog ends a focus move (harmless
+    /// with focus idle). The focus stop comes last, after the az/el stop. A rejection
+    /// (such as `WRONG_MODE` in Fault) is no failure; only the link can fail.
     async fn send_stop(&mut self) -> Result<(), SessionError> {
         self.exchange(request::Command::TrajectoryAbort(TrajectoryAbort {}))
             .await?;
         self.exchange(request::Command::ManualMove(ManualMove {
             r#move: Some(manual_move::Move::Stop(manual_move::Stop {})),
+        }))
+        .await?;
+        self.exchange(request::Command::Focus(Focus {
+            r#move: Some(focus::Move::JogDeg(0.0)),
         }))
         .await?;
         Ok(())

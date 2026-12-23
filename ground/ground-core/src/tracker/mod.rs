@@ -275,7 +275,7 @@ mod tests {
     use super::*;
     use crate::session::LinkState;
     use crate::test_support::{Fake, connected, send_telemetry, wait_state};
-    use starfinder_proto::{RejectReason, Telemetry, TrajectoryAbort, TrajectoryAppend, request};
+    use starfinder_proto::{RejectReason, Telemetry, TrajectoryAppend, request};
     use std::sync::atomic::Ordering;
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, SystemTime};
@@ -1054,17 +1054,7 @@ mod tests {
         .await
         .expect("no redial");
         let seen = commands_within(&mut fake, Duration::from_millis(700)).await;
-        assert_eq!(
-            seen,
-            vec![
-                request::Command::TrajectoryAbort(TrajectoryAbort {}),
-                request::Command::ManualMove(starfinder_proto::ManualMove {
-                    r#move: Some(starfinder_proto::manual_move::Move::Stop(
-                        starfinder_proto::manual_move::Stop {}
-                    ))
-                }),
-            ]
-        );
+        assert_eq!(seen, crate::test_support::queued_stop_commands());
     }
 
     #[tokio::test]
@@ -1249,16 +1239,6 @@ mod tests {
         .await
         .expect("no redial");
         let seen = commands_within(&mut fake, Duration::from_millis(700)).await;
-        assert_eq!(
-            seen,
-            vec![
-                request::Command::TrajectoryAbort(TrajectoryAbort {}),
-                request::Command::ManualMove(starfinder_proto::ManualMove {
-                    r#move: Some(starfinder_proto::manual_move::Move::Stop(
-                        starfinder_proto::manual_move::Stop {}
-                    ))
-                }),
-            ]
-        );
+        assert_eq!(seen, crate::test_support::queued_stop_commands());
     }
 }

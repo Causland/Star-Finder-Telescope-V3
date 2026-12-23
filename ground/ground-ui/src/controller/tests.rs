@@ -2086,12 +2086,26 @@ mod reconnect {
         }
     }
 
-    /// The fake's next two commands are the stop: abort, then manual stop; both accepted.
+    /// The fake's next three commands are the session's queued stop: abort, manual stop,
+    /// then the focus stop; all accepted.
     async fn expect_stop(fake: &mut Fake) {
         assert!(is_abort(&next(fake).await));
         fake.accept().await;
         let command = next(fake).await;
         assert!(is_manual_stop(&command), "{command:?}");
+        fake.accept().await;
+        expect_focus_stop(fake).await;
+    }
+
+    /// The fake's next command is the focus stop (a zero jog); accepted.
+    async fn expect_focus_stop(fake: &mut Fake) {
+        let command = next(fake).await;
+        assert_eq!(
+            command,
+            ground_core::test_support::queued_stop_commands()
+                .pop()
+                .unwrap()
+        );
         fake.accept().await;
     }
 
@@ -2351,6 +2365,7 @@ mod reconnect {
         let command = next(&mut fake).await;
         assert!(is_manual_stop(&command), "{command:?}");
         fake.accept().await;
+        expect_focus_stop(&mut fake).await;
         // It is not resumed: whatever else comes is no rate.
         while let Ok(Some(command)) =
             timeout(Duration::from_millis(400), fake.try_next_command()).await
