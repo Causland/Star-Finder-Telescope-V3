@@ -26,7 +26,8 @@ pub struct ConfigView {
     /// The field the last Apply was rejected on (when `detail` names one) and the message.
     pub rejected: Option<(Option<&'static str>, String)>,
     pub busy: Option<ConfigOp>,
-    /// An accepted change needs a reboot; cleared when the telescope reboots.
+    /// The telescope's last answer to an accepted Apply or Reset: a reboot-only field differs
+    /// from what it booted with. Cleared when the telescope reboots and on a new session.
     pub reboot_needed: bool,
     /// The last outcome to show (e.g. "saved", "stop the axes first"), replaced by the next.
     pub notice: Option<String>,
@@ -141,6 +142,8 @@ impl Controller {
         state.view.busy = None;
         state.load_after = false;
         state.applying.clear();
+        // A fact about the boot state of the telescope just left, not of this one.
+        state.view.reboot_needed = false;
         self.config_load();
     }
 
@@ -234,7 +237,7 @@ impl Controller {
 
     /// The path of `<name>.toml` in the config folder, or the notice to show instead.
     fn config_path(&self, name: &str) -> Result<PathBuf, String> {
-        if name.contains(['/', '\\']) || name.starts_with('.') {
+        if name.contains(['/', '\\', ':']) || name.starts_with('.') {
             return Err("invalid file name".into());
         }
         let dir = self.config.config_dir.as_ref();
@@ -414,7 +417,25 @@ impl Controller {
                 return;
             }
         };
-        let view = &mut self.telescope_config.view;
+        let state = &mut self.telescope_config;
+        let view = &mut state.view;
+        // A staged value the telescope now has is no change (e.g. an Apply committed although
+        // its reply was lost to a drop). A path of the Apply in flight keeps its edit: the
+        // outcome settles it (`config_applied`).
+        let applying = &state.applying;
+        let now_equal: Vec<_> = view
+            .staged
+            .iter()
+            .filter(|&(path, value)| {
+                let f = field(path).expect("staged paths are fields");
+                !applying.contains_key(path) && (f.get)(&config) == Some(*value)
+            })
+            .map(|(path, _)| *path)
+            .collect();
+        for path in now_equal {
+            view.staged.remove(path);
+            view.stale.remove(path);
+        }
         if let Some(before) = &view.telescope {
             for path in view.staged.keys() {
                 let f = field(path).expect("staged paths are fields");
@@ -468,7 +489,7 @@ impl Controller {
                     }
                 }
                 view.rejected = None;
-                view.reboot_needed |= reboot_required;
+                view.reboot_needed = reboot_required;
                 let changes = sent.len();
                 let s = if changes == 1 { "" } else { "s" };
                 let text = if reboot_required {
@@ -529,7 +550,7 @@ impl Controller {
                 // Staged edits were relative to the values just replaced.
                 self.config_discard();
                 let view = &mut self.telescope_config.view;
-                view.reboot_needed |= reboot_required;
+                view.reboot_needed = reboot_required;
                 view.notice = Some("reset to defaults".into());
                 self.log(LogKind::Info, "config reset to defaults");
                 self.telescope_config.refresh_limits = true;

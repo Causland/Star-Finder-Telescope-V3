@@ -2589,6 +2589,54 @@ mod config {
     }
 
     #[tokio::test]
+    async fn reboot_field_set_back_clears_reboot_needed() {
+        let (controller, mut fake, _) = connected().await;
+        let rate = "network.telemetry_rate_hz";
+        // The rate the telescope booted with.
+        let booted = changed(&[(rate, Value::F32(10.0))]);
+        controller.send(Intent::ConfigReload);
+        reply_config(&mut fake, booted).await;
+        wait_snapshot(&controller, |s| {
+            s.config.busy.is_none() && s.config.telescope == Some(booted)
+        })
+        .await;
+        let snapshot = apply(&controller, &mut fake, &[(rate, Value::F32(5.0))], true).await;
+        assert!(snapshot.config.reboot_needed);
+        // Set back: the telescope says no reboot-only field differs from its boot values.
+        stage(&controller, rate, Value::F32(10.0)).await;
+        controller.send(Intent::ConfigApply);
+        config_set(&mut fake).await;
+        reply_set(&mut fake, false).await;
+        reply_config(&mut fake, booted).await;
+        let snapshot = wait_snapshot(&controller, |s| {
+            s.config.busy.is_none() && s.config.telescope == Some(booted)
+        })
+        .await;
+        assert!(!snapshot.config.reboot_needed);
+    }
+
+    #[tokio::test]
+    async fn new_session_clears_reboot_needed() {
+        let controller = spawn();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = free_udp_port();
+        let mut fake = connect(&controller, &listener, port).await;
+        let edits = [("network.telemetry_rate_hz", Value::F32(5.0))];
+        let snapshot = apply(&controller, &mut fake, &edits, true).await;
+        assert!(snapshot.config.reboot_needed);
+        controller.send(Intent::Disconnect);
+        assert!(is_abort(&next(&mut fake).await));
+        fake.accept().await;
+        wait_snapshot(&controller, |s| {
+            s.connection == ConnectionView::Disconnected
+        })
+        .await;
+        drop(fake);
+        let _fake = connect(&controller, &listener, port).await;
+        assert!(!controller.snapshot().borrow().config.reboot_needed);
+    }
+
+    #[tokio::test]
     async fn rejected_apply_keeps_edits_and_marks_the_field() {
         let (controller, mut fake, _) = connected().await;
         stage(&controller, KP, Value::F64(-1.0)).await;
@@ -2715,6 +2763,32 @@ mod config {
             config_set(&mut fake).await,
             partial_config(&staged(&[(KP, Value::F64(0.9))]))
         );
+    }
+
+    #[tokio::test]
+    async fn drop_during_an_apply_the_telescope_committed_leaves_nothing_staged() {
+        let controller = spawn();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut fake = connect(&controller, &listener, free_udp_port()).await;
+        stage(&controller, KP, Value::F64(0.9)).await;
+        stage(&controller, KI, Value::F64(0.1)).await;
+        controller.send(Intent::ConfigApply);
+        config_set(&mut fake).await;
+        // The telescope commits the Apply; its reply is lost to the drop.
+        drop(fake);
+        wait_snapshot(&controller, |s| {
+            s.config.busy.is_none() && s.config.notice.is_some()
+        })
+        .await;
+        let (mut fake, _) = accept_fake(&listener, 1).await;
+        let committed = changed(&[(KP, Value::F64(0.9)), (KI, Value::F64(0.1))]);
+        reply_config(&mut fake, committed).await;
+        let snapshot = wait_snapshot(&controller, |s| {
+            s.config.busy.is_none() && s.config.telescope == Some(committed)
+        })
+        .await;
+        assert!(snapshot.config.staged.is_empty(), "{:?}", snapshot.config);
+        assert!(snapshot.config.stale.is_empty(), "{:?}", snapshot.config);
     }
 
     #[tokio::test]
@@ -2885,7 +2959,7 @@ mod config {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("config");
         let (controller, _fake) = with_folder(&folder).await;
-        for name in ["../x", "a/b", "a\\b", ".hidden"] {
+        for name in ["../x", "a/b", "a\\b", ".hidden", "C:x", "a:b"] {
             controller.send(Intent::ConfigExport {
                 name: name.into(),
                 overwrite: true,
