@@ -2647,6 +2647,50 @@ mod config {
     }
 
     #[tokio::test]
+    async fn edit_typed_back_during_apply_stays_staged() {
+        let (controller, mut fake, _) = connected().await;
+        stage(&controller, KP, Value::F64(0.9)).await;
+        controller.send(Intent::ConfigApply);
+        config_set(&mut fake).await;
+        // Typed back to the value from before the Apply, before the reply.
+        stage(&controller, KP, Value::F64(0.5)).await;
+        reply_set(&mut fake, false).await;
+        reply_config(&mut fake, changed(&[(KP, Value::F64(0.9))])).await;
+        let snapshot = wait_snapshot(&controller, |s| {
+            s.config.busy.is_none() && s.config.telescope == Some(changed(&[(KP, Value::F64(0.9))]))
+        })
+        .await;
+        assert_eq!(snapshot.config.staged, staged(&[(KP, Value::F64(0.5))]));
+        // The next Apply takes the telescope back to 0.5.
+        controller.send(Intent::ConfigApply);
+        assert_eq!(
+            config_set(&mut fake).await,
+            partial_config(&staged(&[(KP, Value::F64(0.5))]))
+        );
+    }
+
+    #[tokio::test]
+    async fn edit_typed_back_during_a_rejected_apply_is_no_change() {
+        let (controller, mut fake, _) = connected().await;
+        stage(&controller, KP, Value::F64(0.9)).await;
+        stage(&controller, KI, Value::F64(0.1)).await;
+        controller.send(Intent::ConfigApply);
+        config_set(&mut fake).await;
+        // kp typed back to the telescope's value, ki staged again as sent.
+        stage(&controller, KP, Value::F64(0.5)).await;
+        stage(&controller, KI, Value::F64(0.1)).await;
+        fake.reply(response::Result::Rejected(Rejected {
+            reason: RejectReason::ConfigInvalid as i32,
+            detail: KI.into(),
+        }))
+        .await;
+        let snapshot = wait_snapshot(&controller, |s| s.config.rejected.is_some()).await;
+        // The telescope still has kp 0.5: no phantom edit. The rejected ki edit stays.
+        assert_eq!(snapshot.config.staged, staged(&[(KI, Value::F64(0.1))]));
+        assert!(snapshot.config.stale.is_empty());
+    }
+
+    #[tokio::test]
     async fn drop_during_apply_keeps_edits() {
         let controller = spawn();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

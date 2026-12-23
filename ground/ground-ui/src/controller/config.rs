@@ -62,6 +62,8 @@ pub(super) struct ConfigState {
     load_after: bool,
     /// An accepted Apply or Reset: the pointing limits follow the next load.
     refresh_limits: bool,
+    /// The edits of the Apply in flight, until its outcome.
+    applying: BTreeMap<&'static str, Value>,
 }
 
 impl ConfigState {
@@ -124,6 +126,7 @@ impl Controller {
         state.session_id += 1;
         state.view.busy = None;
         state.load_after = false;
+        state.applying.clear();
         self.config_load();
     }
 
@@ -186,6 +189,8 @@ impl Controller {
     }
 
     /// Stages `value` at `path`; a value equal to the telescope's unstages the path instead.
+    /// While an Apply of the path is in flight the telescope's value is not known yet, so
+    /// the edit is staged whatever it is, and the outcome settles it (`config_applied`).
     /// Ignored before the first load, and for a path or type the table does not have.
     pub(super) fn config_stage(&mut self, path: &'static str, value: Value) {
         let Some(f) = field(path).filter(|f| of_kind(value, f.kind)) else {
@@ -199,7 +204,8 @@ impl Controller {
         let Some(telescope) = &view.telescope else {
             return;
         };
-        if (f.get)(telescope) == Some(value) {
+        let applying = self.telescope_config.applying.contains_key(f.path);
+        if !applying && (f.get)(telescope) == Some(value) {
             view.staged.remove(f.path);
             view.stale.remove(f.path);
         } else {
@@ -229,6 +235,7 @@ impl Controller {
             return;
         };
         let sent = self.telescope_config.view.staged.clone();
+        self.telescope_config.applying = sent.clone();
         let command = request::Command::ConfigSet(ConfigSet {
             config: Some(partial_config(&sent)),
         });
@@ -307,6 +314,21 @@ impl Controller {
         sent: BTreeMap<&'static str, Value>,
         result: Result<bool, SessionError>,
     ) -> bool {
+        self.telescope_config.applying.clear();
+        if result.is_err() {
+            // Not applied (as far as this app can tell): an edit of a sent path typed back
+            // to the telescope's value while in flight is no change.
+            let view = &mut self.telescope_config.view;
+            if let Some(telescope) = &view.telescope {
+                for path in sent.keys() {
+                    let f = field(path).expect("sent paths are fields");
+                    if view.staged.get(path).copied() == (f.get)(telescope) {
+                        view.staged.remove(path);
+                        view.stale.remove(path);
+                    }
+                }
+            }
+        }
         match result {
             Ok(reboot_required) => {
                 let view = &mut self.telescope_config.view;
