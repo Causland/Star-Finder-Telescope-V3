@@ -14,6 +14,7 @@ add_library(platform_sim STATIC
   src/hardware.cpp
   src/imu.cpp
   src/key_value_file.cpp
+  src/log_ring.cpp
   src/mount.cpp
   src/runtime.cpp
   src/scenario.cpp

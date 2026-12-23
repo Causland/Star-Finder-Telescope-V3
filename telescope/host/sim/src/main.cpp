@@ -8,6 +8,9 @@
 #include "core/dispatch/command_dispatcher.hpp"
 #include "core/gps/gps.hpp"
 #include "core/link_state.hpp"
+#include "core/log/event_logger.hpp"
+#include "core/log/log_forwarder.hpp"
+#include "core/log/log_line.hpp"
 #include "core/supervisor/safety_supervisor.hpp"
 #include "core/telemetry/telemetry.hpp"
 #include "sim/clock.hpp"
@@ -16,6 +19,7 @@
 #include "sim/hardware.hpp"
 #include "sim/imu.hpp"
 #include "sim/key_value_file.hpp"
+#include "sim/log_ring.hpp"
 #include "sim/mount.hpp"
 #include "sim/runtime.hpp"
 #include "sim/scenario.hpp"
@@ -90,10 +94,12 @@ constexpr core::Config_t DEFAULTS{
     .control = CONTROL_CONFIG,
     .network = {.telemetryRateHz = 10.0F, .linkSilenceTimeoutUs = 3'000'000},
     .gps = {.staleTimeoutUs = 5'000'000},
+    .logForwarder = {.minLevel = starfinder_LogLevel_LOG_LEVEL_INFO, .linesPerStep = 16},
 };
 
-/// UDP port on 127.0.0.1 that gets the truth channel when `--truth-port` is not given.
-constexpr uint16_t DEFAULT_TRUTH_PORT{8002};
+/// UDP port on 127.0.0.1 that gets the truth channel when `--truth-port` is not given. Not 8002:
+/// that is the log port, and both go to the same machine here.
+constexpr uint16_t DEFAULT_TRUTH_PORT{8003};
 
 /// Command-line options.
 struct Options_t
@@ -108,7 +114,7 @@ struct Options_t
 void usage()
 {
   (void)std::fputs("usage: telescope-sim [--settings FILE] [--scenario FILE] [--port TCP_PORT] "
-                   "[--telemetry-port UDP_PORT] [--truth-port UDP_PORT]\n",
+                   "[--telemetry-port UDP_PORT] [--log-port UDP_PORT] [--truth-port UDP_PORT]\n",
                    stderr);
 }
 
@@ -165,6 +171,10 @@ std::optional<Options_t> parseOptions(std::span<char*> args)
     else if (name == "--telemetry-port")
     {
       options.ports.telemetry = *port;
+    }
+    else if (name == "--log-port")
+    {
+      options.ports.log = *port;
     }
     else if (name == "--truth-port")
     {
@@ -226,10 +236,19 @@ const char* modeName(core::Mode mode)
   return "unknown";
 }
 
-/// The simulator's per-tick hooks: no OTA, and mode changes are logged.
+/// The simulator's per-tick hooks: no OTA; mode changes are logged, and every tick goes to the
+/// event detector.
 class SimHooks final : public sim::ControlHooks
 {
 public:
+  /// @param[in] clock the telescope clock, for the time in log lines.
+  /// @param[in] events the detector that records events from each tick's snapshot.
+  /// @param[in] logs where the lines that also go to standard output are sent as well.
+  SimHooks(const sim::Clock& clock, core::TickEventDetector& events, sim::LogRing& logs)
+      : m_clock{clock}, m_events{events}, m_logs{logs}
+  {
+  }
+
   core::TickInputs_t inputs(uint64_t /*nowUs*/, core::LinkState link) override
   {
     return {.link = link, .otaFailed = false};
@@ -238,15 +257,21 @@ public:
   void ticked(const core::ControlSnapshot_t& snapshot,
               std::span<const core::IntentResult_t> /*results*/) override
   {
+    m_events.observe(snapshot);
     if (snapshot.supervisor.mode != m_lastMode)
     {
       m_lastMode = snapshot.supervisor.mode;
       (void)std::printf("mode %s\n", modeName(m_lastMode));
       (void)std::fflush(stdout);
+      m_logs.write(core::LogLevel::INFO, "I (" + std::to_string(m_clock.nowUs() / 1000) +
+                                             ") sim: mode " + modeName(m_lastMode));
     }
   }
 
 private:
+  const sim::Clock& m_clock;               ///< Telescope time.
+  core::TickEventDetector& m_events;       ///< Records events; control thread only.
+  sim::LogRing& m_logs;                    ///< The log source.
   core::Mode m_lastMode{core::Mode::HOLD}; ///< Last mode logged; control thread only.
 };
 
@@ -318,10 +343,25 @@ int main(int argc, char** argv)
                           .focusLow = focusLow,
                           .focusHigh = focusHigh,
                           .imu = imu}};
-  SimHooks hooks;
+  sim::LogRing logRing;
+  core::TickEventDetector tickEvents;
+  core::NetworkEventDetector networkEvents;
+  core::LogForwarder forwarder{logRing, core::toCoreLevel(config.current().logForwarder.minLevel),
+                               config.current().logForwarder.linesPerStep};
+  networkEvents.bootConfig(clock.nowUs(), config.snapshot());
+  SimHooks hooks{clock, tickEvents, logRing};
   core::Telemetry telemetry{VERSION, config.current().network.telemetryRateHz};
   core::CommandDispatcher dispatcher{VERSION, telemetry, config};
-  sim::Runtime runtime{clock, loop, hooks, dispatcher, telemetry, config, gps, options->ports};
+  sim::Runtime runtime{
+      clock,
+      loop,
+      hooks,
+      dispatcher,
+      telemetry,
+      config,
+      gps,
+      {.forwarder = forwarder, .tickEvents = tickEvents, .networkEvents = networkEvents},
+      options->ports};
 
   if (const std::expected<void, int> started{runtime.start()}; !started)
   {

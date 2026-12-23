@@ -5,47 +5,70 @@ Part of the [application core](00-overview.md).
 ## Responsibility
 
 Forwards firmware log lines to the ground station over the logs UDP channel
-([04](../04-communication.md#channels)), a V2 feature. It takes lines from
-`LogSource`, queues them, and sends them when a ground station is connected.
+([04](../04-communication.md#channels), port 8002). It takes lines from `LogSource` and
+from the [event logger](#event-logger), queues them, and sends them while a ground
+station is connected. **Fire and forget:** with no command client the lines are
+discarded; nothing is stored on the telescope.
 
 It never blocks whoever logged the line, including the control loop.
 
 ## Owned state
 
-- Bounded queue of log lines.
-- Drop counter (lines lost in the platform hook plus lines dropped from this queue).
-- `ConfigSection`: minimum level to forward, lines sent per step.
+- Bounded queue of 64 log lines (compiled in).
+- Drop counter (lines lost in the platform hook plus lines dropped from this queue),
+  reported as `log_lines_dropped` in [telemetry](telemetry.md).
+- `ConfigSection` `log_forwarder`: `min_level` (default Info) and `lines_per_step`
+  (1–64, default 16), both read at boot.
 
 ## Contract
 
-**Step:** `step(now)`: moves pending lines from `LogSource` into the queue, then sends
-up to the configured number of lines to the [link](link.md). Runs outside the control
-tick.
+**Step:** `step(link, sink)`: moves pending lines from `LogSource` into the queue, then,
+with the link `CONNECTED` or `SILENT`, sends up to `lines_per_step` of them to the sink
+(`runtime::LogPublisher`, one `LogLine` datagram each to the command client's address).
+With the link `DISCONNECTED` it discards the queue without counting. Runs on the network
+task, outside the control tick, after telemetry.
 
 **Inputs:**
 
 | Input | Source |
 | --- | --- |
-| Log lines | `LogSource` |
-| Ground station connected | [link](link.md) snapshot |
+| Log lines | `LogSource`, and `push` from the event logger |
+| Link state | [link](link.md) snapshot |
 
 **Outputs:**
 
 | Output | Consumer |
 | --- | --- |
-| Log datagrams | link UDP sender |
+| Log datagrams | `LogPublisher` (UDP sender) |
 | Drop count | [telemetry](telemetry.md) |
 
 **Snapshot:** queue depth, drop count.
 
+## Event logger
+
+Detects state changes and turns them into lines `L (ms) event: text`, `L` one of
+`E W I D V`, `ms` the telescope clock. The control tick runs only compares and records
+compact events in a lock-free ring (`TickEventDetector`); the network task detects link,
+GPS and boot-config events (`NetworkEventDetector`), then formats every record and
+`push`es it. Limit-switch and IMU events are limited to one per second per source.
+
+| Level | Events |
+| --- | --- |
+| `E` | fault raised |
+| `W` | limit hit, IMU implausible, GPS fix lost, config on defaults, link silent, overruns increasing |
+| `I` | mode change, fault cleared, limit released, IMU plausible, GPS fix regained, config from storage, link connected |
+
+There is no "disconnected" line: it could never arrive.
+
 ## Invariants
 
 - When the queue is full, the **oldest** line is dropped and counted.
-- With no ground station connected, lines stay queued (bounded), so boot logs are seen
-  when the ground station connects.
+- With no ground station connected, lines are discarded at the next step, boot lines
+  included. Losing logs while disconnected is accepted.
 - The forwarder does not log per line it sends. Otherwise every send would create a
   new line.
-- Lines are sent in the order they were logged.
+- Lines are sent in the order they were queued. Text is at most 199 bytes; longer text
+  is cut and sent with `truncated = true`.
 
 ## Variation points
 
@@ -63,9 +86,11 @@ tick.
 ## Testing
 
 **Unit:** with the `LogSource` fake: queue overflow drops oldest and counts, ordering,
-no-client queueing, per-step send bound, truncation of long lines, level filter.
+discard without a client, per-step send bound, truncation of long lines, level filter;
+event formatting, rate limits and the tick's lock-free ring; `LogPublisher` over real
+sockets (follows the current client, `truncated` survives).
 
-**SIL only:** log lines from `telescope-sim` arriving at `ground-core`.
+**SIL only:** log lines from `telescope-sim --log-port` arriving at `ground-core`.
 
 **Bench only:** nothing in this component. The ESP-IDF log hook is a
 `platform_esp32` driver.

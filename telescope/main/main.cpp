@@ -100,6 +100,7 @@ constexpr core::Config_t DEFAULTS{
     .control = CONFIG,
     .network = {.telemetryRateHz = 10.0F, .linkSilenceTimeoutUs = 3'000'000},
     .gps = {.staleTimeoutUs = 5'000'000},
+    .logForwarder = {.minLevel = starfinder_LogLevel_LOG_LEVEL_INFO, .linesPerStep = 16},
 };
 
 /// Name of a mode, for logging.

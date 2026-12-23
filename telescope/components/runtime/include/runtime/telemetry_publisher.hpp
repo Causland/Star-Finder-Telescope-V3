@@ -56,8 +56,10 @@ public:
   /// @param[in] link the network loop's snapshot; the sender's bytes and drops are added to it.
   /// @param[in] gps the GPS fix, or none.
   /// @param[in] freeHeapBytes free heap, in bytes.
+  /// @param[in] logLinesDropped log lines the forwarder lost so far.
   void publish(const std::optional<core::ControlSnapshot_t>& control, core::LinkSnapshot_t link,
-               const std::optional<core::GpsFix_t>& gps, uint32_t freeHeapBytes);
+               const std::optional<core::GpsFix_t>& gps, uint32_t freeHeapBytes,
+               uint32_t logLinesDropped);
 
 private:
   const CommandServer& m_server;     ///< Knows the client's address.

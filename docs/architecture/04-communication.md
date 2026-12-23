@@ -29,15 +29,17 @@ backward-compatible; each side reports its protocol version at connect.
 | --- | --- | --- | --- | --- |
 | Command | TCP | ground ⇄ telescope | Reliable, ordered | Request/response; every response carries telescope clock |
 | Telemetry | UDP | telescope → ground | Best effort | Periodic state snapshot |
-| Logs | UDP | telescope → ground | Best effort | Log lines |
+| Logs | UDP | telescope → ground | Best effort, fire and forget | Log lines (one `LogLine` per datagram) |
 | Live view | UDP | telescope → ground | Best effort, frames may drop | Small JPEG frames, chunked |
 | Capture | TCP | telescope → ground | Reliable | Full-resolution still, one transfer per capture |
 | OTA | TCP (ground station streams) | ground → telescope | Reliable | Firmware image, written with `esp_ota_ops` |
 
 Framing on TCP channels: length-prefixed protobuf messages. A UDP datagram carries its
 message with no prefix. Port numbers are an implementation detail (V2 used 8000–8004):
-commands use 8000 on the telescope, and telemetry goes to port 8001 at the address the
-command client connected from, one message per datagram.
+commands use 8000 on the telescope, and telemetry goes to port 8001 and log lines to
+port 8002, both at the address the command client connected from, one message per
+datagram. Log lines are sent only while a command client exists; there is no client, no
+log traffic, and nothing is kept for later.
 
 Why TCP for commands: V2 sent commands over UDP without acknowledgement, so a dropped
 trajectory chunk failed silently. TCP gives delivery and ordering for free, and the

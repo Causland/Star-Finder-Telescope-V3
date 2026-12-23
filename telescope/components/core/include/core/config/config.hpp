@@ -6,6 +6,7 @@
 
 #include "core/control/control_loop.hpp"
 #include "core/gps/gps.hpp"
+#include "core/log/log_line.hpp"
 #include "proto/command.pb.h"
 #include "proto/config.pb.h"
 
@@ -24,12 +25,28 @@ struct NetworkConfig_t
   uint64_t linkSilenceTimeoutUs{}; ///< Silence after which the link is lost, in µs.
 };
 
+/// Log forwarder settings, read once at boot. The defaults apply when a stored blob or an
+/// aggregate initializer leaves the section out.
+struct LogForwarderConfig_t
+{
+  starfinder_LogLevel minLevel{starfinder_LogLevel_LOG_LEVEL_INFO}; ///< Least severe level sent.
+  uint32_t linesPerStep{16};                                        ///< Most lines sent per pass.
+};
+
+/// The log level a wire level stands for.
+///
+/// @param[in] level a valid wire level (not `LOG_LEVEL_UNSPECIFIED`; validation rejects it).
+///
+/// @return the core level; Info for an unknown value.
+[[nodiscard]] LogLevel toCoreLevel(starfinder_LogLevel level);
+
 /// Every tunable value.
 struct Config_t
 {
-  ControlLoopConfig_t control; ///< The control tick's sections.
-  NetworkConfig_t network;     ///< The network side's values.
-  GpsConfig_t gps;             ///< The GPS's values; read once, at boot.
+  ControlLoopConfig_t control;       ///< The control tick's sections.
+  NetworkConfig_t network;           ///< The network side's values.
+  GpsConfig_t gps;                   ///< The GPS's values; read once, at boot.
+  LogForwarderConfig_t logForwarder; ///< The log forwarder's values; read once, at boot.
 };
 
 /// Longest field path plus its terminator: what `Rejected.detail` holds.

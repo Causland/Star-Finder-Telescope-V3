@@ -258,6 +258,65 @@ TEST(Config, ReversedAndGearRatioNeedAReboot)
   EXPECT_TRUE(core::needsReboot(test::validConfig(), geared));
 }
 
+TEST(Config, MissingLogForwarderSectionKeepsTheDefaults)
+{
+  EXPECT_EQ(test::validConfig().logForwarder.minLevel, starfinder_LogLevel_LOG_LEVEL_INFO);
+  EXPECT_EQ(test::validConfig().logForwarder.linesPerStep, 16U);
+  const auto merged{core::mergeConfig(test::validConfig(), noChanges())};
+  ASSERT_TRUE(merged.has_value());
+  EXPECT_EQ(merged->logForwarder.minLevel, starfinder_LogLevel_LOG_LEVEL_INFO);
+  EXPECT_EQ(merged->logForwarder.linesPerStep, 16U);
+  EXPECT_EQ(core::toCoreLevel(merged->logForwarder.minLevel), core::LogLevel::INFO);
+}
+
+/// A change setting the log forwarder's lines per step.
+starfinder_Config linesPerStep(uint32_t lines)
+{
+  starfinder_Config changes{noChanges()};
+  changes.has_log_forwarder = true;
+  changes.log_forwarder.has_lines_per_step = true;
+  changes.log_forwarder.lines_per_step = lines;
+  return changes;
+}
+
+TEST(Config, LinesPerStepIsOneToSixtyFour)
+{
+  EXPECT_EQ(rejectedPath(linesPerStep(0)), "log_forwarder.lines_per_step");
+  EXPECT_EQ(rejectedPath(linesPerStep(65)), "log_forwarder.lines_per_step");
+  EXPECT_EQ(rejectedPath(linesPerStep(1)), "");
+  EXPECT_EQ(rejectedPath(linesPerStep(64)), "");
+}
+
+TEST(Config, MinLevelMustBeARealLevel)
+{
+  starfinder_Config changes{noChanges()};
+  changes.has_log_forwarder = true;
+  changes.log_forwarder.has_min_level = true;
+  changes.log_forwarder.min_level = starfinder_LogLevel_LOG_LEVEL_UNSPECIFIED;
+  EXPECT_EQ(rejectedPath(changes), "log_forwarder.min_level");
+  changes.log_forwarder.min_level = static_cast<starfinder_LogLevel>(6);
+  EXPECT_EQ(rejectedPath(changes), "log_forwarder.min_level");
+  changes.log_forwarder.min_level = starfinder_LogLevel_LOG_LEVEL_VERBOSE;
+  EXPECT_EQ(rejectedPath(changes), "");
+}
+
+TEST(Config, MinLevelMapsToTheCoreLevelsAndNeedsAReboot)
+{
+  EXPECT_EQ(core::toCoreLevel(starfinder_LogLevel_LOG_LEVEL_ERROR), core::LogLevel::ERROR);
+  EXPECT_EQ(core::toCoreLevel(starfinder_LogLevel_LOG_LEVEL_WARN), core::LogLevel::WARN);
+  EXPECT_EQ(core::toCoreLevel(starfinder_LogLevel_LOG_LEVEL_INFO), core::LogLevel::INFO);
+  EXPECT_EQ(core::toCoreLevel(starfinder_LogLevel_LOG_LEVEL_DEBUG), core::LogLevel::DEBUG);
+  EXPECT_EQ(core::toCoreLevel(starfinder_LogLevel_LOG_LEVEL_VERBOSE), core::LogLevel::VERBOSE);
+
+  core::Config_t next{test::validConfig()};
+  next.logForwarder.minLevel = starfinder_LogLevel_LOG_LEVEL_DEBUG;
+  EXPECT_TRUE(core::needsReboot(test::validConfig(), next));
+  const starfinder_Config wire{core::toWire(next)};
+  EXPECT_TRUE(wire.has_log_forwarder);
+  EXPECT_TRUE(wire.log_forwarder.has_min_level);
+  EXPECT_EQ(wire.log_forwarder.min_level, starfinder_LogLevel_LOG_LEVEL_DEBUG);
+}
+
 TEST(Config, NetworkValuesNeedAReboot)
 {
   core::Config_t next{test::validConfig()};
@@ -578,6 +637,14 @@ constexpr auto GLOBAL_FIELDS{std::to_array<Expected>({
      { return &c.gps.staleTimeoutUs; },
      .wire = [](starfinder_Config& w, std::size_t /*axis*/) -> FieldRef
      { return &w.gps.stale_timeout_us; }},
+    {.path = "log_forwarder.lines_per_step",
+     .min = 1,
+     .max = 64,
+     .atBoot = true,
+     .value = [](core::Config_t& c, std::size_t /*axis*/) -> FieldRef
+     { return &c.logForwarder.linesPerStep; },
+     .wire = [](starfinder_Config& w, std::size_t /*axis*/) -> FieldRef
+     { return &w.log_forwarder.lines_per_step; }},
 })};
 
 /// A config in which any one field can take either of its bounds without breaking a rule.

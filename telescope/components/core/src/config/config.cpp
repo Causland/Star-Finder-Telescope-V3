@@ -333,6 +333,22 @@ constexpr std::tuple GLOBAL_PARAMS{
           .value = [](auto& c, std::size_t /*axis*/) -> auto& { return c.gps.staleTimeoutUs; },
           .wire = [](auto& w, std::size_t /*axis*/)
           { return std::tie(w.gps.has_stale_timeout_us, w.gps.stale_timeout_us); }},
+    Param{.name = "log_forwarder.min_level",
+          .min = starfinder_LogLevel_LOG_LEVEL_ERROR,
+          .max = starfinder_LogLevel_LOG_LEVEL_VERBOSE,
+          .applies = Applies::AT_BOOT,
+          .value = [](auto& c, std::size_t /*axis*/) -> auto& { return c.logForwarder.minLevel; },
+          .wire = [](auto& w, std::size_t /*axis*/)
+          { return std::tie(w.log_forwarder.has_min_level, w.log_forwarder.min_level); }},
+    // The forwarder queue holds 64 lines, so sending more per pass than that is meaningless.
+    Param{.name = "log_forwarder.lines_per_step",
+          .min = uint32_t{1},
+          .max = uint32_t{64},
+          .applies = Applies::AT_BOOT,
+          .value = [](auto& c, std::size_t /*axis*/) -> auto&
+          { return c.logForwarder.linesPerStep; },
+          .wire = [](auto& w, std::size_t /*axis*/)
+          { return std::tie(w.log_forwarder.has_lines_per_step, w.log_forwarder.lines_per_step); }},
 };
 // cppcheck-suppress-end constParameterReference
 
@@ -467,6 +483,25 @@ std::optional<std::string_view> brokenRule(const AxisConfig_t& axis, const Shape
 
 } // namespace
 
+LogLevel toCoreLevel(starfinder_LogLevel level)
+{
+  switch (level)
+  {
+  case starfinder_LogLevel_LOG_LEVEL_ERROR:
+    return LogLevel::ERROR;
+  case starfinder_LogLevel_LOG_LEVEL_WARN:
+    return LogLevel::WARN;
+  case starfinder_LogLevel_LOG_LEVEL_DEBUG:
+    return LogLevel::DEBUG;
+  case starfinder_LogLevel_LOG_LEVEL_VERBOSE:
+    return LogLevel::VERBOSE;
+  case starfinder_LogLevel_LOG_LEVEL_INFO:
+  case starfinder_LogLevel_LOG_LEVEL_UNSPECIFIED:
+    break;
+  }
+  return LogLevel::INFO;
+}
+
 std::expected<Config_t, FieldPath> mergeConfig(const Config_t& base,
                                                const starfinder_Config& changes)
 {
@@ -520,6 +555,7 @@ starfinder_Config toWire(const Config_t& config)
   starfinder_Config wire starfinder_Config_init_zero;
   wire.has_az = wire.has_el = wire.has_focus = true;
   wire.has_supervisor = wire.has_imu = wire.has_network = wire.has_gps = true;
+  wire.has_log_forwarder = true;
   for (std::size_t axis{}; axis < AXIS_COUNT; ++axis)
   {
     starfinder_AxisConfig& wireAxisConfig{wireAxis(wire, axis)};

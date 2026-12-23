@@ -6,6 +6,7 @@ add_executable(sim_tests
   gps_stream_test.cpp
   imu_test.cpp
   key_value_file_test.cpp
+  log_ring_test.cpp
   mount_test.cpp
   scenario_runner_test.cpp
   scenario_test.cpp

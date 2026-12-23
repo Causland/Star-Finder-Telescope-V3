@@ -159,10 +159,10 @@ float Telemetry::rateHz() const
 
 /// @details
 /// The first connection is not a reconnect.
-starfinder_Telemetry Telemetry::assemble(const ControlSnapshot_t& control,
-                                         const LinkSnapshot_t& link, const ConfigSnapshot_t& config,
-                                         const std::optional<GpsFix_t>& gps,
-                                         uint32_t freeHeapBytes) const
+starfinder_Telemetry Telemetry::assemble(
+    const ControlSnapshot_t& control, const LinkSnapshot_t& link, const ConfigSnapshot_t& config,
+    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): two counts; the names say which.
+    const std::optional<GpsFix_t>& gps, uint32_t freeHeapBytes, uint32_t logLinesDropped) const
 {
   starfinder_Telemetry message = starfinder_Telemetry_init_zero;
   message.telescope_time_us = control.nowUs;
@@ -221,6 +221,7 @@ starfinder_Telemetry Telemetry::assemble(const ControlSnapshot_t& control,
   message.system.link.bytes_in = link.bytesIn;
   message.system.link.bytes_out = link.bytesOut;
   message.system.link.udp_drops = link.udpDrops;
+  message.system.log_lines_dropped = logLinesDropped;
   message.system.tick_overruns = control.overruns;
   // Every fallback boots on the defaults; the boot log says why.
   message.system.config_source = config.source == ConfigSource::STORED

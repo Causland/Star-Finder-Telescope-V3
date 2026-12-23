@@ -86,7 +86,7 @@ at once; the tick only ever receives whole validated configurations.
 - The telescope always boots with a valid config.
 - Reboot-only values (per axis `gear_ratio`, `reversed`, `duty_min`, `duty_max`; the
   network's `telemetry_rate_hz` and `link_silence_timeout_us`; the GPS's
-  `stale_timeout_us`) are stored and returned by `ConfigGet` with their new value, but
+  `stale_timeout_us`; the log forwarder's `min_level` and `lines_per_step`) are stored and returned by `ConfigGet` with their new value, but
   take effect at the next boot. The response says a reboot is needed.
 - `ConfigSave` writes only when the supervisor allows (Hold or Fault with no focus
   target: no axis is moving), because an NVS write stalls flash-resident code on both

@@ -37,7 +37,8 @@ protected:
   /// @return the message.
   [[nodiscard]] starfinder_Telemetry assemble() const
   {
-    return m_telemetry.assemble(m_control, m_link, m_config, m_gps, m_freeHeapBytes);
+    return m_telemetry.assemble(m_control, m_link, m_config, m_gps, m_freeHeapBytes,
+                                m_logLinesDropped);
   }
 
   core::Telemetry m_telemetry{"v1", 10.0F}; ///< Under test.
@@ -49,6 +50,8 @@ protected:
   std::optional<core::GpsFix_t> m_gps; ///< The GPS fix.
   // cppcheck-suppress unusedStructMember ; false positive: `assemble` reads it.
   uint32_t m_freeHeapBytes{}; ///< Free heap, in bytes.
+  // cppcheck-suppress unusedStructMember ; false positive: `assemble` reads it.
+  uint32_t m_logLinesDropped{}; ///< Lines the log forwarder lost.
 };
 
 /// Expects every field of a wire axis to match a snapshot that has a setpoint and an output.
@@ -249,8 +252,16 @@ TEST_F(TelemetryTest, FieldsWithoutAnOwnerStayUnset)
 {
   const starfinder_Telemetry message{assemble()};
 
-  EXPECT_EQ(message.system.log_lines_dropped, 0U);
   EXPECT_FALSE(message.system.ota_confirmed);
+}
+
+TEST_F(TelemetryTest, LogLinesDroppedIsTheForwardersCount)
+{
+  EXPECT_EQ(assemble().system.log_lines_dropped, 0U);
+
+  m_logLinesDropped = 136;
+
+  EXPECT_EQ(assemble().system.log_lines_dropped, 136U);
 }
 
 TEST_F(TelemetryTest, GpsIsAbsentWithoutAFix)
@@ -304,7 +315,7 @@ TEST_F(TelemetryTest, LongVersionIsTruncated)
 
   const starfinder_Telemetry message{
       // cppcheck-suppress ignoredReturnValue ; false positive: it initializes `message`.
-      telemetry.assemble(m_control, m_link, m_config, m_gps, m_freeHeapBytes)};
+      telemetry.assemble(m_control, m_link, m_config, m_gps, m_freeHeapBytes, 0)};
 
   EXPECT_EQ(std::string_view{message.system.firmware_version}, std::string(47, 'x'));
 }

@@ -28,6 +28,7 @@ add_executable(core_tests
   imu_test.cpp
   link_monitor_test.cpp
   log_forwarder_test.cpp
+  log_publisher_test.cpp
   manual_control_test.cpp
   network_loop_test.cpp
   nmea_test.cpp

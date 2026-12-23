@@ -201,7 +201,7 @@ TEST_F(TelemetryPublisherTest, SendsToTheConnectedClient)
 {
   const auto client{connectFrom(HOST_A)};
 
-  m_publisher.publish(tickAt(5'000'000), {}, std::nullopt, 1234);
+  m_publisher.publish(tickAt(5'000'000), {}, std::nullopt, 1234, 0);
 
   const std::optional<starfinder_Telemetry> message{m_receiver->receive()};
   if (!message)
@@ -210,6 +210,20 @@ TEST_F(TelemetryPublisherTest, SendsToTheConnectedClient)
   }
   EXPECT_EQ(message->telescope_time_us, 5'000'000U);
   EXPECT_EQ(message->system.free_heap_bytes, 1234U);
+}
+
+TEST_F(TelemetryPublisherTest, ReportsTheLogLinesDropped)
+{
+  const auto client{connectFrom(HOST_A)};
+
+  m_publisher.publish(tickAt(5'000'000), {}, std::nullopt, 1234, 17);
+
+  const std::optional<starfinder_Telemetry> message{m_receiver->receive()};
+  if (!message)
+  {
+    FAIL() << "no datagram";
+  }
+  EXPECT_EQ(message->system.log_lines_dropped, 17U);
 }
 
 TEST_F(TelemetryPublisherTest, ReportsTheConfigSnapshot)
@@ -223,7 +237,7 @@ TEST_F(TelemetryPublisherTest, ReportsTheConfigSnapshot)
   (void)m_config.commit();
   const auto client{connectFrom(HOST_A)};
 
-  m_publisher.publish(tickAt(5'000'000), {}, std::nullopt, 1234);
+  m_publisher.publish(tickAt(5'000'000), {}, std::nullopt, 1234, 0);
 
   const std::optional<starfinder_Telemetry> message{m_receiver->receive()};
   if (!message)
@@ -245,7 +259,7 @@ TEST_F(TelemetryPublisherTest, SendsTheFix)
                                      .altM = 46.9,
                                      .utcUnixMs = 1'797'304'365'000,
                                      .ageUs = 250'000},
-                      1234);
+                      1234, 0);
 
   const std::optional<starfinder_Telemetry> message{m_receiver->receive()};
   if (!message)
@@ -283,7 +297,7 @@ TEST_F(TelemetryPublisherTest, SendsNothingBeforeTheFirstTick)
 {
   const auto client{connectFrom(HOST_A)};
 
-  m_publisher.publish(std::nullopt, {}, std::nullopt, 1234);
+  m_publisher.publish(std::nullopt, {}, std::nullopt, 1234, 0);
 
   EXPECT_TRUE(m_receiver->empty());
   EXPECT_EQ(m_sender.drops(), 0U);
@@ -295,7 +309,7 @@ TEST_F(TelemetryPublisherTest, FollowsTheCurrentClient)
   const auto clientA{connectFrom(HOST_A)};
   const auto clientB{connectFrom(HOST_B)};
 
-  m_publisher.publish(tickAt(5'000'000), {}, std::nullopt, 1234);
+  m_publisher.publish(tickAt(5'000'000), {}, std::nullopt, 1234, 0);
 
   EXPECT_TRUE(receiverB.receive().has_value());
   EXPECT_TRUE(m_receiver->empty());
@@ -308,7 +322,7 @@ TEST_F(TelemetryPublisherTest, NoListenerLeavesTheCommandLinkUp)
 
   for (int i{0}; i < 5; ++i)
   {
-    m_publisher.publish(tickAt(5'000'000), {}, std::nullopt, 1234);
+    m_publisher.publish(tickAt(5'000'000), {}, std::nullopt, 1234, 0);
   }
 
   EXPECT_TRUE(m_server.hasClient());
@@ -322,13 +336,13 @@ TEST_F(TelemetryPublisherTest, NoListenerLeavesTheCommandLinkUp)
 TEST_F(TelemetryPublisherTest, CountsBytesSentOnTopOfTheLinks)
 {
   const auto client{connectFrom(HOST_A)};
-  m_publisher.publish(tickAt(5'000'000), {}, std::nullopt, 1234);
+  m_publisher.publish(tickAt(5'000'000), {}, std::nullopt, 1234, 0);
   ASSERT_TRUE(m_receiver->receive().has_value());
   const std::size_t firstSize{m_receiver->lastSize()};
   core::LinkSnapshot_t link;
   link.bytesOut = 100;
 
-  m_publisher.publish(tickAt(5'100'000), link, std::nullopt, 1234);
+  m_publisher.publish(tickAt(5'100'000), link, std::nullopt, 1234, 0);
 
   const std::optional<starfinder_Telemetry> second{m_receiver->receive()};
   if (!second)
@@ -346,7 +360,7 @@ TEST_F(TelemetryPublisherTest, ReportsTheSendersDrops)
   const std::array<std::byte, 70'000> tooLarge{};
   m_sender.send(INADDR_LOOPBACK, m_receiver->port(), tooLarge);
 
-  m_publisher.publish(tickAt(5'000'000), {}, std::nullopt, 1234);
+  m_publisher.publish(tickAt(5'000'000), {}, std::nullopt, 1234, 0);
 
   const std::optional<starfinder_Telemetry> message{m_receiver->receive()};
   if (!message)

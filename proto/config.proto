@@ -23,6 +23,7 @@ message Config
   ImuConfig imu = 5;
   NetworkConfig network = 6;
   GpsConfig gps = 7;
+  optional LogForwarderSection log_forwarder = 8;
 }
 
 // One axis: its servo, controller, and the supervisor's caps and shaper tolerance for it.
@@ -95,4 +96,22 @@ message NetworkConfig
 message GpsConfig
 {
   optional uint64 stale_timeout_us = 1; // reboot
+}
+
+// Severity of a log line, most severe first; mirrors core::LogLevel.
+enum LogLevel
+{
+  LOG_LEVEL_UNSPECIFIED = 0;
+  LOG_LEVEL_ERROR = 1;
+  LOG_LEVEL_WARN = 2;
+  LOG_LEVEL_INFO = 3;
+  LOG_LEVEL_DEBUG = 4;
+  LOG_LEVEL_VERBOSE = 5;
+}
+
+// What the log forwarder sends to the ground station. Read once by the network side, at boot.
+message LogForwarderSection
+{
+  optional LogLevel min_level = 1;    // reboot; least severe level forwarded; default Info
+  optional uint32 lines_per_step = 2; // reboot; 1–64 lines sent per network pass; default 16
 }

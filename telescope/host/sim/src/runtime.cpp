@@ -3,8 +3,12 @@
 
 #include "sim/runtime.hpp"
 
+#include "core/log/log_line.hpp"
+
 #include <array>
 #include <chrono>
+#include <cstddef>
+#include <span>
 
 namespace sim
 {
@@ -21,15 +25,19 @@ constexpr int NETWORK_WAIT_MS{10};
 /// Free heap reported in telemetry: the host has no fixed heap to measure, so 0.
 constexpr uint32_t FREE_HEAP_BYTES{0};
 
+/// Event records drained from a detector at a time.
+constexpr std::size_t EVENT_BATCH{8};
+
 } // namespace
 
 Runtime::Runtime(const Clock& clock, core::ControlLoop& loop, ControlHooks& hooks,
                  core::CommandDispatcher& dispatcher, core::Telemetry& telemetry,
-                 core::ConfigStore& config, core::Gps& gps, RuntimePorts_t ports)
+                 core::ConfigStore& config, core::Gps& gps, LogWiring_t logs, RuntimePorts_t ports)
     : m_clock{clock}, m_loop{loop}, m_hooks{hooks}, m_dispatcher{dispatcher}, m_gps{gps},
-      m_ports{ports},
+      m_logs{logs}, m_ports{ports},
       m_network{m_server, dispatcher, config.current().network.linkSilenceTimeoutUs},
-      m_publisher{m_server, telemetry, m_sender, config, ports.telemetry}, m_runner{loop}
+      m_publisher{m_server, telemetry, m_sender, config, ports.telemetry},
+      m_logPublisher{m_server, m_sender, ports.log}, m_runner{loop}
 {
 }
 
@@ -116,6 +124,7 @@ void Runtime::runNetwork()
     m_link.store(m_network.snapshot().state);
     m_gps.step(now);
     publishTelemetry(now);
+    forwardLogs(now);
   }
 }
 
@@ -129,7 +138,35 @@ void Runtime::publishTelemetry(uint64_t nowUs)
     const std::scoped_lock lock{m_snapshotLock};
     m_telemetrySnapshot = m_published;
   }
-  m_publisher.publish(m_telemetrySnapshot, m_network.snapshot(), m_gps.fix(), FREE_HEAP_BYTES);
+  m_publisher.publish(m_telemetrySnapshot, m_network.snapshot(), m_gps.fix(), FREE_HEAP_BYTES,
+                      m_logs.forwarder.dropped());
+}
+
+/// @details Event lines are formatted here, on the network thread, from the compact records the
+/// detectors hold; the control tick only records them. Tick events go first, then network ones;
+/// the two rings are not merged by time.
+void Runtime::forwardLogs(uint64_t nowUs)
+{
+  const core::LinkState link{m_network.snapshot().state};
+  m_logs.networkEvents.observe(nowUs, link, m_gps.fix());
+  std::array<core::EventRecord_t, EVENT_BATCH> batch{};
+  for (const bool tick : {true, false})
+  {
+    for (;;)
+    {
+      const std::size_t count{tick ? m_logs.tickEvents.drain(batch)
+                                   : m_logs.networkEvents.drain(batch)};
+      for (const core::EventRecord_t& record : std::span{batch}.first(count))
+      {
+        m_logs.forwarder.push(core::formatEvent(record));
+      }
+      if (count < batch.size())
+      {
+        break;
+      }
+    }
+  }
+  m_logs.forwarder.step(link, m_logPublisher);
 }
 
 /// @details Ticks on a fixed schedule, as `vTaskDelayUntil` does: a tick that starts after the

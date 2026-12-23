@@ -48,6 +48,7 @@ inline core::Config_t validConfig()
                   .shapers = {SHAPER, SHAPER, SHAPER}},
       .network = {.telemetryRateHz = 10.0F, .linkSilenceTimeoutUs = 3'000'000},
       .gps = {.staleTimeoutUs = 5'000'000},
+      .logForwarder = {.minLevel = starfinder_LogLevel_LOG_LEVEL_INFO, .linesPerStep = 16},
   };
 }
 
@@ -93,6 +94,7 @@ inline core::Config_t otherConfig()
                   .shapers = {SHAPER, SHAPER, SHAPER}},
       .network = {.telemetryRateHz = 20.0F, .linkSilenceTimeoutUs = 4'000'000},
       .gps = {.staleTimeoutUs = 6'000'000},
+      .logForwarder = {.minLevel = starfinder_LogLevel_LOG_LEVEL_DEBUG, .linesPerStep = 32},
   };
 }
 

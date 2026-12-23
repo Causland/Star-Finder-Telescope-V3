@@ -211,7 +211,7 @@ void Runtime::publishTelemetry(uint64_t nowUs)
   m_telemetrySnapshot = m_published;
   portEXIT_CRITICAL(&m_snapshotLock);
   m_publisher.publish(m_telemetrySnapshot, m_network.snapshot(), m_gps.fix(),
-                      esp_get_free_heap_size());
+                      esp_get_free_heap_size(), 0); // 0: the log forwarder is wired in A4
 }
 
 /// @details A result that does not fit the results queue is dropped. That cannot happen: one
