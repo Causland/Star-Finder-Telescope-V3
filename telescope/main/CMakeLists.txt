@@ -4,6 +4,7 @@ idf_component_register(SRCS main.cpp
                          # ESP-IDF
                          esp_app_format
                          esp_driver_mcpwm
+                         esp_timer
                          log
                          # Project
                          core
