@@ -14,14 +14,14 @@ mod tests;
 mod track;
 
 use self::config::{ConfigEvent, ConfigState};
-pub use self::config::{ConfigOp, ConfigView};
+pub use self::config::{ConfigFile, ConfigOp, ConfigView};
 use self::connection::StopEvent;
 use self::jog::Jog;
 pub use self::jog::JogView;
 use self::logs::next_logs;
 #[cfg(all(test, not(any(windows, target_os = "macos"))))]
-use self::logs::unix_log_dir;
-pub use self::logs::{LogView, TelescopeLevel, log_dir, log_file_line};
+use self::logs::unix_data_dir;
+pub use self::logs::{LogView, TelescopeLevel, config_dir, data_dir, log_dir, log_file_line};
 use self::motion::{MotionTask, MoveEvent};
 pub use self::pointing::{OrientationView, PointingView, TargetRow};
 use self::pointing::{Pointing, PointingEvent};
@@ -63,6 +63,9 @@ pub struct ControllerConfig {
     pub log_capacity: usize,
     /// Where Save writes the log; `None` when the platform names no data directory.
     pub log_dir: Option<std::path::PathBuf>,
+    /// Where config export and import read and write; `None` when the platform names no
+    /// data directory.
+    pub config_dir: Option<std::path::PathBuf>,
     /// Where the session receives the telescope's log lines.
     pub telescope_log_addr: SocketAddr,
     /// The simulator `StartSim` runs; `None` looks for it (`sim::find_binary`).
@@ -85,6 +88,7 @@ impl Default for ControllerConfig {
             history_window: Duration::from_secs(120),
             log_capacity: 10_000,
             log_dir: log_dir(),
+            config_dir: config_dir(),
             telescope_log_addr: SocketAddr::from(([0, 0, 0, 0], 8002)),
             sim_binary: None,
             orient: OrientConfig::default(),
@@ -153,6 +157,16 @@ pub enum Intent {
     ConfigReset,
     /// Load the config from the telescope again.
     ConfigReload,
+    /// Write the telescope's config to `<name>.toml` in the config folder; an empty `name`
+    /// takes `config-YYYYMMDD-HHMMSS`.
+    ConfigExport {
+        name: String,
+        overwrite: bool,
+    },
+    /// Stage what the file (a name from `ConfigView::files`, without `.toml`) changes.
+    ConfigImport(String),
+    /// Read the config folder again into `ConfigView::files`.
+    ConfigListFiles,
     /// For tests: take this orientation, limits and sync as if Orient had run.
     #[cfg(test)]
     TestPointing {
@@ -544,6 +558,9 @@ impl Controller {
             Intent::ConfigSave => self.config_save(),
             Intent::ConfigReset => self.config_reset(),
             Intent::ConfigReload => self.config_reload(),
+            Intent::ConfigExport { name, overwrite } => self.config_export(&name, overwrite),
+            Intent::ConfigImport(name) => self.config_import(&name),
+            Intent::ConfigListFiles => self.config_list_files(),
             #[cfg(test)]
             Intent::TestPointing {
                 oriented,

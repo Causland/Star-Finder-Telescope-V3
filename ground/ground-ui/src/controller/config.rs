@@ -3,14 +3,18 @@
 //! saved, or reset to the defaults. One request runs at a time, in the background, and
 //! reports on `config_events`, tagged with the session it was sent on.
 
+use super::logs::{iso8601, stamped_name};
 use super::{Controller, LogKind};
 use ground_core::config_fields::{Kind, Value, field, partial_config};
+use ground_core::config_file;
 use ground_core::session::{Session, SessionError};
 use starfinder_proto::{
     Config, ConfigGet, ConfigGetReply, ConfigReset, ConfigSave, ConfigSet, ConfigSetReply,
     RejectReason, request, response,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::time::SystemTime;
 
 /// The config as published.
 #[derive(Clone, Debug, Default)]
@@ -26,6 +30,16 @@ pub struct ConfigView {
     pub reboot_needed: bool,
     /// The last outcome to show (e.g. "saved", "stop the axes first"), replaced by the next.
     pub notice: Option<String>,
+    /// The exported configs in the config folder, newest first.
+    pub files: Vec<ConfigFile>,
+}
+
+/// A `*.toml` file in the config folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfigFile {
+    /// The file name without `.toml`.
+    pub name: String,
+    pub modified: SystemTime,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -211,6 +225,114 @@ impl Controller {
         } else {
             view.staged.insert(f.path, value);
         }
+    }
+
+    fn config_notice(&mut self, text: String) {
+        self.log(LogKind::Info, format!("config {text}"));
+        self.telescope_config.view.notice = Some(text);
+    }
+
+    /// The path of `<name>.toml` in the config folder, or the notice to show instead.
+    fn config_path(&self, name: &str) -> Result<PathBuf, String> {
+        if name.contains(['/', '\\']) || name.starts_with('.') {
+            return Err("invalid file name".into());
+        }
+        let dir = self.config.config_dir.as_ref();
+        let dir = dir.ok_or("no data directory (set XDG_DATA_HOME or HOME)")?;
+        Ok(dir.join(format!("{name}.toml")))
+    }
+
+    pub(super) fn config_list_files(&mut self) {
+        let mut files = Vec::new();
+        if let Some(dir) = &self.config.config_dir
+            && let Ok(entries) = std::fs::read_dir(dir)
+        {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let name = path.file_name().and_then(|n| n.to_str());
+                let Some(name) = name.and_then(|n| n.strip_suffix(".toml")) else {
+                    continue;
+                };
+                let modified = entry.metadata().and_then(|m| m.modified());
+                if let Ok(modified) = modified {
+                    files.push(ConfigFile {
+                        name: name.to_string(),
+                        modified,
+                    });
+                }
+            }
+        }
+        files.sort_by(|a, b| {
+            b.modified
+                .cmp(&a.modified)
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        self.telescope_config.view.files = files;
+    }
+
+    /// Writes the telescope's config (not the staged edits) to `<name>.toml`.
+    pub(super) fn config_export(&mut self, name: &str, overwrite: bool) {
+        let Some(telescope) = self.telescope_config.view.telescope else {
+            self.config_notice("export: the config is not loaded yet".into());
+            return;
+        };
+        let now = SystemTime::now();
+        let name = match name.trim() {
+            "" => stamped_name("config", now),
+            name => name.to_string(),
+        };
+        let result = self.config_path(&name).and_then(|path| {
+            if path.exists() && !overwrite {
+                return Err(format!("{name}.toml exists"));
+            }
+            let text = config_file::export(&telescope, &iso8601(now))?;
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            }
+            std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+            Ok(path)
+        });
+        let text = match result {
+            Ok(path) => format!("exported to {}", path.display()),
+            Err(error) => error,
+        };
+        self.config_notice(text);
+        self.config_list_files();
+    }
+
+    /// Stages what the file changes from the telescope's config; sends nothing.
+    pub(super) fn config_import(&mut self, name: &str) {
+        if self.telescope_config.view.telescope.is_none() {
+            self.config_notice("import: the config is not loaded yet".into());
+            return;
+        }
+        let imported = self
+            .config_path(name)
+            .and_then(|path| {
+                std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
+            })
+            .and_then(|text| config_file::import(&text));
+        let imported = match imported {
+            Ok(imported) => imported,
+            Err(error) => {
+                self.config_notice(format!("import: {error}"));
+                return;
+            }
+        };
+        let telescope = self.telescope_config.view.telescope;
+        let mut changes = 0;
+        for (path, value) in imported.values {
+            let differs = telescope
+                .as_ref()
+                .is_none_or(|t| field(path).is_none_or(|f| (f.get)(t) != Some(value)));
+            changes += usize::from(differs);
+            self.config_stage(path, value);
+        }
+        let mut text = format!("imported {changes} changes from {name}.toml");
+        if !imported.skipped.is_empty() {
+            text.push_str(&format!("; skipped: {}", imported.skipped.join(", ")));
+        }
+        self.config_notice(text);
     }
 
     pub(super) fn config_unstage(&mut self, path: &'static str) {

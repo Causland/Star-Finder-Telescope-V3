@@ -111,7 +111,7 @@ pub fn log_file_line(entry: &LogEntry) -> String {
 }
 
 /// `(year, month, day, hour, minute, second, millisecond)` in UTC.
-fn utc(at: SystemTime) -> (i64, u32, u32, u32, u32, u32, u32) {
+pub(super) fn utc(at: SystemTime) -> (i64, u32, u32, u32, u32, u32, u32) {
     let since = at.duration_since(UNIX_EPOCH).unwrap_or_default();
     let secs = since.as_secs() as i64;
     let days = secs.div_euclid(86_400);
@@ -138,24 +138,29 @@ fn utc(at: SystemTime) -> (i64, u32, u32, u32, u32, u32, u32) {
     )
 }
 
-fn iso8601(at: SystemTime) -> String {
+pub(super) fn iso8601(at: SystemTime) -> String {
     let (y, mo, d, h, mi, s, ms) = utc(at);
     format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}.{ms:03}Z")
 }
 
-/// `log-YYYYMMDD-HHMMSS.txt`
-fn file_name(at: SystemTime) -> String {
+/// `{prefix}-YYYYMMDD-HHMMSS`
+pub(super) fn stamped_name(prefix: &str, at: SystemTime) -> String {
     let (y, mo, d, h, mi, s, _) = utc(at);
-    format!("log-{y:04}{mo:02}{d:02}-{h:02}{mi:02}{s:02}.txt")
+    format!("{prefix}-{y:04}{mo:02}{d:02}-{h:02}{mi:02}{s:02}")
 }
 
-/// Where saved logs go: `starfinder/logs` under the user's data directory
+/// `log-YYYYMMDD-HHMMSS.txt`
+fn file_name(at: SystemTime) -> String {
+    format!("{}.txt", stamped_name("log", at))
+}
+
+/// The app's data directory: `starfinder` under the user's data directory
 /// (`$XDG_DATA_HOME`, else `~/.local/share`; `~/Library/Application Support` on macOS,
 /// `%APPDATA%` on Windows). `None` when the environment names none.
-pub fn log_dir() -> Option<PathBuf> {
+pub fn data_dir() -> Option<PathBuf> {
     #[cfg(windows)]
     {
-        std::env::var_os("APPDATA").map(|dir| PathBuf::from(dir).join("starfinder").join("logs"))
+        std::env::var_os("APPDATA").map(|dir| PathBuf::from(dir).join("starfinder"))
     }
     #[cfg(target_os = "macos")]
     {
@@ -163,22 +168,31 @@ pub fn log_dir() -> Option<PathBuf> {
             PathBuf::from(home)
                 .join("Library/Application Support")
                 .join("starfinder")
-                .join("logs")
         })
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
-        unix_log_dir(std::env::var_os("XDG_DATA_HOME"), std::env::var_os("HOME"))
+        unix_data_dir(std::env::var_os("XDG_DATA_HOME"), std::env::var_os("HOME"))
     }
 }
 
+/// Where saved logs go: `logs` in the data directory.
+pub fn log_dir() -> Option<PathBuf> {
+    data_dir().map(|dir| dir.join("logs"))
+}
+
+/// Where exported configs go: `config` in the data directory.
+pub fn config_dir() -> Option<PathBuf> {
+    data_dir().map(|dir| dir.join("config"))
+}
+
 #[cfg(not(any(windows, target_os = "macos")))]
-pub(super) fn unix_log_dir(xdg: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+pub(super) fn unix_data_dir(xdg: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
     let data = match xdg.filter(|dir| !dir.is_empty()) {
         Some(dir) => PathBuf::from(dir),
         None => PathBuf::from(home.filter(|dir| !dir.is_empty())?).join(".local/share"),
     };
-    Some(data.join("starfinder").join("logs"))
+    Some(data.join("starfinder"))
 }
 
 /// Telescope lines taken off the broadcast in one go.

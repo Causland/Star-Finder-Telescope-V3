@@ -2810,6 +2810,193 @@ mod config {
         let limits = controller.snapshot().borrow().pointing.limits.unwrap();
         assert_eq!(limits.el.max_rate_dps, 3.0);
     }
+
+    /// A controller whose config folder is `dir`, connected with the config loaded.
+    async fn with_folder(dir: &std::path::Path) -> (ControllerHandle, Fake) {
+        let (controller, fake, _) = connected_with(ControllerConfig {
+            config_dir: Some(dir.to_path_buf()),
+            ..config()
+        })
+        .await;
+        (controller, fake)
+    }
+
+    fn export_text(config: &Config) -> String {
+        ground_core::config_file::export(config, "2026-01-01T00:00:00.000Z").unwrap()
+    }
+
+    async fn notice_with(controller: &ControllerHandle, part: &'static str) -> String {
+        let snapshot = wait_snapshot(controller, |s| {
+            s.config.notice.as_deref().is_some_and(|n| n.contains(part))
+        })
+        .await;
+        snapshot.config.notice.clone().unwrap()
+    }
+
+    #[tokio::test]
+    async fn export_writes_the_telescope_values_not_staged_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let (controller, _fake) = with_folder(&dir.path().join("config")).await;
+        stage(&controller, KP, Value::F64(0.9)).await;
+        controller.send(Intent::ConfigExport {
+            name: " bench ".into(),
+            overwrite: false,
+        });
+        let notice = notice_with(&controller, "exported to").await;
+        let path = dir.path().join("config").join("bench.toml");
+        assert!(notice.contains(path.to_str().unwrap()), "{notice}");
+        let imported =
+            ground_core::config_file::import(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(imported.values.get(KP), Some(&Value::F64(0.5)));
+        let snapshot = wait_snapshot(&controller, |s| !s.config.files.is_empty()).await;
+        assert_eq!(snapshot.config.files[0].name, "bench");
+        assert_eq!(snapshot.config.staged, staged(&[(KP, Value::F64(0.9))]));
+    }
+
+    #[tokio::test]
+    async fn export_does_not_overwrite_unless_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let (controller, _fake) = with_folder(dir.path()).await;
+        let path = dir.path().join("bench.toml");
+        let export = |overwrite| Intent::ConfigExport {
+            name: "bench".into(),
+            overwrite,
+        };
+        controller.send(export(false));
+        notice_with(&controller, "exported to").await;
+        std::fs::write(&path, "marker").unwrap();
+        controller.send(export(false));
+        let notice = notice_with(&controller, "exists").await;
+        assert_eq!(notice, "bench.toml exists");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "marker");
+        controller.send(export(true));
+        wait_snapshot(&controller, |s| {
+            s.config
+                .notice
+                .as_deref()
+                .is_some_and(|n| n.contains("exported"))
+        })
+        .await;
+        assert_ne!(std::fs::read_to_string(&path).unwrap(), "marker");
+    }
+
+    #[tokio::test]
+    async fn export_rejects_a_path_like_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("config");
+        let (controller, _fake) = with_folder(&folder).await;
+        for name in ["../x", "a/b", "a\\b", ".hidden"] {
+            controller.send(Intent::ConfigExport {
+                name: name.into(),
+                overwrite: true,
+            });
+            // Intents run in order: the valid one after it clears the previous notice.
+            controller.send(Intent::ConfigExport {
+                name: "ok".into(),
+                overwrite: true,
+            });
+            notice_with(&controller, "exported to").await;
+            controller.send(Intent::ConfigDiscard);
+        }
+        // Only the valid exports were written; the bad ones left notices.
+        controller.send(Intent::ConfigExport {
+            name: "../x".into(),
+            overwrite: true,
+        });
+        let notice = notice_with(&controller, "invalid file name").await;
+        assert_eq!(notice, "invalid file name");
+        assert!(!dir.path().join("x.toml").exists());
+        let names: Vec<_> = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["ok.toml"]);
+    }
+
+    #[tokio::test]
+    async fn import_stages_differing_values_and_sends_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (controller, mut fake) = with_folder(dir.path()).await;
+        let file = changed(&[(KP, Value::F64(0.9))]);
+        std::fs::write(dir.path().join("in.toml"), export_text(&file)).unwrap();
+        controller.send(Intent::ConfigImport("in".into()));
+        let snapshot = wait_snapshot(&controller, |s| !s.config.staged.is_empty()).await;
+        assert_eq!(snapshot.config.staged, staged(&[(KP, Value::F64(0.9))]));
+        assert_eq!(
+            snapshot.config.notice.as_deref(),
+            Some("imported 1 changes from in.toml")
+        );
+        fake.expect_no_command(Duration::from_millis(200)).await;
+    }
+
+    #[tokio::test]
+    async fn import_of_own_export_stages_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (controller, _fake) = with_folder(dir.path()).await;
+        controller.send(Intent::ConfigExport {
+            name: "own".into(),
+            overwrite: false,
+        });
+        notice_with(&controller, "exported to").await;
+        controller.send(Intent::ConfigImport("own".into()));
+        let notice = notice_with(&controller, "imported").await;
+        assert_eq!(notice, "imported 0 changes from own.toml");
+        assert!(controller.snapshot().borrow().config.staged.is_empty());
+    }
+
+    #[tokio::test]
+    async fn import_reports_skipped_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let (controller, _fake) = with_folder(dir.path()).await;
+        let text = format!(
+            "{}\n[nonsense]\nfoo = 1\n",
+            export_text(&telescope_config())
+        );
+        std::fs::write(dir.path().join("odd.toml"), text).unwrap();
+        controller.send(Intent::ConfigImport("odd".into()));
+        let notice = notice_with(&controller, "skipped: ").await;
+        assert!(notice.starts_with("imported 0 changes from odd.toml; skipped: "));
+        assert!(notice.contains("nonsense"), "{notice}");
+    }
+
+    #[tokio::test]
+    async fn import_of_a_bad_file_stages_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (controller, _fake) = with_folder(dir.path()).await;
+        std::fs::write(dir.path().join("bad.toml"), "not toml [").unwrap();
+        controller.send(Intent::ConfigImport("bad".into()));
+        notice_with(&controller, "import:").await;
+        assert!(controller.snapshot().borrow().config.staged.is_empty());
+    }
+
+    #[tokio::test]
+    async fn files_are_listed_newest_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let (controller, _fake) = with_folder(dir.path()).await;
+        let now = std::time::SystemTime::now();
+        for (name, age) in [("old", 300), ("new", 100), ("mid", 200)] {
+            let file = std::fs::File::create(dir.path().join(format!("{name}.toml"))).unwrap();
+            file.set_modified(now - Duration::from_secs(age)).unwrap();
+        }
+        std::fs::write(dir.path().join("note.txt"), "x").unwrap();
+        controller.send(Intent::ConfigListFiles);
+        let snapshot = wait_snapshot(&controller, |s| !s.config.files.is_empty()).await;
+        let names: Vec<_> = snapshot.config.files.iter().map(|f| &*f.name).collect();
+        assert_eq!(names, ["new", "mid", "old"]);
+    }
+
+    #[tokio::test]
+    async fn a_missing_config_folder_lists_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (controller, _fake) = with_folder(&dir.path().join("none")).await;
+        controller.send(Intent::ConfigListFiles);
+        controller.send(Intent::ConfigExport {
+            name: "../x".into(),
+            overwrite: false,
+        });
+        notice_with(&controller, "invalid").await;
+        assert!(controller.snapshot().borrow().config.files.is_empty());
+    }
 }
 
 mod logs {
@@ -3081,17 +3268,29 @@ mod logs {
         let xdg = Some(OsString::from("/x/data"));
         let home = Some(OsString::from("/home/u"));
         assert_eq!(
-            super::super::unix_log_dir(xdg.clone(), home.clone()),
-            Some(PathBuf::from("/x/data/starfinder/logs"))
+            super::super::unix_data_dir(xdg.clone(), home.clone()),
+            Some(PathBuf::from("/x/data/starfinder"))
         );
         assert_eq!(
-            super::super::unix_log_dir(None, home.clone()),
-            Some(PathBuf::from("/home/u/.local/share/starfinder/logs"))
+            super::super::unix_data_dir(None, home.clone()),
+            Some(PathBuf::from("/home/u/.local/share/starfinder"))
         );
         assert_eq!(
-            super::super::unix_log_dir(Some(OsString::new()), home),
-            Some(PathBuf::from("/home/u/.local/share/starfinder/logs"))
+            super::super::unix_data_dir(Some(OsString::new()), home),
+            Some(PathBuf::from("/home/u/.local/share/starfinder"))
         );
-        assert_eq!(super::super::unix_log_dir(None, None), None);
+        assert_eq!(super::super::unix_data_dir(None, None), None);
+    }
+
+    #[test]
+    fn config_dir_is_beside_the_logs() {
+        use std::ffi::OsString;
+        use std::path::PathBuf;
+        let data = super::super::unix_data_dir(Some(OsString::from("/x/data")), None).unwrap();
+        assert_eq!(
+            data.join("config"),
+            PathBuf::from("/x/data/starfinder/config")
+        );
+        assert_eq!(data.join("logs"), PathBuf::from("/x/data/starfinder/logs"));
     }
 }
