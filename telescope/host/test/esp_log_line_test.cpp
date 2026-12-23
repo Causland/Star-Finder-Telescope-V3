@@ -58,6 +58,40 @@ TEST(EspLogLine, ACallerTruncationIsKept)
   EXPECT_TRUE(core::parseLogLine(std::string(300, 'a')).truncated);
 }
 
+TEST(EspLogLine, ACutInsideAMultiByteCharacterDropsTheFragment)
+{
+  const std::string euro{"\xE2\x82\xAC"}; // 3 bytes
+  for (std::size_t keep{1}; keep < euro.size(); ++keep)
+  {
+    const core::LogLine_t line{core::parseLogLine("I (1) t: ab" + euro.substr(0, keep), true)};
+    EXPECT_EQ(textOf(line), "I (1) t: ab") << keep;
+    EXPECT_TRUE(line.truncated);
+  }
+  EXPECT_EQ(textOf(core::parseLogLine("I (1) t: " + euro, true)), "I (1) t: " + euro);
+  // A whole character is kept when nothing was cut.
+  EXPECT_EQ(textOf(core::parseLogLine("x\xE2\x82")), "x\xE2\x82");
+}
+
+TEST(EspLogLine, ACutAtTheRawLimitEndsOnWholeCharacters)
+{
+  core::LogCapture capture;
+  std::string raw(core::RAW_LOG_MAX - 4, 'a');
+  raw += "\xE2\x82\xAC\xE2\x82\xAC"; // the second one is cut at the limit
+  capture.push(raw);
+  std::array<core::LogLine_t, 1> out{};
+  ASSERT_EQ(capture.drain(out), 1U);
+  EXPECT_TRUE(out.at(0).truncated);
+  const std::string text{textOf(out.at(0))};
+  EXPECT_EQ(text.substr(text.size() - 3), "\xE2\x82\xAC");
+}
+
+TEST(EspLogLine, ACutAfterAnEscapeLeavesNoEscapeBytes)
+{
+  EXPECT_EQ(textOf(core::parseLogLine("abc\x1b", true)), "abc");
+  EXPECT_EQ(textOf(core::parseLogLine("abc\x1b[", true)), "abc");
+  EXPECT_EQ(textOf(core::parseLogLine("abc\x1b[0;3", true)), "abc");
+}
+
 TEST(LogCapture, DrainsInOrder)
 {
   core::LogCapture capture;

@@ -46,6 +46,36 @@ bool levelFromLetter(char letter, LogLevel& level)
   }
 }
 
+/// @param[in] text text that may end in the first part of a UTF-8 sequence.
+/// @return `text` without such an incomplete last sequence.
+std::string_view trimIncompleteUtf8(std::string_view text)
+{
+  constexpr std::size_t LONGEST_SEQUENCE{4};
+  for (std::size_t back{1}; back <= std::min(LONGEST_SEQUENCE - 1, text.size()); ++back)
+  {
+    const auto byte{static_cast<unsigned char>(text[text.size() - back])};
+    if ((byte & 0xC0U) == 0x80U)
+    {
+      continue; // a continuation byte: keep looking for its lead byte
+    }
+    std::size_t needed{1};
+    if ((byte & 0xE0U) == 0xC0U)
+    {
+      needed = 2;
+    }
+    else if ((byte & 0xF0U) == 0xE0U)
+    {
+      needed = 3;
+    }
+    else if ((byte & 0xF8U) == 0xF0U)
+    {
+      needed = 4;
+    }
+    return needed > back ? text.substr(0, text.size() - back) : text;
+  }
+  return text;
+}
+
 } // namespace
 
 LogLine_t parseLogLine(std::string_view raw, bool rawTruncated)
@@ -55,7 +85,11 @@ LogLine_t parseLogLine(std::string_view raw, bool rawTruncated)
   std::size_t i{};
   for (; i < raw.size() && length < clean.size(); ++i)
   {
-    if (raw[i] == ESCAPE && i + 1 < raw.size() && raw[i + 1] == '[')
+    if (raw[i] == ESCAPE && i + 1 == raw.size())
+    {
+      continue; // a lone escape at the end: the start of a sequence that was cut off
+    }
+    if (raw[i] == ESCAPE && raw[i + 1] == '[')
     {
       i += 2; // skip to the final byte of the sequence
       while (i < raw.size() && (raw[i] < '@' || raw[i] > '~'))
@@ -68,7 +102,12 @@ LogLine_t parseLogLine(std::string_view raw, bool rawTruncated)
     ++length;
   }
 
-  const std::string_view text{clean.data(), length};
+  const bool cut{rawTruncated || i < raw.size()};
+  std::string_view text{clean.data(), length};
+  if (cut)
+  {
+    text = trimIncompleteUtf8(text); // a cut can end inside a multi-byte character
+  }
   LogLevel level{LogLevel::INFO};
   // The prefix is `L (`: the letter, a space, an opening bracket.
   if (text.size() >= 3 && text[1] == ' ' && text[2] == '(')
@@ -76,7 +115,7 @@ LogLine_t parseLogLine(std::string_view raw, bool rawTruncated)
     (void)levelFromLetter(text[0], level);
   }
   LogLine_t line{makeLogLine(level, text)};
-  line.truncated = line.truncated || rawTruncated || i < raw.size();
+  line.truncated = line.truncated || cut;
   return line;
 }
 
