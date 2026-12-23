@@ -1435,6 +1435,8 @@ version = "0.1.0"
 dependencies = [
  "ephemeris",
  "prost",
+ "prost-types",
+ "protox",
  "starfinder-proto",
  "tempfile",
  "thiserror 2.0.21",

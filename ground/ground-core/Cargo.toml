@@ -17,6 +17,8 @@ test-support = []
 
 [dev-dependencies]
 tempfile.workspace = true
+protox.workspace = true
+prost-types = "0.14"
 
 [lints]
 workspace = true
