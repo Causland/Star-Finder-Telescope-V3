@@ -568,6 +568,11 @@ async fn coarse_nudges_stop_at_the_high_switch_and_back_off_from_the_measured_an
     assert!(measured < 200.0);
 }
 
+/// The sim's focus slew cap (`CONTROL_CONFIG.supervisor.caps`, `telescope/host/sim/src/main.cpp`).
+const FOCUS_MAX_DPS: f64 = 30.0;
+/// Stop's reach: a telemetry period, the request, and a control tick, with room to spare.
+const STOP_LATENCY_S: f64 = 0.5;
+
 #[tokio::test(flavor = "multi_thread")]
 async fn focus_stop_mid_move_leaves_focus_stopped() {
     let (_sim, session) = start().await;
@@ -576,22 +581,36 @@ async fn focus_stop_mid_move_leaves_focus_stopped() {
     let start_deg = f64::from(focus_now(&session, &focuser).focus.unwrap().angle_deg);
     let focus = focus_now(&session, &focuser);
     let target = focuser.nudge(45.0, Some(&focus)).await.unwrap();
-    wait_focus(&session, |f| {
+    let seen = wait_focus(&session, |f| {
         f.setpoint_deg.is_some() && f64::from(f.angle_deg) > start_deg + 3.0
     })
     .await;
+    let seen_deg = f64::from(seen.angle_deg);
     focuser.stop().await.unwrap();
     assert!(!focuser.holds_target());
-    let stopped = wait_focus(&session, |f| f.setpoint_deg.is_none()).await;
+    // Stop ends the move: the go-to to the measured angle is settled within the hold band
+    // (well inside the 3 s allowed).
+    let stopped = tokio::time::timeout(
+        Duration::from_secs(3),
+        wait_focus(&session, |f| f.setpoint_deg.is_none()),
+    )
+    .await
+    .expect("focus still has a setpoint 3 s after Stop");
+    // It came to rest near where it was when Stop was sent: the move coasts for the stop's
+    // latency at the slew cap, and the go-to settles within the hold band.
+    let stopped_deg = f64::from(stopped.angle_deg);
+    let reach = seen_deg + FOCUS_MAX_DPS * STOP_LATENCY_S + FOCUS_BAND_DEG;
+    assert!(
+        stopped_deg <= reach,
+        "stopped at {stopped_deg}, but {seen_deg} when Stop was sent"
+    );
+    assert!(reach < target, "the test move is too short to tell");
     tokio::time::sleep(Duration::from_millis(600)).await;
-    let later = focus_now(&session, &focuser);
-    let later = later.focus.unwrap();
+    let later = focus_now(&session, &focuser).focus.unwrap();
     assert!(later.setpoint_deg.is_none());
     assert!(
-        (f64::from(later.angle_deg) - f64::from(stopped.angle_deg)).abs() < 1.0,
-        "focus kept moving: {} → {}",
-        stopped.angle_deg,
+        (f64::from(later.angle_deg) - stopped_deg).abs() <= FOCUS_BAND_DEG,
+        "focus kept moving: {stopped_deg} → {}",
         later.angle_deg
     );
-    assert!(f64::from(later.angle_deg) < target - FOCUS_BAND_DEG);
 }

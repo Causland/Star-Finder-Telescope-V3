@@ -70,6 +70,23 @@ impl State {
     }
 }
 
+/// Counts a go-to as in flight until dropped, also when its future is dropped mid-await.
+struct InFlight<'a>(&'a Mutex<State>);
+
+impl<'a> InFlight<'a> {
+    fn start(state: &'a Mutex<State>) -> (InFlight<'a>, u64) {
+        let mut guard = state.lock().unwrap();
+        guard.in_flight += 1;
+        (InFlight(state), guard.generation)
+    }
+}
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().in_flight -= 1;
+    }
+}
+
 /// Moves the focus axis. Clones share one target.
 #[derive(Clone)]
 pub struct Focuser {
@@ -166,16 +183,12 @@ impl Focuser {
     /// Goes to `angle_deg` and holds it as the target. A failure other than a refusal
     /// keeps the old target: the go-to may have landed.
     pub async fn move_to(&self, angle_deg: f64) -> Result<(), FocusError> {
-        let generation = {
-            let mut state = self.state();
-            state.in_flight += 1;
-            state.generation
-        };
+        let (in_flight, generation) = InFlight::start(&self.state);
         let result = self
             .session
             .focus(focus::Move::GoToDeg(angle_deg as f32))
             .await;
-        self.state().in_flight -= 1;
+        drop(in_flight);
         match result {
             Ok(accepted_at_us) => {
                 let mut state = self.state();
@@ -453,6 +466,21 @@ mod tests {
         let stale = stale(axis(12.0));
         let (second, command) = exchange(&mut fake, focuser.nudge(2.0, Some(&stale))).await;
         assert_eq!((second.unwrap(), command), (16.0, go_to(16.0)));
+    }
+
+    #[tokio::test]
+    async fn a_dropped_nudge_does_not_leave_a_go_to_counted_in_flight() {
+        let (focuser, mut fake) = held_target().await;
+        let sample = fresh(moving(1.0, 2.0));
+        let nudge = focuser.nudge(2.0, Some(&sample));
+        // The fake never answers; the caller gives up mid-await.
+        let silent = async { fake.next_command().await };
+        tokio::select! {
+            _ = nudge => panic!("no reply was sent"),
+            _ = silent => {}
+        }
+        focuser.observe(Some(&fresh(axis(2.0))));
+        assert!(!focuser.holds_target());
     }
 
     #[tokio::test]
