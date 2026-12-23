@@ -31,7 +31,8 @@ pub struct SessionConfig {
     pub telemetry: TelemetryBind,
     /// Ping after this long without an exchange; well under the telescope's 3 s timeout.
     pub idle_ping: Duration,
-    /// A response not arriving within this closes the session.
+    /// A response not arriving within this counts as a lost link: the request fails and
+    /// the link is redialled. Also the connect timeout of every dial.
     pub request_timeout: Duration,
     /// A lost link is redialled this often, until it is back or the session is closed.
     pub reconnect_period: Duration,
@@ -140,7 +141,7 @@ pub enum SessionError {
     ProtocolMismatch { telescope: u32 },
     #[error("unexpected reply from the telescope")]
     UnexpectedReply,
-    #[error("Hello is sent by connect only")]
+    #[error("Hello is sent by the session itself, on every connect and redial")]
     HelloNotAllowed,
     #[error("rejected: {reason:?} {detail}")]
     Rejected {
@@ -356,6 +357,13 @@ impl Session {
     /// While the link is being redialled, records that a stop is wanted and returns `true`:
     /// after the next `Hello` the session sends `TrajectoryAbort` then a manual stop before
     /// any other command. Otherwise does nothing and returns `false`.
+    ///
+    /// On `false` the stop is not queued, and the caller must still get it sent: send it
+    /// directly (`TrajectoryAbort`, then a manual stop). If that fails with
+    /// `Reconnecting`, or the link is not `Connected` (the drop is not yet published),
+    /// call this again about every 50 ms until it returns `true` or a direct stop
+    /// succeeds. A `Closed` link needs nothing: the telescope runs out its buffer and
+    /// holds.
     pub fn stop_when_reconnected(&self) -> bool {
         let mut pending = self.shared.pending_stop.lock();
         let reconnecting = matches!(self.state.borrow().link, LinkState::Reconnecting { .. });

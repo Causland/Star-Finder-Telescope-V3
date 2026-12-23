@@ -634,10 +634,13 @@ async fn stop_during_drop_wins() {
     .await;
     tokio::time::sleep(Duration::from_secs(3)).await;
     let seen = modes.lock().unwrap().clone();
+    // Telemetry sent before the stop took effect may still show Trajectory; once Hold is
+    // seen, Trajectory never comes back.
+    assert!(seen.contains(&Mode::Hold), "{seen:?}");
     assert!(
-        !seen.contains(&Mode::Trajectory)
-            || seen.iter().position(|m| *m == Mode::Hold)
-                < seen.iter().position(|m| *m == Mode::Trajectory),
+        seen.iter()
+            .skip_while(|m| **m != Mode::Hold)
+            .all(|m| *m != Mode::Trajectory),
         "{seen:?}"
     );
     assert!(

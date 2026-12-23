@@ -68,7 +68,12 @@ the first slice of `ground-core`, tested against `telescope-sim`:
 - **Telemetry**: one task receives datagrams from the telescope's IP only (port 8001 by
   default) and decodes them. It counts datagrams that fail to decode and failed
   receives, and drops (and counts) a datagram older than the telemetry it already holds,
-  so reordering on Wi-Fi never shows an older position.
+  so reordering on Wi-Fi never shows an older position. Telemetry sent before a link
+  drop that arrives late is not kept apart: after a reconnect that found a reboot, a
+  datagram stamped later than the new boot clock allows is from before the reboot, and
+  is dropped and counted in `telemetry_out_of_order` (neither stored nor broadcast);
+  without a reboot it is judged like any datagram, dropped within the 1 s reorder window
+  behind the held one and otherwise accepted as the current state.
 - **Tracker** (the planner's rolling trajectory, without the planning):
   `Session::track(path, config)` follows a `Path` (axis angles at a UTC time; `Sweep`
   and `Point` so far). It first sends `TrajectoryAbort` to clear stale points, uploads
@@ -111,8 +116,10 @@ the first slice of `ground-core`, tested against `telescope-sim`:
   an upload cut off by the drop was applied after all) and topping up from there; Hold
   with the last uploaded point at or before the telescope clock restarts the same path
   as a fresh start (clear, upload, `StartTrajectory`); any other mode ends it
-  `TelescopeEnded { mode }`. A drop before `StartTrajectory` was acknowledged redoes
-  the whole start inside `track` (which then returns once the link is back). Telemetry
+  `TelescopeEnded { mode }`. A drop before `StartTrajectory` was acknowledged, the
+  clear-first abort included, redoes the whole start inside `track` (which then returns
+  once the link is back); if the telescope rebooted meanwhile, `track` fails with
+  `TrackError::TelescopeRebooted` and starts nothing on it. Telemetry
   seen during or just after a drop is not judged as the telescope leaving Trajectory.
   `replace_path` while waiting keeps the new path for the resume. `stop()` wins over
   all of this: if the abort fails with `Reconnecting`, or the link is being redialled

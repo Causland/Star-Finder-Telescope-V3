@@ -151,9 +151,9 @@ impl CommandTask {
         Ok(hello)
     }
 
-    /// Serves commands until the link fails, `shutdown` is notified, or every `Session`
-    /// is dropped; a lost link is redialled every `reconnect_period`. Then publishes
-    /// `Closed` and fails whatever is still queued.
+    /// Serves commands, redialling a lost link every `reconnect_period`, until `shutdown`
+    /// is notified, every `Session` is dropped, or a redial finds a protocol mismatch.
+    /// Then publishes `Closed` and fails whatever is still queued.
     pub(crate) async fn run(
         mut self,
         mut commands: mpsc::Receiver<Envelope>,
