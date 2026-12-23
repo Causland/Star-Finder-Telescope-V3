@@ -8,8 +8,11 @@
 #include "core/dispatch/command_dispatcher.hpp"
 #include "core/gps/gps.hpp"
 #include "core/link_state.hpp"
+#include "core/log/event_logger.hpp"
+#include "core/log/log_forwarder.hpp"
 #include "core/supervisor/safety_supervisor.hpp"
 #include "core/telemetry/telemetry.hpp"
+#include "esp32/esp_log_source.hpp"
 #include "esp32/gpio_digital_input.hpp"
 #include "esp32/i2c_bus.hpp"
 #include "esp32/imu_reader.hpp"
@@ -27,6 +30,7 @@
 #include <esp_check.h>
 #include <esp_err.h>
 #include <esp_log.h>
+#include <esp_timer.h>
 
 #include <cstdint>
 #include <span>
@@ -103,29 +107,14 @@ constexpr core::Config_t DEFAULTS{
     .logForwarder = {.minLevel = starfinder_LogLevel_LOG_LEVEL_INFO, .linesPerStep = 16},
 };
 
-/// Name of a mode, for logging.
-const char* modeName(core::Mode mode)
-{
-  switch (mode)
-  {
-  case core::Mode::HOLD:
-    return "hold";
-  case core::Mode::MANUAL:
-    return "manual";
-  case core::Mode::TRAJECTORY:
-    return "trajectory";
-  case core::Mode::FAULT:
-    return "fault";
-  case core::Mode::UPDATING:
-    return "updating";
-  }
-  return "unknown";
-}
-
-/// The application's per-tick hooks: no OTA yet, and mode changes are logged.
+/// The application's per-tick hooks: no OTA yet, and state changes are recorded for the log
+/// forwarder, which formats and sends them from the network task.
 class MainHooks final : public esp32::ControlHooks
 {
 public:
+  /// @param[in] events records what changed from tick to tick; must outlive the hooks.
+  explicit MainHooks(core::TickEventDetector& events) : m_events{events} {}
+
   core::TickInputs_t inputs(uint64_t /*nowUs*/, core::LinkState link) override
   {
     return {.link = link, .otaFailed = false};
@@ -134,15 +123,11 @@ public:
   void ticked(const core::ControlSnapshot_t& snapshot,
               std::span<const core::IntentResult_t> /*results*/) override
   {
-    if (snapshot.supervisor.mode != m_lastMode)
-    {
-      m_lastMode = snapshot.supervisor.mode;
-      ESP_LOGI(TAG, "mode %s", modeName(m_lastMode));
-    }
+    m_events.observe(snapshot);
   }
 
 private:
-  core::Mode m_lastMode{core::Mode::HOLD}; ///< Last mode logged; control task only.
+  core::TickEventDetector& m_events; ///< Control task only.
 };
 } // namespace
 
@@ -152,6 +137,10 @@ extern "C" void app_main()
 {
   const char* version = esp_app_get_description()->version;
   ESP_LOGI(TAG, "Telescope firmware %s", version);
+
+  // Capture the log before anything else can log; lines are forwarded once a client connects.
+  static esp32::EspLogSource logSource;
+  logSource.install();
 
   esp32::startNvs();
   static esp32::NvsSettingsStore settings;
@@ -165,6 +154,13 @@ extern "C" void app_main()
   {
     ESP_LOGI(TAG, "config: %s", core::sourceName(config.snapshot().source));
   }
+
+  static core::TickEventDetector tickEvents;
+  static core::NetworkEventDetector networkEvents;
+  networkEvents.bootConfig(static_cast<uint64_t>(esp_timer_get_time()), config.snapshot());
+  static core::LogForwarder forwarder{logSource,
+                                      core::toCoreLevel(config.current().logForwarder.minLevel),
+                                      config.current().logForwarder.linesPerStep};
 
   static esp32::McpwmPwmOutput azPwm{pins::AZ_CONTROL, MCPWM_GROUP};
   static esp32::McpwmPwmOutput elPwm{pins::EL_CONTROL, MCPWM_GROUP};
@@ -226,10 +222,17 @@ extern "C" void app_main()
                                  .focusLow = focusLow,
                                  .focusHigh = focusHigh,
                                  .imu = imu}};
-  static MainHooks hooks;
+  static MainHooks hooks{tickEvents};
   static core::Telemetry telemetry{version, config.current().network.telemetryRateHz};
   static core::CommandDispatcher dispatcher{version, telemetry, config};
-  static esp32::Runtime runtime{loop, hooks, dispatcher, telemetry, config, gps};
+  static esp32::Runtime runtime{
+      loop,
+      hooks,
+      dispatcher,
+      telemetry,
+      config,
+      gps,
+      {.forwarder = forwarder, .tickEvents = tickEvents, .networkEvents = networkEvents}};
 
   esp32::startWifiAp();
   runtime.start();

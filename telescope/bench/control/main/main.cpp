@@ -22,6 +22,9 @@
 #include "core/hw/pulse_capture.hpp"
 #include "core/hw/pwm_output.hpp"
 #include "core/link_state.hpp"
+#include "core/log/event_logger.hpp"
+#include "core/log/log_capture.hpp"
+#include "core/log/log_forwarder.hpp"
 #include "core/permit.hpp"
 #include "core/reject_reason.hpp"
 #include "core/setpoint/focus_control.hpp"
@@ -417,7 +420,17 @@ public:
         m_telemetry{esp_app_get_description()->version, config.current().network.telemetryRateHz},
         m_dispatcher{esp_app_get_description()->version, m_telemetry, config},
         m_gps{config.current().gps, m_nmeaTee},
-        m_runtime{m_loop, *this, m_dispatcher, m_telemetry, config, m_gps}
+        m_forwarder{m_logCapture, core::toCoreLevel(config.current().logForwarder.minLevel),
+                    config.current().logForwarder.linesPerStep},
+        m_runtime{m_loop,
+                  *this,
+                  m_dispatcher,
+                  m_telemetry,
+                  config,
+                  m_gps,
+                  {.forwarder = m_forwarder,
+                   .tickEvents = m_tickEvents,
+                   .networkEvents = m_networkEvents}}
   {
   }
 
@@ -469,6 +482,7 @@ public:
   void ticked(const core::ControlSnapshot_t& snap,
               std::span<const core::IntentResult_t> results) override
   {
+    m_tickEvents.observe(snap);
     for (const core::IntentResult_t& result : results)
     {
       m_printer.post("result,%u,%s\n", static_cast<unsigned>(result.tag),
@@ -879,7 +893,13 @@ private:
   esp32::UartByteStream m_gpsStream{GPS_RX_GPIO}; ///< The GPS receiver.
   NmeaTee m_nmeaTee{m_gpsStream, m_printer};      ///< Prints its lines on request.
   core::Gps m_gps;                                ///< The GPS fix; network task only.
-  esp32::Runtime m_runtime;                       ///< Control and network tasks.
+  /// No `esp_log` hook here (the console owns the output), so this stays empty; the runtime
+  /// forwards the state-change events below to a connected client.
+  core::LogCapture m_logCapture;
+  core::TickEventDetector m_tickEvents;       ///< Filled by `ticked`; control task only.
+  core::NetworkEventDetector m_networkEvents; ///< Filled by the network task.
+  core::LogForwarder m_forwarder;             ///< Log forwarding; network task only.
+  esp32::Runtime m_runtime;                   ///< Control and network tasks.
 
   uint32_t m_nextTag{};                    ///< Last local tag offset used; console task only.
   uint64_t m_tickStartUs{};                ///< Start of the current tick; control task only.

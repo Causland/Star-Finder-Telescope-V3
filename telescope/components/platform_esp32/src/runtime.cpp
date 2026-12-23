@@ -31,6 +31,9 @@ constexpr TickType_t CONTROL_PERIOD{pdMS_TO_TICKS(10)};
 /// output flushing run when nothing arrives.
 constexpr int NETWORK_WAIT_MS{10};
 
+/// Event records drained from a detector at a time.
+constexpr std::size_t EVENT_BATCH{8};
+
 /// Intents waiting for the control task: room for a burst of trajectory uploads from a local
 /// console (one network request is in flight at a time).
 constexpr UBaseType_t INTENT_QUEUE_DEPTH{16};
@@ -96,10 +99,12 @@ uint64_t nowUs()
 } // namespace
 
 Runtime::Runtime(core::ControlLoop& loop, ControlHooks& hooks, core::CommandDispatcher& dispatcher,
-                 core::Telemetry& telemetry, core::ConfigStore& config, core::Gps& gps)
-    : m_loop{loop}, m_hooks{hooks}, m_dispatcher{dispatcher}, m_gps{gps},
+                 core::Telemetry& telemetry, core::ConfigStore& config, core::Gps& gps,
+                 LogWiring_t logs)
+    : m_loop{loop}, m_hooks{hooks}, m_dispatcher{dispatcher}, m_gps{gps}, m_logs{logs},
       m_network{m_server, dispatcher, config.current().network.linkSilenceTimeoutUs},
-      m_publisher{m_server, telemetry, m_sender, config}, m_runner{loop}
+      m_publisher{m_server, telemetry, m_sender, config}, m_logPublisher{m_server, m_sender},
+      m_runner{loop}
 {
 }
 
@@ -198,6 +203,7 @@ void Runtime::runNetwork()
     m_link.store(m_network.snapshot().state);
     m_gps.step(now);
     publishTelemetry(now);
+    forwardLogs(now);
   }
 }
 
@@ -211,7 +217,35 @@ void Runtime::publishTelemetry(uint64_t nowUs)
   m_telemetrySnapshot = m_published;
   portEXIT_CRITICAL(&m_snapshotLock);
   m_publisher.publish(m_telemetrySnapshot, m_network.snapshot(), m_gps.fix(),
-                      esp_get_free_heap_size(), 0); // 0: the log forwarder is wired in A4
+                      esp_get_free_heap_size(), m_logs.forwarder.dropped());
+}
+
+/// @details Event lines are formatted here, on the network task, from the compact records the
+/// detectors hold; the control tick only records them. Tick events go first, then network ones;
+/// the two rings are not merged by time. The captured `esp_log` lines are drained by the
+/// forwarder itself on each push and step.
+void Runtime::forwardLogs(uint64_t nowUs)
+{
+  const core::LinkState link{m_network.snapshot().state};
+  m_logs.networkEvents.observe(nowUs, link, m_gps.fix());
+  std::array<core::EventRecord_t, EVENT_BATCH> batch{};
+  for (const bool tick : {true, false})
+  {
+    for (;;)
+    {
+      const std::size_t count{tick ? m_logs.tickEvents.drain(batch)
+                                   : m_logs.networkEvents.drain(batch)};
+      for (const core::EventRecord_t& record : std::span{batch}.first(count))
+      {
+        m_logs.forwarder.push(core::formatEvent(record));
+      }
+      if (count < batch.size())
+      {
+        break;
+      }
+    }
+  }
+  m_logs.forwarder.step(link, m_logPublisher);
 }
 
 /// @details A result that does not fit the results queue is dropped. That cannot happen: one

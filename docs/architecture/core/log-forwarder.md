@@ -92,5 +92,9 @@ sockets (follows the current client, `truncated` survives).
 
 **SIL only:** log lines from `telescope-sim --log-port` arriving at `ground-core`.
 
-**Bench only:** nothing in this component. The ESP-IDF log hook is a
-`platform_esp32` driver.
+**Bench only:** nothing in this component. The ESP-IDF log hook (`esp32::EspLogSource`) is a
+`platform_esp32` driver. It formats each `esp_log` line onto the caller's stack and pushes it
+into `core::LogCapture` (a lock-free multi-producer ring of 64 lines; a full ring drops the
+new line and counts it), then calls the previous `vprintf` so the serial console is unchanged.
+Parsing (level letter, ANSI colour codes) and the ring are host-tested in
+`esp_log_line_test.cpp`; the hook itself is compile-checked by CI only.

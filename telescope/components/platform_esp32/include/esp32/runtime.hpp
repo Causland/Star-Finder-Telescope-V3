@@ -8,10 +8,13 @@
 #include "core/dispatch/command_dispatcher.hpp"
 #include "core/gps/gps.hpp"
 #include "core/link_state.hpp"
+#include "core/log/event_logger.hpp"
+#include "core/log/log_forwarder.hpp"
 #include "core/reject_reason.hpp"
 #include "core/telemetry/telemetry.hpp"
 #include "runtime/command_server.hpp"
 #include "runtime/control_runner.hpp"
+#include "runtime/log_publisher.hpp"
 #include "runtime/network_loop.hpp"
 #include "runtime/telemetry_publisher.hpp"
 #include "runtime/udp_sender.hpp"
@@ -56,6 +59,14 @@ protected:
   ~ControlHooks() = default;
 };
 
+/// The log forwarding pieces the runtime drives; all must outlive the runtime.
+struct LogWiring_t
+{
+  core::LogForwarder& forwarder;             ///< Queues lines for the client; network task.
+  core::TickEventDetector& tickEvents;       ///< Filled by the control task's hooks.
+  core::NetworkEventDetector& networkEvents; ///< Filled by the network task.
+};
+
 /// Runs the command link and the control loop as one FreeRTOS task per core.
 ///
 /// The network task (core 0) runs `runtime::NetworkLoop`; the control task (core 1) runs the
@@ -77,10 +88,12 @@ public:
   /// @param[in] config the config store; its boot-time network values are read here, then it
   ///            is used only by the network task.
   /// @param[in] gps the GPS; used only by the network task.
+  /// @param[in] logs the log forwarding pieces; used only by the network task, except that the
+  ///            control task's hooks fill `tickEvents`.
   ///
-  /// All six must outlive the runtime.
+  /// All of them must outlive the runtime.
   Runtime(core::ControlLoop& loop, ControlHooks& hooks, core::CommandDispatcher& dispatcher,
-          core::Telemetry& telemetry, core::ConfigStore& config, core::Gps& gps);
+          core::Telemetry& telemetry, core::ConfigStore& config, core::Gps& gps, LogWiring_t logs);
   Runtime(const Runtime&) = delete;
   Runtime& operator=(const Runtime&) = delete;
   Runtime(Runtime&&) = delete;
@@ -122,6 +135,12 @@ private:
   /// @param[in] nowUs the current telescope time, in µs.
   void publishTelemetry(uint64_t nowUs);
 
+  /// Format the events the detectors recorded, queue them with the captured log lines, and send
+  /// what the forwarder allows to the command client. The tick never waits on any of it.
+  ///
+  /// @param[in] nowUs the current telescope time, in µs.
+  void forwardLogs(uint64_t nowUs);
+
   /// Take the next waiting intent, without blocking.
   ///
   /// @return the intent, or none.
@@ -131,10 +150,12 @@ private:
   ControlHooks& m_hooks;                   ///< Tick hooks; control task only.
   core::CommandDispatcher& m_dispatcher;   ///< Request handling; network task only.
   core::Gps& m_gps;                        ///< The GPS receiver; network task only.
+  LogWiring_t m_logs;                      ///< Log forwarding; network task only.
   runtime::CommandServer m_server;         ///< Socket shell; network task only.
   runtime::NetworkLoop m_network;          ///< The command link; network task only.
   runtime::UdpSender m_sender;             ///< UDP socket; network task only.
   runtime::TelemetryPublisher m_publisher; ///< Telemetry stream; network task only.
+  runtime::LogPublisher m_logPublisher;    ///< Log stream; network task only.
   runtime::ControlRunner m_runner;         ///< Feeds intents to the loop; control task only.
   QueueHandle_t m_intents{};               ///< Intents to the control task.
   QueueHandle_t m_results{};               ///< Results of network requests to the network task.

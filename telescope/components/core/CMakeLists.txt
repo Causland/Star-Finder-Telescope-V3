@@ -22,6 +22,7 @@ set(core_srcs
   src/link/framing.cpp
   src/link/link_monitor.cpp
   src/log/event_logger.cpp
+  src/log/log_capture.cpp
   src/log/log_forwarder.cpp
   src/setpoint/focus_control.cpp
   src/setpoint/manual_control.cpp

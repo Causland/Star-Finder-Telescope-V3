@@ -27,6 +27,7 @@ add_executable(core_tests
   gps_test.cpp
   imu_test.cpp
   link_monitor_test.cpp
+  esp_log_line_test.cpp
   log_forwarder_test.cpp
   log_publisher_test.cpp
   manual_control_test.cpp

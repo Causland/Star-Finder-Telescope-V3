@@ -1,0 +1,145 @@
+/// @file
+/// Log capture: raw line parsing and the multi-producer ring.
+
+#include "core/log/log_capture.hpp"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <string_view>
+
+namespace core
+{
+
+namespace
+{
+
+constexpr char ESCAPE{'\x1b'}; ///< Starts an ANSI sequence.
+
+/// @param[in] letter a candidate level letter.
+/// @param[out] level the level, if the letter is one.
+/// @return the letter names a level.
+bool levelFromLetter(char letter, LogLevel& level)
+{
+  switch (letter)
+  {
+  case 'E':
+    level = LogLevel::ERROR;
+    return true;
+  case 'W':
+    level = LogLevel::WARN;
+    return true;
+  case 'I':
+    level = LogLevel::INFO;
+    return true;
+  case 'D':
+    level = LogLevel::DEBUG;
+    return true;
+  case 'V':
+    level = LogLevel::VERBOSE;
+    return true;
+  default:
+    return false;
+  }
+}
+
+} // namespace
+
+LogLine_t parseLogLine(std::string_view raw, bool rawTruncated)
+{
+  std::array<char, RAW_LOG_MAX> clean{};
+  std::size_t length{};
+  for (std::size_t i{}; i < raw.size() && length < clean.size(); ++i)
+  {
+    if (raw[i] == ESCAPE && i + 1 < raw.size() && raw[i + 1] == '[')
+    {
+      i += 2; // skip to the final byte of the sequence
+      while (i < raw.size() && (raw[i] < '@' || raw[i] > '~'))
+      {
+        ++i;
+      }
+      continue;
+    }
+    clean.at(length) = raw[i];
+    ++length;
+  }
+
+  const std::string_view text{clean.data(), length};
+  LogLevel level{LogLevel::INFO};
+  // The prefix is `L (`: the letter, a space, an opening bracket.
+  if (text.size() >= 3 && text[1] == ' ' && text[2] == '(')
+  {
+    (void)levelFromLetter(text[0], level);
+  }
+  LogLine_t line{makeLogLine(level, text)};
+  line.truncated = line.truncated || rawTruncated;
+  return line;
+}
+
+LogCapture::LogCapture()
+{
+  for (std::size_t i{}; i < m_slots.size(); ++i)
+  {
+    m_slots.at(i).sequence.store(i, std::memory_order_relaxed);
+  }
+}
+
+/// @details A bounded multi-producer queue after Vyukov: a producer claims a position with a
+/// compare-and-swap, fills the slot, then publishes it by moving the slot's sequence. A slot
+/// whose sequence is behind its position still holds an unread line, so the ring is full.
+void LogCapture::push(std::string_view raw, bool rawTruncated)
+{
+  const LogLine_t line{parseLogLine(raw, rawTruncated)};
+  std::size_t pos{m_tail.load(std::memory_order_relaxed)};
+  for (;;)
+  {
+    Slot_t& slot{m_slots.at(pos % m_slots.size())};
+    const std::size_t sequence{slot.sequence.load(std::memory_order_acquire)};
+    if (sequence == pos)
+    {
+      if (m_tail.compare_exchange_weak(pos, pos + 1, std::memory_order_relaxed))
+      {
+        slot.line = line;
+        slot.sequence.store(pos + 1, std::memory_order_release);
+        return;
+      }
+    }
+    else if (sequence < pos)
+    {
+      m_lost.fetch_add(1, std::memory_order_relaxed);
+      return;
+    }
+    else
+    {
+      pos = m_tail.load(std::memory_order_relaxed);
+    }
+  }
+}
+
+std::size_t LogCapture::drain(std::span<LogLine_t> out)
+{
+  std::size_t taken{};
+  while (taken < out.size())
+  {
+    Slot_t& slot{m_slots.at(m_head % m_slots.size())};
+    if (slot.sequence.load(std::memory_order_acquire) != m_head + 1)
+    {
+      break; // empty, or the producer is still filling this slot
+    }
+    out[taken] = slot.line;
+    ++taken;
+    slot.sequence.store(m_head + m_slots.size(), std::memory_order_release);
+    ++m_head;
+  }
+  return taken;
+}
+
+uint32_t LogCapture::lost() const
+{
+  return m_lost.load(std::memory_order_relaxed);
+}
+
+} // namespace core
