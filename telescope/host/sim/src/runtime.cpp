@@ -147,6 +147,10 @@ void Runtime::publishTelemetry(uint64_t nowUs)
 /// the two rings are not merged by time.
 void Runtime::forwardLogs(uint64_t nowUs)
 {
+  if (m_ports.log == 0)
+  {
+    return; // log output turned off
+  }
   const core::LinkState link{m_network.snapshot().state};
   m_logs.networkEvents.observe(nowUs, link, m_gps.fix());
   std::array<core::EventRecord_t, EVENT_BATCH> batch{};

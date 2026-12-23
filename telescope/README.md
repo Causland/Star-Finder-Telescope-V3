@@ -135,7 +135,7 @@ It keeps the saved config in a file (`telescope-sim-settings.bin` in the working
 
 ```bash
 build/host/sim/telescope-sim [--settings FILE] [--scenario FILE] [--port TCP_PORT] \
-                             [--telemetry-port UDP_PORT] [--truth-port UDP_PORT]
+                             [--telemetry-port UDP_PORT] [--log-port UDP_PORT] [--truth-port UDP_PORT]
 python3 tools/link_client.py --host 127.0.0.1 --motion --telemetry 5
 ```
 
@@ -196,9 +196,15 @@ and is ignored. For example, `feedback_lost el on` puts the telescope in Fault w
 feedback named; `switch_stuck el low pressed` with the high switch also pressed is a stuck limit
 switch.
 
+**Log channel.** Like the telescope, the simulator sends its log lines (one `LogLine` per UDP
+datagram) to the command client's address, on port 8002 (`--log-port`; `0` turns it off), and
+only while a client is connected. They are the firmware's event lines (`I (1234) event: mode
+Manual`) and the simulator's own (`I (1234) sim: event ...` for scenario events and stdin
+commands).
+
 **Truth channel.** The simulator also sends the simulation's ground truth, which the firmware
 never sees, so tests can measure real pointing error rather than what the telescope believes.
-It sends one UDP datagram 50 times a second to `127.0.0.1` on port 8002 (`--truth-port`; `0`
+It sends one UDP datagram 50 times a second to `127.0.0.1` on port 8003 (`--truth-port`; `0`
 turns it off), holding one line of JSON:
 
 ```json

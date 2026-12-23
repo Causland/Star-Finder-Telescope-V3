@@ -14,6 +14,7 @@
 #include <chrono>
 #include <cstdint>
 #include <expected>
+#include <string>
 #include <utility>
 
 namespace sim
@@ -32,11 +33,21 @@ constexpr uint64_t US_PER_MS{1000};
 // NOLINTBEGIN(bugprone-easily-swappable-parameters): two streams, named.
 ScenarioRunner::ScenarioRunner(const Clock& clock, Mount& mount, SimGpsStream& gps,
                                std::vector<ScenarioEvent_t> events, int inputFd, std::FILE* out,
-                               std::FILE* errors)
+                               std::FILE* errors, LogRing* logs)
     // NOLINTEND(bugprone-easily-swappable-parameters)
     : m_clock{clock}, m_mount{mount}, m_gps{gps}, m_events{std::move(events)}, m_inputFd{inputFd},
-      m_out{out}, m_errors{errors}
+      m_out{out}, m_errors{errors}, m_logs{logs}
 {
+}
+
+void ScenarioRunner::logToGround(core::LogLevel level, const std::string& text) const
+{
+  if (m_logs == nullptr)
+  {
+    return;
+  }
+  m_logs->write(level, std::string{core::levelLetter(level)} + " (" +
+                           std::to_string(m_clock.nowUs() / 1000) + ") sim: " + text);
 }
 
 ScenarioRunner::~ScenarioRunner()
@@ -71,6 +82,7 @@ void ScenarioRunner::run()
       applySimCommand(command, nowUs, m_mount, m_gps);
       (void)std::fprintf(m_out, "event: %s\n", simCommandText(command).c_str());
       (void)std::fflush(m_out);
+      logToGround(core::LogLevel::INFO, "event " + simCommandText(command));
     }
 
     int waitMs{POLL_INTERVAL_MS};
@@ -136,11 +148,13 @@ void ScenarioRunner::handleLine(std::string_view line)
   {
     (void)std::fprintf(m_errors, "error: %s\n", command.error().c_str());
     (void)std::fflush(m_errors);
+    logToGround(core::LogLevel::WARN, "bad command line: " + command.error());
     return;
   }
   applySimCommand(*command, m_clock.nowUs(), m_mount, m_gps);
   (void)std::fprintf(m_out, "event: %s\n", simCommandText(*command).c_str());
   (void)std::fflush(m_out);
+  logToGround(core::LogLevel::INFO, "event " + simCommandText(*command));
 }
 
 } // namespace sim

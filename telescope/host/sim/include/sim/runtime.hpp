@@ -67,7 +67,7 @@ struct RuntimePorts_t
 {
   uint16_t command{runtime::COMMAND_PORT};     ///< TCP port of the command channel; 0 picks one.
   uint16_t telemetry{runtime::TELEMETRY_PORT}; ///< UDP port on the client that gets telemetry.
-  uint16_t log{runtime::LOG_PORT};             ///< UDP port on the client that gets log lines.
+  uint16_t log{runtime::LOG_PORT};             ///< UDP port that gets log lines; 0 turns them off.
 };
 
 /// The log forwarding pieces the runtime drives; all must outlive the runtime.

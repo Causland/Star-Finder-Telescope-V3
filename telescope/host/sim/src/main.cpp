@@ -241,13 +241,8 @@ const char* modeName(core::Mode mode)
 class SimHooks final : public sim::ControlHooks
 {
 public:
-  /// @param[in] clock the telescope clock, for the time in log lines.
   /// @param[in] events the detector that records events from each tick's snapshot.
-  /// @param[in] logs where the lines that also go to standard output are sent as well.
-  SimHooks(const sim::Clock& clock, core::TickEventDetector& events, sim::LogRing& logs)
-      : m_clock{clock}, m_events{events}, m_logs{logs}
-  {
-  }
+  explicit SimHooks(core::TickEventDetector& events) : m_events{events} {}
 
   core::TickInputs_t inputs(uint64_t /*nowUs*/, core::LinkState link) override
   {
@@ -263,15 +258,11 @@ public:
       m_lastMode = snapshot.supervisor.mode;
       (void)std::printf("mode %s\n", modeName(m_lastMode));
       (void)std::fflush(stdout);
-      m_logs.write(core::LogLevel::INFO, "I (" + std::to_string(m_clock.nowUs() / 1000) +
-                                             ") sim: mode " + modeName(m_lastMode));
     }
   }
 
 private:
-  const sim::Clock& m_clock;               ///< Telescope time.
   core::TickEventDetector& m_events;       ///< Records events; control thread only.
-  sim::LogRing& m_logs;                    ///< The log source.
   core::Mode m_lastMode{core::Mode::HOLD}; ///< Last mode logged; control thread only.
 };
 
@@ -349,7 +340,7 @@ int main(int argc, char** argv)
   core::LogForwarder forwarder{logRing, core::toCoreLevel(config.current().logForwarder.minLevel),
                                config.current().logForwarder.linesPerStep};
   networkEvents.bootConfig(clock.nowUs(), config.snapshot());
-  SimHooks hooks{clock, tickEvents, logRing};
+  SimHooks hooks{tickEvents};
   core::Telemetry telemetry{VERSION, config.current().network.telemetryRateHz};
   core::CommandDispatcher dispatcher{VERSION, telemetry, config};
   sim::Runtime runtime{
@@ -390,7 +381,7 @@ int main(int argc, char** argv)
   // fails instead and the runner stops reading.
   (void)std::signal(SIGTTIN, SIG_IGN);
   sim::ScenarioRunner scenarioRunner{clock,        mount,  gpsStream, scenario->events,
-                                     STDIN_FILENO, stdout, stderr};
+                                     STDIN_FILENO, stdout, stderr,    &logRing};
   scenarioRunner.start();
 
   int signal{};

@@ -47,9 +47,9 @@ faults as timed events or as commands on the simulator's stdin, plus GPS fix los
 Link drop is not injected by the simulator: the test harness drops or silences the
 connection itself.
 
-**Log output**: `telescope-sim --log-port UDP_PORT` (default 8002) sends log lines to the
-command client as the firmware does. The sim's own state lines go in through a host
-`LogSource` (`sim::LogRing`), and the control tick's events (mode changes, faults, limits)
+**Log output**: `telescope-sim --log-port UDP_PORT` (default 8002; 0 turns it off) sends log
+lines to the command client as the firmware does. The sim's own lines (scenario events,
+bad stdin commands) go in through a host `LogSource` (`sim::LogRing`), and the control tick's events (mode changes, faults, limits)
 through the same event logger as the firmware (`I (1234) event: mode Manual`). The truth
 channel's default port is 8003, so it does not clash with the logs.
 

@@ -4,6 +4,7 @@
 #include "core/axis_id.hpp"
 #include "sim/clock.hpp"
 #include "sim/gps_stream.hpp"
+#include "sim/log_ring.hpp"
 #include "sim/mount.hpp"
 #include "sim/scenario.hpp"
 #include "sim/scenario_runner.hpp"
@@ -17,6 +18,7 @@
 #include <chrono>
 #include <cstdio>
 #include <functional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -109,6 +111,31 @@ protected:
 private:
   std::array<int, 2> m_pipe{-1, -1}; ///< Read and write ends.
 };
+
+TEST_F(ScenarioRunnerTest, AlsoSendsItsLinesToTheLogRing)
+{
+  sim::LogRing ring;
+  sim::ScenarioRunner runner{m_clock, m_mount, m_gps, {}, input(), m_out, m_errors, &ring};
+  runner.start();
+
+  send("gps_fix off\nnonsense\n");
+
+  std::array<core::LogLine_t, 4> lines{};
+  std::size_t count{};
+  ASSERT_TRUE(eventually(
+      [&]
+      {
+        count += ring.drain(std::span{lines}.subspan(count));
+        return count >= 2;
+      }));
+  runner.stop();
+  const std::string first{lines.at(0).text.data(), lines.at(0).length};
+  const std::string second{lines.at(1).text.data(), lines.at(1).length};
+  EXPECT_THAT(first, HasSubstr(") sim: event "));
+  EXPECT_EQ(first.front(), 'I');
+  EXPECT_THAT(second, HasSubstr(") sim: bad command line: "));
+  EXPECT_EQ(second.front(), 'W');
+}
 
 TEST_F(ScenarioRunnerTest, AppliesCommandLinesAndLogsThem)
 {
