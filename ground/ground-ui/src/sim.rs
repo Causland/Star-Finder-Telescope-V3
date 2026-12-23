@@ -65,6 +65,14 @@ pub fn find_binary() -> Result<PathBuf, SimError> {
     }
 }
 
+/// Two free loopback UDP ports that differ. Both probe sockets are held until both ports
+/// are read, so the kernel cannot hand out one port twice.
+fn two_free_ports() -> std::io::Result<[u16; 2]> {
+    let first = UdpSocket::bind("127.0.0.1:0")?;
+    let second = UdpSocket::bind("127.0.0.1:0")?;
+    Ok([first.local_addr()?.port(), second.local_addr()?.port()])
+}
+
 impl SimProcess {
     /// Starts the simulator and waits until it reports its command port.
     pub fn start(binary: &Path) -> Result<SimProcess, SimError> {
@@ -74,18 +82,11 @@ impl SimProcess {
             });
         }
         let start = |e: std::io::Error| SimError::Start(e.to_string());
-        // The telemetry socket is released for the app to bind; the truth socket is kept.
-        let telemetry_port = {
-            let socket = UdpSocket::bind("127.0.0.1:0").map_err(start)?;
-            socket.local_addr().map_err(start)?.port()
-        };
-        // The same for the log port: the simulator sends its log lines there.
-        let log_port = {
-            let socket = UdpSocket::bind("127.0.0.1:0").map_err(start)?;
-            socket.local_addr().map_err(start)?.port()
-        };
+        // The telemetry and log sockets are released for the app to bind; the truth socket is
+        // kept. All three are held until every port is known, so no two share one.
         let truth = UdpSocket::bind("127.0.0.1:0").map_err(start)?;
         let truth_port = truth.local_addr().map_err(start)?.port();
+        let [telemetry_port, log_port] = two_free_ports().map_err(start)?;
         let settings = tempfile::tempdir().map_err(start)?;
         let mut child = Command::new(binary)
             .arg("--port")
@@ -142,5 +143,18 @@ impl Drop for SimProcess {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::two_free_ports;
+
+    #[test]
+    fn the_two_probed_ports_differ() {
+        for _ in 0..200 {
+            let [a, b] = two_free_ports().unwrap();
+            assert_ne!(a, b);
+        }
     }
 }

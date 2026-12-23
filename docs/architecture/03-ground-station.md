@@ -82,8 +82,13 @@ the first slice of `ground-core`, tested against `telescope-sim`:
   `Lagged(n)`). A datagram that does not decode is counted in `log_decode_errors`. Like
   telemetry, the task and socket belong to the session: they keep running across
   reconnects and stop only when the session closes (`close()` returns with the port
-  free). The telescope sends logs only while its command link is up, so nothing arrives
-  while the session is reconnecting and the first lines of a new link follow `Hello`.
+  free). The telescope keeps sending while its link is Silent (until its 3 s timeout)
+  and the session starts reconnecting after the 2 s request timeout, so lines can still
+  arrive while it is reconnecting, and the first lines of a new link follow `Hello`.
+  If the log port cannot be bound (`LogBind::Addr` only; `Socket` stays strict), the
+  session connects without a log task and records the reason in
+  `SessionState::log_bind_error`; the controller logs one warning, so a busy 8002 never
+  stops the user commanding the telescope.
 - **Tracker** (the planner's rolling trajectory, without the planning):
   `Session::track(path, config)` follows a `Path` (axis angles at a UTC time; `Sweep`
   and `Point` so far). It first sends `TrajectoryAbort` to clear stale points, uploads

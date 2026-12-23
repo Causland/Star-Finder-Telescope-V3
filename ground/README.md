@@ -66,4 +66,7 @@ those tests fail with the build command; they never skip.
 `192.168.4.1:8000` and receives telemetry on UDP port 8001, the port the telescope
 sends to. Only one program on the laptop can hold that port: with another ground station
 or `telescope/tools/link_client.py` running, `Session::connect` fails with an I/O error
-for the bind.
+for the bind. Log lines arrive on UDP port 8002, the same way: only one program can hold
+it. If 8002 is busy, `Session::connect` still succeeds and the commands work; the
+session runs without log lines, `SessionState::log_bind_error` says why, and the app
+logs one warning ("telescope logs off: …").
