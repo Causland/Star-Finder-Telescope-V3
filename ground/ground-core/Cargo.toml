@@ -11,6 +11,7 @@ ephemeris = { path = "../ephemeris" }
 prost.workspace = true
 tokio.workspace = true
 thiserror.workspace = true
+toml_edit.workspace = true
 
 [features]
 test-support = []

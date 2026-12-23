@@ -13,6 +13,7 @@ protox = "0.10.0"
 tokio = { version = "1.55", features = ["full"] }
 thiserror = "2.0"
 tempfile = "3.27"
+toml_edit = "0.25"
 eframe = { version = "0.38", features = ["persistence"] }
 egui_plot = "0.39"
 egui_kittest = "0.38"
