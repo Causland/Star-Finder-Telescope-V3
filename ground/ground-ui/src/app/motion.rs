@@ -6,8 +6,11 @@
 //! even when a text field took focus while it was held.
 
 use super::{live, plots, track_grid, track_running, value};
-use crate::controller::{Dir, Intent, JogMode, JogView, OrientationView, Snapshot};
+use crate::controller::{
+    ConnectionView, Dir, FocusDir, Intent, JogMode, JogView, OrientationView, Snapshot, StepSize,
+};
 use eframe::egui::{self, RichText};
+use ground_core::focus::FocusLimit;
 use std::time::Duration;
 
 /// The page's own state. Jog mode, rate and step live here and are sent to the controller
@@ -452,6 +455,70 @@ fn controls(
             }
         }
     });
+
+    focus(ui, snapshot, intents);
+}
+
+/// The Focus section: status line, In/Out buttons and the step choice. The keys `[` and `]`
+/// are handled with the header's.
+fn focus(ui: &mut egui::Ui, snapshot: &Snapshot, intents: &mut Vec<Intent>) {
+    ui.separator();
+    ui.heading("Focus");
+    let connected = matches!(snapshot.connection, ConnectionView::Connected { .. });
+    let status = &snapshot.focus.status;
+    ui.horizontal_wrapped(|ui| {
+        if !connected {
+            ui.label(RichText::new("not connected").weak());
+            return;
+        }
+        let Some(angle) = status.angle_deg else {
+            ui.label(RichText::new("no focus telemetry").weak());
+            return;
+        };
+        let mut text = format!("{angle:.1}°");
+        if let (true, Some(target)) = (status.moving, status.target_deg) {
+            text += &format!(" → {target:.1}° (moving)");
+        } else if status.moving {
+            text += " (moving)";
+        }
+        ui.label(value(text, true));
+        match status.limit {
+            Some(FocusLimit::Low) => {
+                ui.colored_label(egui::Color32::ORANGE, "at the inner limit");
+            }
+            Some(FocusLimit::High) => {
+                ui.colored_label(egui::Color32::ORANGE, "at the outer limit");
+            }
+            None => {}
+        }
+    });
+    if let Some(error) = &snapshot.focus.last_error {
+        ui.colored_label(egui::Color32::RED, error);
+    }
+    let step = snapshot.focus.step;
+    ui.horizontal(|ui| {
+        for (label, dir) in [("In (−)", FocusDir::In), ("Out (+)", FocusDir::Out)] {
+            if ui
+                .add_enabled(connected, egui::Button::new(label))
+                .clicked()
+            {
+                intents.push(Intent::FocusNudge { dir, step });
+            }
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("step");
+        for (choice, label) in [
+            (StepSize::Fine, "Fine 2°"),
+            (StepSize::Medium, "Medium 10°"),
+            (StepSize::Coarse, "Coarse 45°"),
+        ] {
+            if ui.radio(step == choice, label).clicked() && step != choice {
+                intents.push(Intent::FocusStep(choice));
+            }
+        }
+    });
+    ui.label(RichText::new("keys: [ ]  (Shift: coarse)").weak());
 }
 
 /// One arrow button: held in Rate mode (not while Orient runs), clicked in Step mode (not

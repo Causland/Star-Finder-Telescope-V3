@@ -2,7 +2,7 @@
 
 use super::pointing::{orient_phase_text, time_of_day};
 use super::{fault_text, live, mode_name, value};
-use crate::controller::{ConnectionView, Intent, OrientationView, Snapshot};
+use crate::controller::{ConnectionView, FocusDir, Intent, OrientationView, Snapshot, StepSize};
 use eframe::egui::{self, Color32, RichText};
 use ground_core::session::{SessionConfig, TelemetryBind};
 use std::net::SocketAddr;
@@ -43,6 +43,17 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut HeaderState) -> 
     let escape = take_key(ui, egui::Key::Escape);
     if space || escape {
         intents.push(Intent::Stop);
+    }
+    // `[` / `]` nudge focus, unless typed into a text field.
+    if !ui.ctx().text_edit_focused() {
+        for (dir, shift) in take_focus_keys(ui) {
+            let step = if shift {
+                StepSize::Coarse
+            } else {
+                snapshot.focus.step
+            };
+            intents.push(Intent::FocusNudge { dir, step });
+        }
     }
     let busy = matches!(
         snapshot.connection,
@@ -191,6 +202,45 @@ fn take_key(ui: &egui::Ui, key: egui::Key) -> bool {
         });
         let consumed = i.consume_key(egui::Modifiers::NONE, key);
         fresh && consumed
+    })
+}
+
+/// Consumes this frame's `[` and `]` key events, repeats too, and returns the direction of
+/// each fresh press (not repeat) and whether Shift was down. With Shift some layouts report the
+/// curly bracket as the key, so both are taken. A press with Ctrl, Alt or Command is left
+/// alone.
+fn take_focus_keys(ui: &egui::Ui) -> Vec<(FocusDir, bool)> {
+    use egui::Key::{CloseBracket, CloseCurlyBracket, OpenBracket, OpenCurlyBracket};
+    let dir = |key| match key {
+        OpenBracket | OpenCurlyBracket => Some(FocusDir::In),
+        CloseBracket | CloseCurlyBracket => Some(FocusDir::Out),
+        _ => None,
+    };
+    ui.ctx().input_mut(|i| {
+        let mut found = Vec::new();
+        i.events.retain(|event| {
+            let egui::Event::Key {
+                key,
+                pressed,
+                repeat,
+                modifiers,
+                ..
+            } = event
+            else {
+                return true;
+            };
+            let Some(d) = dir(*key) else {
+                return true;
+            };
+            if modifiers.ctrl || modifiers.alt || modifiers.command || modifiers.mac_cmd {
+                return true;
+            }
+            if *pressed && !*repeat {
+                found.push((d, modifiers.shift));
+            }
+            false
+        });
+        found
     })
 }
 

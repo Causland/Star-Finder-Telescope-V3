@@ -33,7 +33,7 @@ The header takes the telescope's address and the telemetry port; **Start simulat
 so the app can be tried without hardware.
 The simulator is found at `TELESCOPE_SIM`, else `telescope/build/host/sim/telescope-sim`;
 build it with the command above. Space stops motion from any page unless a text field has
-focus; Esc stops it always. Arrow keys jog on the Motion page. A held jog also stops by itself if the UI sends no heartbeat for 250 ms.
+focus; Esc stops it always. Arrow keys jog on the Motion page. `[` and `]` nudge focus in and out by the step chosen in the Motion page's Focus section (Shift: a coarse step), on every page unless a text field has focus; a held key nudges once. A held jog also stops by itself if the UI sends no heartbeat for 250 ms.
 
 To point at a target: on the Pointing page, **Orient** (a full azimuth turn and a quiet IMU
 reading, about a minute; needs a GPS fix), then **Go** on a target (the Moon, a planet, or a named star from the filterable Stars list).

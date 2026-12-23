@@ -8,8 +8,9 @@ use super::{
     overview, pointing, stop_wins, telemetry,
 };
 use crate::controller::{
-    ConnectionView, ControllerHandle, Counters, Dir, Intent, JogMode, LogEntry, LogKind,
-    OrientationView, PointingView, Snapshot, TargetRow, TelescopeLevel,
+    ConnectionView, ControllerHandle, Counters, Dir, FocusDir, FocusView, Intent, JogMode,
+    LogEntry, LogKind, OrientationView, PointingView, Snapshot, StepSize, TargetRow,
+    TelescopeLevel,
 };
 use eframe::egui;
 use egui_kittest::Harness;
@@ -1610,4 +1611,185 @@ fn reload_or_import_drops_an_unparsable_entry() {
         let kp = harness.get_by_role_and_label(egui::accesskit::Role::TextInput, "kp");
         assert_eq!(kp.value().as_deref(), Some(shown.as_str()), "{action}");
     }
+}
+
+fn focus_snapshot(step: StepSize) -> Snapshot {
+    Snapshot {
+        focus: FocusView {
+            step,
+            ..FocusView::default()
+        },
+        ..connected(None)
+    }
+}
+
+/// For the key tests, which render the header: it draws a glyph the test fonts lack when
+/// connected. The keys do not depend on the connection.
+fn focus_keys_snapshot(step: StepSize) -> Snapshot {
+    Snapshot {
+        connection: ConnectionView::Disconnected,
+        ..focus_snapshot(step)
+    }
+}
+
+fn focus_nudges(intents: &[Intent]) -> Vec<(FocusDir, StepSize)> {
+    intents
+        .iter()
+        .filter_map(|intent| match intent {
+            Intent::FocusNudge { dir, step } => Some((*dir, *step)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn bracket_keys_nudge_focus_with_the_selected_step() {
+    let mut harness = window_harness(focus_keys_snapshot(StepSize::Fine));
+    harness.run();
+    harness.key_press(egui::Key::CloseBracket);
+    harness.run();
+    assert_eq!(
+        focus_nudges(&harness.state().intents),
+        [(FocusDir::Out, StepSize::Fine)]
+    );
+    let mut harness = window_harness(focus_keys_snapshot(StepSize::Medium));
+    harness.run();
+    harness.key_press(egui::Key::OpenBracket);
+    harness.run();
+    assert_eq!(
+        focus_nudges(&harness.state().intents),
+        [(FocusDir::In, StepSize::Medium)]
+    );
+}
+
+#[test]
+fn shift_bracket_is_a_coarse_nudge() {
+    let mut harness = window_harness(focus_keys_snapshot(StepSize::Fine));
+    harness.run();
+    let shift = egui::Modifiers::SHIFT;
+    // Layouts report the bracket itself or the curly bracket with Shift.
+    harness.key_press_modifiers(shift, egui::Key::OpenBracket);
+    harness.run();
+    harness.key_press_modifiers(shift, egui::Key::CloseCurlyBracket);
+    harness.run();
+    harness.key_press_modifiers(shift, egui::Key::CloseBracket);
+    harness.run();
+    assert_eq!(
+        focus_nudges(&harness.state().intents),
+        [
+            (FocusDir::In, StepSize::Coarse),
+            (FocusDir::Out, StepSize::Coarse),
+            (FocusDir::Out, StepSize::Coarse),
+        ]
+    );
+}
+
+#[test]
+fn held_key_sends_one_nudge() {
+    let mut harness = window_harness(focus_keys_snapshot(StepSize::Fine));
+    harness.run();
+    harness.key_down(egui::Key::CloseBracket);
+    harness.run();
+    // The OS repeats a held key: press events with `repeat` set.
+    for _ in 0..5 {
+        harness.event(egui::Event::Key {
+            key: egui::Key::CloseBracket,
+            pressed: true,
+            repeat: true,
+            modifiers: egui::Modifiers::NONE,
+            physical_key: None,
+        });
+        harness.run();
+    }
+    harness.key_up(egui::Key::CloseBracket);
+    harness.run();
+    assert_eq!(
+        focus_nudges(&harness.state().intents),
+        [(FocusDir::Out, StepSize::Fine)]
+    );
+}
+
+#[test]
+fn bracket_keys_are_ignored_while_typing() {
+    let mut harness = window_harness(focus_keys_snapshot(StepSize::Fine));
+    harness.run();
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::TextInput, "telescope")
+        .focus();
+    harness.run();
+    assert!(harness.ctx.text_edit_focused());
+    harness.key_press(egui::Key::OpenBracket);
+    harness.run();
+    harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::CloseBracket);
+    harness.run();
+    assert!(
+        focus_nudges(&harness.state().intents).is_empty(),
+        "{:?}",
+        harness.state().intents
+    );
+}
+
+#[test]
+fn focus_buttons_send_the_selected_step() {
+    let mut harness = motion_harness(focus_snapshot(StepSize::Medium));
+    harness.run();
+    harness.get_by_label("In (−)").click();
+    harness.run();
+    harness.get_by_label("Out (+)").click();
+    harness.run();
+    harness.get_by_label("Coarse 45°").click();
+    harness.run();
+    let intents = &harness.state().intents;
+    assert_eq!(
+        focus_nudges(intents),
+        [
+            (FocusDir::In, StepSize::Medium),
+            (FocusDir::Out, StepSize::Medium)
+        ]
+    );
+    assert!(
+        intents
+            .iter()
+            .any(|i| matches!(i, Intent::FocusStep(StepSize::Coarse))),
+        "{intents:?}"
+    );
+}
+
+#[test]
+fn focus_status_shows_moving_and_limit() {
+    use ground_core::focus::{FocusLimit, FocusStatus};
+    let mut snapshot = focus_snapshot(StepSize::Fine);
+    snapshot.focus.status = FocusStatus {
+        angle_deg: Some(12.04),
+        target_deg: Some(22.0),
+        moving: true,
+        limit: Some(FocusLimit::Low),
+        feedback_ok: true,
+    };
+    snapshot.focus.last_error = Some("Orient is running".into());
+    let mut harness = motion_harness(snapshot);
+    harness.run();
+    harness.get_by_label("12.0° → 22.0° (moving)");
+    harness.get_by_label("at the inner limit");
+    harness.get_by_label("Orient is running");
+
+    let mut snapshot = focus_snapshot(StepSize::Fine);
+    snapshot.focus.status.angle_deg = Some(190.0);
+    snapshot.focus.status.limit = Some(FocusLimit::High);
+    let mut harness = motion_harness(snapshot);
+    harness.run();
+    harness.get_by_label("190.0°");
+    harness.get_by_label("at the outer limit");
+}
+
+#[test]
+fn focus_buttons_are_disabled_when_not_connected() {
+    let mut harness = motion_harness(Snapshot::default());
+    harness.run();
+    assert!(disabled(&harness, "In (−)"));
+    assert!(disabled(&harness, "Out (+)"));
+    harness.get_by_label("not connected");
+    let mut harness = motion_harness(focus_snapshot(StepSize::Fine));
+    harness.run();
+    assert!(!disabled(&harness, "In (−)"));
 }
