@@ -71,6 +71,28 @@ TEST(LogCapture, DrainsInOrder)
   EXPECT_EQ(capture.lost(), 0U);
 }
 
+TEST(LogCapture, ParsesOnDrainNotOnPush)
+{
+  core::LogCapture capture;
+  capture.push("\x1b[0;31mE (5) t: bad\x1b[0m\n");
+  std::array<core::LogLine_t, 1> out{};
+  ASSERT_EQ(capture.drain(out), 1U);
+  EXPECT_EQ(out.at(0).level, core::LogLevel::ERROR);
+  EXPECT_EQ(textOf(out.at(0)), "E (5) t: bad");
+}
+
+TEST(LogCapture, ALongRawLineIsCutAndFlagged)
+{
+  core::LogCapture capture;
+  capture.push(std::string(core::RAW_LOG_MAX + 50, 'a'));
+  capture.push("I (1) t: x", true);
+  std::array<core::LogLine_t, 2> out{};
+  ASSERT_EQ(capture.drain(out), 2U);
+  EXPECT_TRUE(out.at(0).truncated);
+  EXPECT_LE(out.at(0).length, core::LOG_TEXT_MAX);
+  EXPECT_TRUE(out.at(1).truncated);
+}
+
 TEST(LogCapture, OverflowDropsTheNewLineAndCountsIt)
 {
   core::LogCapture capture;

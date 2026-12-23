@@ -17,9 +17,10 @@
 namespace core
 {
 
-/// Longest raw line `LogCapture` expects: the text plus room for colour codes and the newline.
-/// Callers format into a buffer of this size.
-inline constexpr std::size_t RAW_LOG_MAX{LOG_TEXT_MAX + 57};
+/// Longest raw line `LogCapture` stores, in bytes; callers format into a buffer of this size
+/// and a longer line is cut (and flagged). It includes colour codes and the newline, so it
+/// holds a little less text than `LOG_TEXT_MAX`.
+inline constexpr std::size_t RAW_LOG_MAX{200};
 
 /// Turn one formatted ESP-IDF style log line into a log line.
 ///
@@ -35,16 +36,18 @@ inline constexpr std::size_t RAW_LOG_MAX{LOG_TEXT_MAX + 57};
 /// Slots in the capture ring; a power of two.
 inline constexpr std::size_t LOG_CAPTURE_SLOTS{64};
 
-/// Holds captured log lines until the network task drains them.
+/// Holds captured raw log lines until the network task drains them.
 ///
-/// Any number of tasks may `push` at once, on any core, and `push` never blocks or allocates:
-/// when the ring is full the line is dropped and counted. One task at a time may `drain`.
+/// Any number of tasks may `push` at once, on any core, and `push` never blocks, allocates, or
+/// parses: it copies the raw bytes into a slot, and when the ring is full the line is dropped
+/// and counted. `drain` parses the lines (`parseLogLine`). One task at a time may `drain`.
 class LogCapture final : public LogSource
 {
 public:
   LogCapture();
 
-  /// Parse a raw line and add it; never blocks. Dropped and counted if the ring is full.
+  /// Add a raw line, at most `RAW_LOG_MAX` bytes of it; never blocks. Dropped and counted if the
+  /// ring is full.
   ///
   /// @param[in] raw the formatted line.
   /// @param[in] rawTruncated the caller already cut `raw` short.
@@ -60,7 +63,9 @@ private:
   {
     /// `pos` when free for the producer at `pos`; `pos + 1` when full.
     std::atomic<std::size_t> sequence;
-    LogLine_t line; ///< The line while the slot is full.
+    std::array<char, RAW_LOG_MAX> raw{}; ///< The raw line while the slot is full.
+    uint8_t length{};                    ///< Bytes of `raw` in use.
+    bool truncated{};                    ///< The caller cut the line short.
   };
 
   std::array<Slot_t, LOG_CAPTURE_SLOTS> m_slots; ///< The ring.

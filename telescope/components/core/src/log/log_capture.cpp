@@ -52,7 +52,8 @@ LogLine_t parseLogLine(std::string_view raw, bool rawTruncated)
 {
   std::array<char, RAW_LOG_MAX> clean{};
   std::size_t length{};
-  for (std::size_t i{}; i < raw.size() && length < clean.size(); ++i)
+  std::size_t i{};
+  for (; i < raw.size() && length < clean.size(); ++i)
   {
     if (raw[i] == ESCAPE && i + 1 < raw.size() && raw[i + 1] == '[')
     {
@@ -75,7 +76,7 @@ LogLine_t parseLogLine(std::string_view raw, bool rawTruncated)
     (void)levelFromLetter(text[0], level);
   }
   LogLine_t line{makeLogLine(level, text)};
-  line.truncated = line.truncated || rawTruncated;
+  line.truncated = line.truncated || rawTruncated || i < raw.size();
   return line;
 }
 
@@ -92,7 +93,6 @@ LogCapture::LogCapture()
 /// whose sequence is behind its position still holds an unread line, so the ring is full.
 void LogCapture::push(std::string_view raw, bool rawTruncated)
 {
-  const LogLine_t line{parseLogLine(raw, rawTruncated)};
   std::size_t pos{m_tail.load(std::memory_order_relaxed)};
   for (;;)
   {
@@ -102,7 +102,10 @@ void LogCapture::push(std::string_view raw, bool rawTruncated)
     {
       if (m_tail.compare_exchange_weak(pos, pos + 1, std::memory_order_relaxed))
       {
-        slot.line = line;
+        const std::size_t length{std::min(raw.size(), slot.raw.size())};
+        std::copy_n(raw.begin(), length, slot.raw.begin());
+        slot.length = static_cast<uint8_t>(length);
+        slot.truncated = rawTruncated || raw.size() > length;
         slot.sequence.store(pos + 1, std::memory_order_release);
         return;
       }
@@ -129,7 +132,7 @@ std::size_t LogCapture::drain(std::span<LogLine_t> out)
     {
       break; // empty, or the producer is still filling this slot
     }
-    out[taken] = slot.line;
+    out[taken] = parseLogLine({slot.raw.data(), slot.length}, slot.truncated);
     ++taken;
     slot.sequence.store(m_head + m_slots.size(), std::memory_order_release);
     ++m_head;

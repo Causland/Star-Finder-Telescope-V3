@@ -21,21 +21,26 @@ namespace esp32
 namespace
 {
 
+// The hook is a plain C callback, so its state is process-wide.
+// NOLINTBEGIN(cppcoreguidelines-avoid-non-const-global-variables)
+
 /// The installed source; null until `install`.
-std::atomic<core::LogCapture*> s_capture{nullptr};
+std::atomic<core::LogCapture*> capture{nullptr};
 
 /// The hook that was installed before ours; null until `install`.
-std::atomic<vprintf_like_t> s_previous{nullptr};
+std::atomic<vprintf_like_t> previousHook{nullptr};
 
 /// Set while this task is inside the hook, so a log line made by the hook is not captured.
-thread_local bool t_inHook{false};
+thread_local bool inHook{false};
+
+// NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables)
 
 } // namespace
 
 void EspLogSource::install()
 {
-  s_capture.store(&m_capture);
-  s_previous.store(esp_log_set_vprintf(&EspLogSource::hook));
+  capture.store(&m_capture);
+  previousHook.store(esp_log_set_vprintf(&EspLogSource::hook));
 }
 
 std::size_t EspLogSource::drain(std::span<core::LogLine_t> out)
@@ -48,12 +53,14 @@ uint32_t EspLogSource::lost() const
   return m_capture.lost();
 }
 
+/// @details Kept small because it runs on the stack of whichever task logs: one buffer of
+/// `RAW_LOG_MAX` bytes, one `va_list` copy, no parsing. The ring parses on the network task.
 int EspLogSource::hook(const char* format, va_list args)
 {
-  core::LogCapture* capture{s_capture.load()};
-  if (capture != nullptr && !t_inHook)
+  core::LogCapture* const ring{capture.load()};
+  if (ring != nullptr && !inHook)
   {
-    t_inHook = true;
+    inHook = true;
     std::array<char, core::RAW_LOG_MAX> raw{};
     va_list copy;
     va_copy(copy, args); // `args` is still needed by the previous hook
@@ -62,12 +69,12 @@ int EspLogSource::hook(const char* format, va_list args)
     if (needed >= 0)
     {
       const std::size_t length{std::min(static_cast<std::size_t>(needed), raw.size() - 1)};
-      capture->push(std::string_view{raw.data(), length},
-                    static_cast<std::size_t>(needed) >= raw.size());
+      ring->push(std::string_view{raw.data(), length},
+                 static_cast<std::size_t>(needed) >= raw.size());
     }
-    t_inHook = false;
+    inHook = false;
   }
-  const vprintf_like_t previous{s_previous.load()};
+  const vprintf_like_t previous{previousHook.load()};
   return previous != nullptr ? previous(format, args) : std::vprintf(format, args);
 }
 
