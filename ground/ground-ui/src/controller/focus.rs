@@ -6,6 +6,7 @@
 use super::{Controller, LogKind};
 use ground_core::focus::{FocusError, FocusLimit, FocusStatus, Focuser};
 use ground_core::session::{LinkState, Session, SessionError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,14 +51,32 @@ pub struct FocusView {
 pub(super) enum FocusEvent {
     /// A nudge was answered: the new target, or why not.
     Nudged(Result<f64, FocusError>),
-    /// Stop's focus stop is being sent.
-    StopSending,
-    /// An attempt at the focus stop failed; another follows after the backoff.
-    StopFailed(String),
-    /// The telescope refused the focus stop; it is not sent again.
-    StopRefused(String),
-    /// The focus stop was accepted after failed attempts.
-    StopAccepted,
+    /// Progress of Stop's focus stop number `stop` (see `StopSlot::generation`).
+    Stop { stop: u64, progress: StopProgress },
+}
+
+#[derive(Debug)]
+pub(super) enum StopProgress {
+    /// The focus stop is being sent.
+    Sending,
+    /// An attempt failed; another follows after the backoff.
+    Failed(String),
+    /// The telescope refused it; it is not sent again.
+    Refused(String),
+    Accepted,
+    /// Given up without an answer: the link closed, or the session's stop queued for the
+    /// redial stops focus instead.
+    Ended,
+}
+
+/// Stop's focus stop, retried in a task of its own: a later move does not end it, the next
+/// Stop or the session closing does.
+#[derive(Default)]
+pub(super) struct StopSlot {
+    /// Bumped by every Stop and session close; a focus stop of an earlier number neither
+    /// starts nor reports.
+    generation: u64,
+    task: Option<tokio::task::AbortHandle>,
 }
 
 /// The controller's focus state.
@@ -74,6 +93,10 @@ pub(super) struct FocusState {
     in_flight: bool,
     /// The sum of the nudges pressed while one was in flight, sent once it is answered.
     pending: Option<f64>,
+    /// Stop's focus stop being retried; shared with the stop task that starts it.
+    stop_slot: Arc<Mutex<StopSlot>>,
+    /// `last_error` is a failed attempt of the focus stop still being retried.
+    stop_retrying: bool,
 }
 
 /// The text shown for a focus error.
@@ -91,11 +114,30 @@ pub(super) struct FocusStop {
     focuser: Focuser,
     events: tokio::sync::mpsc::UnboundedSender<(u64, FocusEvent)>,
     session_id: u64,
+    slot: Arc<Mutex<StopSlot>>,
+    /// The slot's generation when the stop was asked for.
+    generation: u64,
 }
 
 impl FocusStop {
-    fn report(&self, event: FocusEvent) {
+    fn report(&self, progress: StopProgress) {
+        let event = FocusEvent::Stop {
+            stop: self.generation,
+            progress,
+        };
         let _ = self.events.send((self.session_id, event));
+    }
+
+    /// Starts `until_accepted` in a task of its own, unless a later Stop or a session close
+    /// has come since the stop was asked for.
+    pub(super) fn spawn_until_accepted(self, session: Session, backoff: Duration) {
+        let slot = self.slot.clone();
+        let mut slot = slot.lock().unwrap();
+        if slot.generation != self.generation {
+            return;
+        }
+        let task = tokio::spawn(async move { self.until_accepted(&session, backoff).await });
+        slot.task = Some(task.abort_handle());
     }
 
     /// Stops focus once, for Orient: the error's text if it failed.
@@ -109,32 +151,26 @@ impl FocusStop {
     /// Sends the focus stop until the telescope accepts it, retrying every `backoff`. A
     /// refusal ends it, and so does a closed link. While the link is down it is left to the
     /// session's stop queued for the redial, which stops focus too.
-    pub(super) async fn until_accepted(&self, session: &Session, backoff: Duration) {
-        self.report(FocusEvent::StopSending);
-        let mut failed = false;
+    async fn until_accepted(&self, session: &Session, backoff: Duration) {
+        self.report(StopProgress::Sending);
         loop {
             let link = session.state().borrow().link.clone();
             match link {
-                LinkState::Closed { .. } => return,
-                LinkState::Reconnecting { .. } if session.stop_when_reconnected() => return,
+                LinkState::Closed { .. } => return self.report(StopProgress::Ended),
+                LinkState::Reconnecting { .. } if session.stop_when_reconnected() => {
+                    return self.report(StopProgress::Ended);
+                }
                 LinkState::Reconnecting { .. } | LinkState::Connected => {}
             }
             match self.focuser.stop().await {
-                Ok(()) => {
-                    if failed {
-                        self.report(FocusEvent::StopAccepted);
-                    }
-                    return;
+                Ok(()) => return self.report(StopProgress::Accepted),
+                Err(FocusError::Session(SessionError::Closed { .. })) => {
+                    return self.report(StopProgress::Ended);
                 }
-                Err(FocusError::Session(SessionError::Closed { .. })) => return,
                 Err(error @ FocusError::Refused { .. }) => {
-                    self.report(FocusEvent::StopRefused(error_text(&error)));
-                    return;
+                    return self.report(StopProgress::Refused(error_text(&error)));
                 }
-                Err(error) => {
-                    failed = true;
-                    self.report(FocusEvent::StopFailed(error_text(&error)));
-                }
+                Err(error) => self.report(StopProgress::Failed(error_text(&error))),
             }
             tokio::time::sleep(backoff).await;
         }
@@ -154,6 +190,7 @@ impl Controller {
 
     /// The session is gone.
     pub(super) fn focus_session_closed(&mut self) {
+        self.focus_abort_stop();
         self.focus.session_id += 1;
         self.focus.focuser = None;
         self.focus.in_flight = false;
@@ -230,22 +267,55 @@ impl Controller {
     fn focus_failed(&mut self, error: String) {
         self.log(LogKind::Warning, error.clone());
         self.focus.last_error = Some(error);
+        self.focus.stop_retrying = false;
+    }
+
+    /// Whether Stop's focus stop is still being retried.
+    fn focus_stop_running(&self) -> bool {
+        let slot = self.focus.stop_slot.lock().unwrap();
+        slot.task.as_ref().is_some_and(|task| !task.is_finished())
+    }
+
+    /// Ends Stop's focus stop being retried, if any, and what it showed: for the next Stop
+    /// or the session closing.
+    fn focus_abort_stop(&mut self) {
+        let mut slot = self.focus.stop_slot.lock().unwrap();
+        slot.generation += 1;
+        if let Some(task) = slot.task.take() {
+            task.abort();
+        }
+        drop(slot);
+        if std::mem::take(&mut self.focus.stop_retrying) {
+            self.focus.last_error = None;
+        }
+    }
+
+    /// For Stop: ends the focus stop being retried, then, when a focus move may be active,
+    /// the focus stop to send (`focus_stop_wanted`). A focus stop being retried counts.
+    pub(super) fn focus_stop_for_stop(&mut self) -> Option<FocusStop> {
+        let retrying = self.focus_stop_running();
+        self.focus_abort_stop();
+        self.focus_stop_wanted(retrying)
     }
 
     /// When a focus move may be active (telemetry shows a setpoint, the focuser holds a
-    /// target, or a nudge is in flight or pending), the pending nudge is dropped and the
-    /// focus stop to send is returned.
-    pub(super) fn focus_stop_wanted(&mut self) -> Option<FocusStop> {
+    /// target, a nudge is in flight or pending, or `also`), the pending nudge is dropped and
+    /// the focus stop to send is returned.
+    pub(super) fn focus_stop_wanted(&mut self, also: bool) -> Option<FocusStop> {
         let focuser = self.focus.focuser.clone()?;
-        let active = focuser.status(self.telemetry.as_ref()).moving
+        let active = also
+            || focuser.status(self.telemetry.as_ref()).moving
             || focuser.holds_target()
             || self.focus.in_flight
             || self.focus.pending.is_some();
         self.focus.pending = None;
+        let generation = self.focus.stop_slot.lock().unwrap().generation;
         active.then(|| FocusStop {
             focuser,
             events: self.focus_events.clone(),
             session_id: self.focus.session_id,
+            slot: self.focus.stop_slot.clone(),
+            generation,
         })
     }
 
@@ -259,6 +329,7 @@ impl Controller {
                 match result {
                     Ok(target) => {
                         self.focus.last_error = None;
+                        self.focus.stop_retrying = false;
                         self.log(LogKind::Command, format!("focus: go to {target:.1}°"));
                         // Sent from the target just accepted.
                         if let Some(step_deg) = self.focus.pending.take()
@@ -273,21 +344,36 @@ impl Controller {
                     }
                 }
             }
-            FocusEvent::StopSending => self.log(LogKind::Command, "stop: focus"),
-            FocusEvent::StopFailed(error) => {
-                if self.focus.last_error.as_ref() != Some(&error) {
+            FocusEvent::Stop { stop, progress } => {
+                if stop == self.focus.stop_slot.lock().unwrap().generation {
+                    self.focus_stop_progress(progress);
+                }
+            }
+        }
+    }
+
+    fn focus_stop_progress(&mut self, progress: StopProgress) {
+        let retrying = std::mem::take(&mut self.focus.stop_retrying);
+        match progress {
+            StopProgress::Sending => self.log(LogKind::Command, "stop: focus"),
+            StopProgress::Failed(error) => {
+                if !retrying || self.focus.last_error.as_ref() != Some(&error) {
                     self.log(
                         LogKind::Warning,
                         format!("focus stop not confirmed, retrying: {error}"),
                     );
                     self.focus.last_error = Some(error);
                 }
+                self.focus.stop_retrying = true;
             }
-            FocusEvent::StopAccepted => {
-                self.log(LogKind::Info, "focus stop accepted");
+            StopProgress::Accepted | StopProgress::Ended if retrying => {
+                if matches!(progress, StopProgress::Accepted) {
+                    self.log(LogKind::Info, "focus stop accepted");
+                }
                 self.focus.last_error = None;
             }
-            FocusEvent::StopRefused(error) => {
+            StopProgress::Accepted | StopProgress::Ended => {}
+            StopProgress::Refused(error) => {
                 self.log(LogKind::Rejected, format!("focus stop: {error}"));
                 self.focus.last_error = Some(error);
             }

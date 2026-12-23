@@ -473,7 +473,7 @@ impl Controller {
         let own_track = self.own_track();
         let manual = self.manual_moved;
         let backoff = self.config.stop_retry_backoff;
-        let focus_stop = self.focus_stop_wanted();
+        let focus_stop = self.focus_stop_for_stop();
         self.spawn_motion(true, move |generation| async move {
             // Taken now, not when the stop was queued: a track start before it may have
             // just left its tracker.
@@ -485,13 +485,13 @@ impl Controller {
                 let _ = events.send((generation, event.into()));
             })
             .await;
-            // Focus is stopped after the az/el stop, never before. A stop queued for the
-            // redial stops focus too.
+            // Focus is stopped after the az/el stop, never before, in a task of its own that
+            // a later move does not cancel. A stop queued for the redial stops focus too.
             if let Some(focus_stop) = focus_stop
                 && sent.is_ok()
                 && !queued
             {
-                focus_stop.until_accepted(&session, backoff).await;
+                focus_stop.spawn_until_accepted(session, backoff);
             }
         });
     }

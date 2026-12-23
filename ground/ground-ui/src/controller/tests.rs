@@ -3517,6 +3517,53 @@ mod focus {
         fake.expect_no_command(QUIET).await;
     }
 
+    /// Answers the focus stop with a reply that is not an acceptance: a failed attempt.
+    async fn fail(fake: &mut Fake) {
+        use starfinder_proto::{ConfigGetReply, response};
+        fake.reply(response::Result::ConfigGet(ConfigGetReply { config: None }))
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_move_after_stop_does_not_end_the_focus_stop_retries() {
+        let (controller, mut fake) = focus_ready(axis(3.0, Some(20.0))).await;
+        controller.send(Intent::Stop);
+        assert!(is_abort(&next(&mut fake).await));
+        fake.accept().await;
+        assert_eq!(next(&mut fake).await, focus_stop());
+        fail(&mut fake).await;
+        let snapshot = wait_snapshot(&controller, |s| s.focus.last_error.is_some()).await;
+        let error = snapshot.focus.last_error.clone().unwrap();
+        // The az/el stop was accepted: the go-to is not held back by the focus stop.
+        controller.send(Intent::GoTo {
+            az_deg: 10.0,
+            el_deg: 20.0,
+        });
+        let mut focus_stops = 0;
+        let mut moves = 0;
+        while focus_stops < 2 || moves < 1 {
+            let command = next(&mut fake).await;
+            if command == focus_stop() {
+                focus_stops += 1;
+                if focus_stops < 2 {
+                    fail(&mut fake).await;
+                    continue;
+                }
+            } else {
+                assert!(
+                    matches!(command, request::Command::ManualMove(_)),
+                    "{command:?}"
+                );
+                moves += 1;
+            }
+            fake.accept().await;
+        }
+        let snapshot = wait_snapshot(&controller, |s| s.focus.last_error.is_none()).await;
+        assert!(super::jog::logged_text(&snapshot, &error));
+        assert!(logged_text(&snapshot, "focus stop accepted"));
+        fake.expect_no_command(QUIET).await;
+    }
+
     #[tokio::test]
     async fn orient_stops_focus_first() {
         let site = site();

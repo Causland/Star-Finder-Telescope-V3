@@ -461,7 +461,7 @@ impl Controller {
         );
         let config = self.config.orient.clone();
         let events = self.events.clone();
-        let focus_stop = self.focus_stop_wanted();
+        let focus_stop = self.focus_stop_wanted(false);
         self.spawn_motion(false, move |generation| {
             let guard = OrientGuard {
                 id,
