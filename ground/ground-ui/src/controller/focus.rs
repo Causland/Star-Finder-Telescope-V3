@@ -8,6 +8,7 @@ use ground_core::focus::{FocusError, FocusLimit, FocusStatus, Focuser};
 use ground_core::session::{LinkState, Session, SessionError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::sync::oneshot;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FocusDir {
@@ -109,6 +110,14 @@ fn error_text(error: &FocusError) -> String {
     }
 }
 
+/// How Stop's az/el stop ended, for the focus stop that follows it.
+#[derive(Debug)]
+pub(super) enum AzElStop {
+    Accepted,
+    /// Queued for the redial, or the link closed.
+    LeftToSession,
+}
+
 /// A focus stop to send: the focuser, and where and how to report.
 pub(super) struct FocusStop {
     focuser: Focuser,
@@ -128,16 +137,30 @@ impl FocusStop {
         let _ = self.events.send((self.session_id, event));
     }
 
-    /// Starts `until_accepted` in a task of its own, unless a later Stop or a session close
-    /// has come since the stop was asked for.
-    pub(super) fn spawn_until_accepted(self, session: Session, backoff: Duration) {
+    /// Starts the focus stop now, in a task of its own that only the next Stop or a session
+    /// close ends, and returns the sender for the az/el stop's outcome. The task waits for
+    /// that outcome, so focus is stopped after the az/el stop, never before:
+    /// - `Accepted`: the focus stop is sent until accepted.
+    /// - `LeftToSession` (queued for the redial, or the link closed): nothing; the session's
+    ///   queued stop stops focus too.
+    /// - the sender dropped (a later move cancelled the az/el stop): the focus stop is sent
+    ///   anyway, after whatever the az/el stop already sent, on the session's FIFO.
+    pub(super) fn start(self, session: Session, backoff: Duration) -> oneshot::Sender<AzElStop> {
+        let (outcome, outcome_rx) = oneshot::channel();
         let slot = self.slot.clone();
         let mut slot = slot.lock().unwrap();
-        if slot.generation != self.generation {
-            return;
+        if slot.generation == self.generation {
+            let task = tokio::spawn(async move {
+                match outcome_rx.await {
+                    Ok(AzElStop::LeftToSession) => self.report(StopProgress::Ended),
+                    Ok(AzElStop::Accepted) | Err(_) => {
+                        self.until_accepted(&session, backoff).await;
+                    }
+                }
+            });
+            slot.task = Some(task.abort_handle());
         }
-        let task = tokio::spawn(async move { self.until_accepted(&session, backoff).await });
-        slot.task = Some(task.abort_handle());
+        outcome
     }
 
     /// Stops focus once, for Orient: the error's text if it failed.
@@ -374,7 +397,7 @@ impl Controller {
             }
             StopProgress::Accepted | StopProgress::Ended => {}
             StopProgress::Refused(error) => {
-                self.log(LogKind::Rejected, format!("focus stop: {error}"));
+                self.log(LogKind::Warning, format!("focus stop: {error}"));
                 self.focus.last_error = Some(error);
             }
         }

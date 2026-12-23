@@ -1,5 +1,6 @@
 //! Connecting, disconnecting, following the session state, and stopping the telescope.
 
+use super::focus::AzElStop;
 use super::track::{rejected, take};
 use super::{Arrived, ConnectResult, ConnectionView, Controller, Counters, LogKind};
 use crate::sim::{SimProcess, find_binary};
@@ -473,7 +474,11 @@ impl Controller {
         let own_track = self.own_track();
         let manual = self.manual_moved;
         let backoff = self.config.stop_retry_backoff;
-        let focus_stop = self.focus_stop_for_stop();
+        // Started now, not by the motion task: a later move may cancel that task before the
+        // az/el stop is answered, and focus must stop all the same.
+        let focus_outcome = self
+            .focus_stop_for_stop()
+            .map(|focus_stop| focus_stop.start(session.clone(), backoff));
         self.spawn_motion(true, move |generation| async move {
             // Taken now, not when the stop was queued: a track start before it may have
             // just left its tracker.
@@ -485,13 +490,15 @@ impl Controller {
                 let _ = events.send((generation, event.into()));
             })
             .await;
-            // Focus is stopped after the az/el stop, never before, in a task of its own that
-            // a later move does not cancel. A stop queued for the redial stops focus too.
-            if let Some(focus_stop) = focus_stop
-                && sent.is_ok()
-                && !queued
-            {
-                focus_stop.spawn_until_accepted(session, backoff);
+            // The focus stop follows the az/el stop. A stop queued for the redial, or a closed
+            // link, leaves focus to the session's queued stop.
+            if let Some(focus_outcome) = focus_outcome {
+                let ended = if sent.is_ok() && !queued {
+                    AzElStop::Accepted
+                } else {
+                    AzElStop::LeftToSession
+                };
+                let _ = focus_outcome.send(ended);
             }
         });
     }
@@ -538,6 +545,8 @@ impl Controller {
         if let Some(connecting) = self.connecting.take() {
             connecting.abort();
         }
+        // Before the motion task goes: Stop's focus stop would take its end as a later move.
+        self.focus_session_closed();
         self.cancel_motion();
         self.session_state = None;
         self.samples = None;
@@ -545,7 +554,6 @@ impl Controller {
         let tracker = take(&self.tracker);
         let manual = self.manual_moved;
         self.forget_motion();
-        self.focus_session_closed();
         let Some(session) = self.session.take() else {
             self.track_closed();
             return;

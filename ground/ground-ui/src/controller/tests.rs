@@ -3564,6 +3564,89 @@ mod focus {
         fake.expect_no_command(QUIET).await;
     }
 
+    /// Accepts every command the fake gets until the focus stop (accepted too); fails the
+    /// test if it does not come within `limit` commands.
+    async fn accept_until_focus_stop(fake: &mut Fake, limit: usize) {
+        for _ in 0..limit {
+            let command = next(fake).await;
+            fake.accept().await;
+            if command == focus_stop() {
+                return;
+            }
+        }
+        panic!("no focus stop within {limit} commands");
+    }
+
+    #[tokio::test]
+    async fn a_move_during_the_first_az_el_stop_attempt_does_not_lose_the_focus_stop() {
+        let (controller, mut fake) = focus_ready(axis(3.0, Some(20.0))).await;
+        controller.send(Intent::Stop);
+        assert!(is_abort(&next(&mut fake).await));
+        // Before the abort is answered: the go-to replaces the stop's motion task.
+        controller.send(Intent::GoTo {
+            az_deg: 10.0,
+            el_deg: 20.0,
+        });
+        wait_snapshot(&controller, |s| {
+            s.log.iter().any(|e| e.text.starts_with("go-to:"))
+        })
+        .await;
+        fake.accept().await;
+        accept_until_focus_stop(&mut fake, 5).await;
+    }
+
+    #[tokio::test]
+    async fn a_rate_jog_while_the_az_el_stop_is_retried_does_not_lose_the_focus_stop() {
+        let (controller, mut fake) = focus_ready(axis(3.0, Some(20.0))).await;
+        let _alive = super::jog::alive(&controller);
+        controller.send(Intent::Stop);
+        assert!(is_abort(&next(&mut fake).await));
+        fake.reject(RejectReason::WrongMode).await;
+        wait_snapshot(&controller, |s| s.stop_unconfirmed.is_some()).await;
+        // A jog replaces a stop being retried.
+        controller.send(Intent::JogPressed(Dir::AzPlus));
+        accept_until_focus_stop(&mut fake, 10).await;
+    }
+
+    #[tokio::test]
+    async fn stop_discards_a_pending_nudge() {
+        let (controller, mut fake) = focus_ready(axis(0.0, None)).await;
+        controller.send(out_fine());
+        assert_eq!(next(&mut fake).await, go_to(2.0));
+        controller.send(out_fine());
+        controller.send(Intent::Stop);
+        fake.accept().await;
+        assert!(is_abort(&next(&mut fake).await));
+        fake.accept().await;
+        assert_eq!(next(&mut fake).await, focus_stop());
+        fake.accept().await;
+        fake.expect_no_command(QUIET).await;
+    }
+
+    #[tokio::test]
+    async fn focus_events_of_an_earlier_session_are_dropped() {
+        let (controller, mut old, port) = connected().await;
+        send(&controller, port, with_focus(axis(0.0, None))).await;
+        controller.send(out_fine());
+        assert_eq!(next(&mut old).await, go_to(2.0));
+        // Never answered: connecting again closes the first session (after the stop's wait),
+        // which fails the nudge in flight.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let _new = timeout(WAIT * 2, connect(&controller, &listener, free_udp_port()))
+            .await
+            .expect("the controller did not close the first session and connect again");
+        tokio::time::sleep(QUIET).await;
+        let snapshot = controller.snapshot().borrow().clone();
+        let focus_lines: Vec<_> = snapshot
+            .log
+            .iter()
+            .filter(|e| e.text.starts_with("focus"))
+            .collect();
+        assert!(focus_lines.is_empty(), "{focus_lines:?}");
+        assert_eq!(snapshot.focus.last_error, None);
+        drop(old);
+    }
+
     #[tokio::test]
     async fn orient_stops_focus_first() {
         let site = site();
