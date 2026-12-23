@@ -18,6 +18,7 @@ add_executable(core_tests
   control_loop_test.cpp
   control_runner_test.cpp
   core_test.cpp
+  event_logger_test.cpp
   fake_digital_input_test.cpp
   fake_pulse_capture_test.cpp
   fake_pwm_output_test.cpp
