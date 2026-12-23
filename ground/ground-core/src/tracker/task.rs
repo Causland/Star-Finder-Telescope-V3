@@ -106,6 +106,9 @@ pub(crate) struct Run {
     /// After a reconnect, the telemetry count to get past before deciding what the
     /// telescope did meanwhile: the decision needs telemetry from after the reconnect.
     decide_after: Option<u64>,
+    /// A clearing abort was accepted, so points may have been sent since: a failed start
+    /// then aborts. Before it, nothing of this track can be on the telescope.
+    cleared: bool,
 }
 
 impl Run {
@@ -148,6 +151,7 @@ impl Run {
             known_reconnects,
             known_clock_resets,
             decide_after: None,
+            cleared: false,
         }
     }
 
@@ -155,13 +159,25 @@ impl Run {
         self.status.subscribe()
     }
 
-    /// Uploads the first points and starts the trajectory.
-    pub(crate) async fn start(&mut self) -> Result<(), TrackError> {
+    /// Uploads the first points and starts the trajectory. `reconnects` is the session's
+    /// count the start is made under: a different count by the start means the link
+    /// dropped and came back meanwhile.
+    async fn start(&mut self, reconnects: u32) -> Result<(), TrackError> {
         self.upload(Upload::Append).await?;
         if self.last_point_us.is_none() {
             return Err(TrackError::PathEnded);
         }
-        self.telemetry_before_start = self.session.state().borrow().telemetry_count;
+        let (now_reconnects, telemetry_count) = {
+            let state = self.session.state();
+            let state = state.borrow();
+            (state.reconnects, state.telemetry_count)
+        };
+        // The link dropped and came back during the upload: what is buffered is not known,
+        // so the start is redone from the clear (and a reboot found) as for any drop.
+        if now_reconnects != reconnects {
+            return Err(SessionError::Reconnecting.into());
+        }
+        self.telemetry_before_start = telemetry_count;
         let response = self
             .session
             .request(request::Command::TrajectoryStart(TrajectoryStart {}))
@@ -173,19 +189,21 @@ impl Run {
         Ok(())
     }
 
-    /// `start`, redone from the clear whenever the link drops before the start is
-    /// acknowledged, once the link is back.
+    /// Clears the telescope's buffer and `start`s, redone from the clear whenever the link
+    /// drops before the start is acknowledged, once the link is back. A telescope that
+    /// rebooted meanwhile ends it with `TelescopeRebooted`, with nothing more sent.
     pub(crate) async fn start_through_drops(&mut self) -> Result<(), TrackError> {
-        let mut result = self.start().await;
+        let mut result = self.restart(self.known_reconnects).await;
         while matches!(result, Err(TrackError::Session(SessionError::Reconnecting))) {
             self.wait_connected().await?;
-            result = self.restart().await;
+            result = self.restart(self.known_reconnects).await;
         }
         result
     }
 
     /// Waits for the link to be back after the drop the track saw, and takes the session's
-    /// counts as dealt with. A closed link is an error.
+    /// counts as dealt with. A closed link is an error, and so is a telescope that
+    /// rebooted while the link was down.
     async fn wait_connected(&mut self) -> Result<(), TrackError> {
         let known = self.known_reconnects;
         let mut state = self.session.state();
@@ -205,21 +223,25 @@ impl Run {
             }
             .into());
         }
+        if state.clock_resets > self.known_clock_resets {
+            return Err(TrackError::TelescopeRebooted);
+        }
         self.known_reconnects = state.reconnects;
-        self.known_clock_resets = state.clock_resets;
         Ok(())
     }
 
-    /// Clears the telescope's buffer and starts the same path afresh.
-    async fn restart(&mut self) -> Result<(), TrackError> {
+    /// Clears the telescope's buffer and starts the same path afresh, under the session's
+    /// `reconnects` count (see `start`).
+    async fn restart(&mut self, reconnects: u32) -> Result<(), TrackError> {
         abort_unless_closed(&self.session).await?;
+        self.cleared = true;
         self.grid = None;
         self.last_point_us = None;
         self.end_uploaded = false;
         self.started = None;
         self.seen_trajectory = false;
         self.status.send_modify(|s| s.phase = TrackPhase::Starting);
-        self.start().await
+        self.start(reconnects).await
     }
 
     /// Tops up on every `step`, splices in replaced paths, and watches the session,
@@ -433,6 +455,14 @@ impl Run {
         Ok(())
     }
 
+    /// After a failed start, `abort_best_effort` unless the clearing abort never went
+    /// through: then nothing of this track was sent.
+    pub(crate) async fn abort_failed_start(&self) {
+        if self.cleared {
+            self.abort_best_effort().await;
+        }
+    }
+
     /// Aborts the trajectory unless the link is closed, so accepted points do not run
     /// with nothing topping them up. A failed abort is only recorded in `last_error`.
     pub(crate) async fn abort_best_effort(&self) {
@@ -540,12 +570,12 @@ impl Run {
         }
         let mode = telemetry?;
         let outcome = if self.started.is_none() {
-            self.restart().await
+            self.restart(reconnects).await
         } else {
             match mode {
                 Mode::Trajectory => self.resume().await,
                 Mode::Hold if self.last_point_us.is_none_or(|last| last <= now_us) => {
-                    self.restart().await
+                    self.restart(reconnects).await
                 }
                 mode => return Some(TrackEnd::TelescopeEnded { mode }),
             }
