@@ -15,10 +15,11 @@ loop, command dispatcher, link, telemetry, IMU, config store, GPS) is implemente
 host-tested, and runs on hardware through bench apps and the firmware composition root.
 Log forwarding is built: the telescope sends its log lines to the laptop, and the Log
 page shows them and can save them to a file. The ground app's Config page edits the
-telescope's config, saves it on the telescope, resets it, and backs it up to a file. The Motion page nudges the focus from the keys `[` and `]`. Camera
-and OTA are not built yet. The ground
-station has its first slice: a `ground-core` session (link, time sync, telemetry, manual moves) tested against
-the simulator, and an egui app on top of it (jogs, go-to, test tracks, telemetry and log
+telescope's config, saves it on the telescope, resets it, and backs it up to a file.
+Focus is nudged from the keys `[` and `]` on every page, and from buttons on the Motion
+page. Camera and OTA are not built yet. The ground station has its first slice: a
+`ground-core` session (link, time sync, telemetry, manual moves) tested against the
+simulator, and an egui app on top of it (jogs, go-to, test tracks, telemetry and log
 pages) that can start the simulator itself. It also does Orient, Sync, and go-to and
 tracking for the Moon, the planets and 100 named stars. It redials a dropped link every
 second and carries on: a track resumes, a stop asked for meanwhile is sent first, and the

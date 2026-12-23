@@ -246,15 +246,19 @@ snapshot and page state in, intents out.
   limit switch is not sent. The controller runs one focus request at a time and adds up
   nudges pressed meanwhile into one. `[` is In and `]` is Out with the selected step, and
   Shift makes it Coarse; both work on every page except while a text field has focus, and
-  only a fresh press counts, so a held key nudges once. The Motion page's Focus section
+  only a fresh press counts, so a held key nudges once. Known limit: on layouts where `[`
+  and `]` need AltGr (reported as Ctrl+Alt, e.g. German on Windows) the keys do not nudge;
+  the buttons do. The Motion page's Focus section
   shows the angle (and the target while moving), the limit switch, and the last error, with
   **In (−)** and **Out (+)** buttons and the step choice (kept for the app's run only); it
   is greyed out when not connected, and nudges are refused while Orient runs.
 - **Stop and focus**: Stop sends the focus stop (`jog_deg: 0`) after the az/el stop, when
   a focus move may be active (a setpoint in telemetry, a held target or a focus request in
-  flight). It is retried in a task of its own until the telescope accepts it; a refusal for
-  the wrong mode ends it. With the link down, the session's queued stop carries it. Orient
-  stops focus first, as its quiet reading needs the focus servo unpowered.
+  flight). It runs in a task of its own, started with Stop, that waits for the az/el stop
+  and then retries the focus stop until the telescope accepts it; a later move does not end
+  it, and any refusal does. With the link down, the session's queued stop carries it.
+  Exit and closing the session send no focus stop: a focus go-to settles at its target by
+  itself. Orient stops focus first, as its quiet reading needs the focus servo unpowered.
 - **Jog watchdog**: a rate jog stays alive only while the UI sends a heartbeat each frame.
   If none arrives for 250 ms (the UI hung, or the window is gone), the controller stops
   the jog itself.
