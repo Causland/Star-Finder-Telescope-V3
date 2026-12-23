@@ -102,6 +102,25 @@ the first slice of `ground-core`, tested against `telescope-sim`:
   as `LinkClosed`, while an infinite track with every handle dropped keeps the link and
   the motion going until the process exits.
 
+  A dropped link does not end a track. The phase becomes `Waiting` (the path and what
+  was uploaded are kept; an upload that fails with `Reconnecting` is never `Failed`),
+  and top-ups pause. Once the session is connected again and telemetry from after the
+  reconnect has come, the track decides by what the telescope did meanwhile: a clock
+  reset (reboot) ends it `TelescopeRebooted`; a finite path whose end has passed ends
+  `Completed`; mode Trajectory resumes, splicing the path in from the margin on (in case
+  an upload cut off by the drop was applied after all) and topping up from there; Hold
+  with the last uploaded point at or before the telescope clock restarts the same path
+  as a fresh start (clear, upload, `StartTrajectory`); any other mode ends it
+  `TelescopeEnded { mode }`. A drop before `StartTrajectory` was acknowledged redoes
+  the whole start inside `track` (which then returns once the link is back). Telemetry
+  seen during or just after a drop is not judged as the telescope leaving Trajectory.
+  `replace_path` while waiting keeps the new path for the resume. `stop()` wins over
+  all of this: if the abort fails with `Reconnecting`, or the link is being redialled
+  (including the moment the link has died but `Reconnecting` is not yet published), it
+  calls `Session::stop_when_reconnected()` and retries every 50 ms until the session
+  takes it or a direct abort succeeds; the track ends `Stopped` without waiting for
+  the link and is never resumed.
+
 **Ground UI** (`ground/ground-ui`, run with `cargo run -p ground-ui`): an egui/eframe app
 over a controller. The controller is a tokio task that owns the `Session` and the tracker;
 the egui thread only renders a `Snapshot` (published on a `watch` channel) and sends

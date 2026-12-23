@@ -104,6 +104,30 @@ smallest round trip shifts on a loaded machine: 0.05° is 25 ms at 2°/s).
 9. A manual move during a track is rejected (`ABORT_TRAJECTORY_FIRST`) and tracking
    continues on the path.
 
+The same file checks the tracker across a dropped command link, through
+`test_support::relay::Relay` (a TCP relay in front of the simulator that a test can
+sever, make refuse connections, or point at a restarted simulator; it is cut only once
+the session is `Connected` through it). The simulator sends telemetry only while a command
+link is up, so a sample after the reconnect is the first sight of what the telescope did
+during the drop.
+
+10. `short_drop_keeps_trajectory_running`: a 2 s cut mid-track: phase `Waiting`, then
+    `Tracking`; the telescope stays in Trajectory and the setpoints are on the path.
+11. `long_drop_restarts_from_hold`: a 15 s cut: the telescope ran out its buffer, the
+    first sample after the reconnect is Hold, the track restarts and rejoins the path.
+12. `stop_during_drop_wins`: `stop()` during the cut returns without the link and ends
+    `Stopped`; after the reconnect the telescope reaches Hold at once, never runs the
+    buffer, and the axes come to rest.
+13. `repeated_drops_resume_once`: two cuts a second apart: `reconnects == 2`, tracking
+    resumes, and Trajectory is never re-entered (no restart was needed).
+14. `reboot_during_drop_ends_track`: the simulator restarted behind the relay ends the
+    track `TelescopeRebooted`.
+
+Unit tests with the fake telescope (`tracker/mod.rs`) cover a stop asked for as the link
+dies (abort and manual stop arrive first after the redial, no start or append follows),
+a finite path that ended during the drop (`Completed`) and a drop before
+`StartTrajectory` is answered (the start is redone).
+
 The scenario tests below are planned.
 
 Written in Rust against `ground-core` (no UI). Each test starts `telescope-sim` with
