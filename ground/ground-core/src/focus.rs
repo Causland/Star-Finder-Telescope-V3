@@ -44,15 +44,22 @@ struct State {
     /// The `telescope_time_us` of the reply that accepted the target's go-to. Telemetry
     /// stamped earlier was sampled before the telescope took the command.
     accepted_at_us: Option<u64>,
-    /// Bumped whenever the target is cancelled, so a go-to still in flight does not bring
-    /// it back.
+    /// Bumped when the target is cancelled on purpose (stop, forget, refusal, an epoch
+    /// change), so a go-to still in flight does not bring it back. Telemetry showing the
+    /// move ended only drops the target; it does not cancel a go-to in flight.
     generation: u64,
+    /// Go-tos sent whose reply has not come: telemetry cannot show their effect yet.
+    in_flight: u32,
 }
 
 impl State {
-    fn cancel(&mut self) {
+    fn drop_target(&mut self) {
         self.target = None;
         self.accepted_at_us = None;
+    }
+
+    fn cancel(&mut self) {
+        self.drop_target();
         self.generation += 1;
     }
 
@@ -103,10 +110,13 @@ impl Focuser {
         let mut state = self.state();
         let epoch_changed = state.epoch.is_some_and(|epoch| epoch != focus.epoch);
         state.epoch = Some(focus.epoch);
-        let ended = !state.is_stale(telemetry)
-            && (focus.setpoint_deg.is_none() || active_limit(focus).is_some());
-        if epoch_changed || ended {
+        if epoch_changed {
             state.cancel();
+        } else if state.in_flight == 0
+            && !state.is_stale(telemetry)
+            && (focus.setpoint_deg.is_none() || active_limit(focus).is_some())
+        {
+            state.drop_target();
         }
     }
 
@@ -156,12 +166,17 @@ impl Focuser {
     /// Goes to `angle_deg` and holds it as the target. A failure other than a refusal
     /// keeps the old target: the go-to may have landed.
     pub async fn move_to(&self, angle_deg: f64) -> Result<(), FocusError> {
-        let generation = self.state().generation;
-        match self
+        let generation = {
+            let mut state = self.state();
+            state.in_flight += 1;
+            state.generation
+        };
+        let result = self
             .session
             .focus(focus::Move::GoToDeg(angle_deg as f32))
-            .await
-        {
+            .await;
+        self.state().in_flight -= 1;
+        match result {
             Ok(accepted_at_us) => {
                 let mut state = self.state();
                 // A stop or refusal while the go-to was in flight cancelled it.
@@ -419,6 +434,25 @@ mod tests {
         let (next, command) =
             exchange(&mut fake, focuser.nudge(2.0, Some(&fresh(axis(12.0))))).await;
         assert_eq!((next.unwrap(), command), (14.0, go_to(14.0)));
+    }
+
+    #[tokio::test]
+    async fn a_sample_observed_while_a_go_to_is_in_flight_does_not_lose_it() {
+        let (focuser, mut fake) = setup().await;
+        let idle = fresh(axis(12.0));
+        let nudge = focuser.nudge(2.0, Some(&idle));
+        let answer = async {
+            assert_eq!(fake.next_command().await, go_to(14.0));
+            // A sample without a setpoint arrives before the reply: it predates the go-to.
+            focuser.observe(Some(&idle));
+            fake.accept().await;
+        };
+        let (first, ()) = tokio::join!(nudge, answer);
+        assert_eq!(first.unwrap(), 14.0);
+        assert!(focuser.holds_target());
+        let stale = stale(axis(12.0));
+        let (second, command) = exchange(&mut fake, focuser.nudge(2.0, Some(&stale))).await;
+        assert_eq!((second.unwrap(), command), (16.0, go_to(16.0)));
     }
 
     #[tokio::test]
