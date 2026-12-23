@@ -3,7 +3,7 @@
 
 use crate::controller::{ConfigOp, ConnectionView, Intent, Snapshot};
 use eframe::egui::{self, Color32, RichText};
-use ground_core::config_fields::{Field, Kind, LOG_LEVELS, Value, fields, format, parse};
+use ground_core::config_fields::{Field, Kind, LOG_LEVELS, Value, field, fields, format, parse};
 use starfinder_proto::system_state::ConfigSource;
 use std::collections::BTreeMap;
 
@@ -20,6 +20,17 @@ pub struct ConfigState {
     /// Export was clicked on a name that exists; the overwrite is to be confirmed.
     pub confirm_overwrite: bool,
     pub import_open: bool,
+    /// The rejection whose field's groups were last opened, so each is opened only once.
+    pub revealed: Option<(Option<&'static str>, String)>,
+}
+
+impl ConfigState {
+    /// Forgets what was typed: after Apply, Discard, Reset, Reload or Import each row shows
+    /// the staged or loaded value again.
+    fn clear_entries(&mut self) {
+        self.text.clear();
+        self.errors.clear();
+    }
 }
 
 /// Top-level group names as shown, by path segment.
@@ -80,15 +91,23 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut ConfigState) -> 
         }
     });
 
+    // A new rejection on a field opens the groups holding it, once, so its row shows.
+    let reveal = match &view.rejected {
+        Some((Some(path), _)) if state.revealed != view.rejected => field(path).map(|f| f.group),
+        _ => None,
+    };
+    state.revealed = view.rejected.clone();
     egui::ScrollArea::vertical()
         .auto_shrink([false, true])
         .max_height((ui.available_height() - 110.0).max(150.0))
         .show(ui, |ui| {
             for (top, name) in GROUPS {
+                let open = reveal.is_some_and(|g| g.split('.').next() == Some(top));
                 egui::CollapsingHeader::new(name)
                     .id_salt(top)
+                    .open(open.then_some(true))
                     .show(ui, |ui| {
-                        group(ui, snapshot, state, top, &mut intents);
+                        group(ui, snapshot, state, top, reveal, &mut intents);
                     });
             }
         });
@@ -105,6 +124,7 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut ConfigState) -> 
             .add_enabled(idle && staged > 0, egui::Button::new(apply))
             .clicked()
         {
+            state.clear_entries();
             intents.push(Intent::ConfigApply);
         }
         if ui
@@ -114,8 +134,7 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut ConfigState) -> 
             )
             .clicked()
         {
-            state.text.clear();
-            state.errors.clear();
+            state.clear_entries();
             intents.push(Intent::ConfigDiscard);
         }
         if ui.add_enabled(idle, egui::Button::new("Save")).clicked() {
@@ -127,6 +146,7 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut ConfigState) -> 
                 .clicked()
             {
                 state.confirm_reset = false;
+                state.clear_entries();
                 intents.push(Intent::ConfigReset);
             }
             if ui.button("Cancel").clicked() {
@@ -139,6 +159,7 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut ConfigState) -> 
             state.confirm_reset = true;
         }
         if ui.add_enabled(idle, egui::Button::new("Reload")).clicked() {
+            state.clear_entries();
             intents.push(Intent::ConfigReload);
         }
         ui.separator();
@@ -201,12 +222,15 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut ConfigState) -> 
         }
         for file in &view.files {
             if ui.button(&file.name).clicked() {
+                state.clear_entries();
                 intents.push(Intent::ConfigImport(file.name.clone()));
                 state.import_open = false;
             }
         }
     }
-    if let Some((None, message)) = &view.rejected {
+    // Also when the row has the mark: its group may be closed again. The message names the
+    // field (`detail`).
+    if let Some((_, message)) = &view.rejected {
         ui.label(RichText::new(format!("rejected: {message}")).color(WARN));
     }
     if let Some(notice) = &view.notice {
@@ -221,6 +245,7 @@ fn group(
     snapshot: &Snapshot,
     state: &mut ConfigState,
     top: &'static str,
+    reveal: Option<&'static str>,
     intents: &mut Vec<Intent>,
 ) {
     let mine = || {
@@ -240,6 +265,7 @@ fn group(
         let sub = f.group.rsplit('.').next().unwrap_or(f.group);
         egui::CollapsingHeader::new(sub_group_name(sub))
             .id_salt(f.group)
+            .open((reveal == Some(f.group)).then_some(true))
             .show(ui, |ui| {
                 for g in mine().filter(|g| g.group == f.group) {
                     row(ui, snapshot, state, g, intents);

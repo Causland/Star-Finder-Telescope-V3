@@ -1555,3 +1555,59 @@ fn import_lists_files_and_sends_the_chosen_one() {
             .any(|i| matches!(i, Intent::ConfigImport(n) if n == "bench"))
     );
 }
+
+#[test]
+fn rejection_in_a_closed_group_is_shown_and_its_row_opened() {
+    let mut snapshot = config_snapshot(&[("az.pid.kp", Value::F64(-1.0))]);
+    snapshot.config.rejected = Some((Some("az.pid.kp"), "ConfigInvalid: az.pid.kp".into()));
+    let mut harness = config_harness(snapshot);
+    harness.run();
+    harness.get_by_label("rejected: ConfigInvalid: az.pid.kp");
+    // Az and its PID group were opened for the row and its mark.
+    harness.get_by_role_and_label(egui::accesskit::Role::TextInput, "kp");
+    harness.get_by_label("ConfigInvalid: az.pid.kp");
+    // Only once: the user can close the group again.
+    harness.get_by_label("PID").click();
+    harness.run();
+    harness.run();
+    assert!(
+        harness
+            .query_by_role_and_label(egui::accesskit::Role::TextInput, "kp")
+            .is_none()
+    );
+    harness.get_by_label("rejected: ConfigInvalid: az.pid.kp");
+}
+
+#[test]
+fn reload_or_import_drops_an_unparsable_entry() {
+    let shown = ground_core::config_fields::format(Value::F64(1.0), Kind::F64);
+    for action in ["Reload", "Import"] {
+        let mut snapshot = config_snapshot(&[]);
+        snapshot.config.files = vec![crate::controller::ConfigFile {
+            name: "bench".into(),
+            modified: UNIX_EPOCH,
+        }];
+        let mut harness = config_harness(snapshot);
+        open_az_pid(&mut harness);
+        type_into(&mut harness, "kp", "1,5");
+        assert!(harness.state().state.errors.contains_key("az.pid.kp"));
+        if action == "Reload" {
+            harness.get_by_label("Reload").click();
+        } else {
+            harness.get_by_label("Import…").click();
+            harness.run();
+            harness.get_by_label("bench").click();
+        }
+        harness.run();
+        harness.run();
+        assert!(harness.state().state.errors.is_empty(), "{action}");
+        assert!(
+            harness
+                .query_by_label_contains("expected a finite number")
+                .is_none(),
+            "{action}"
+        );
+        let kp = harness.get_by_role_and_label(egui::accesskit::Role::TextInput, "kp");
+        assert_eq!(kp.value().as_deref(), Some(shown.as_str()), "{action}");
+    }
+}
