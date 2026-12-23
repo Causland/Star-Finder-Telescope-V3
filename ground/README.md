@@ -41,6 +41,15 @@ Centre it with the
 Motion page's nudges, then **Sync on** it: later targets start from the corrected model.
 A telescope reboot or a lost axis turn count discards the orientation; Orient again.
 
+The Config page lists every telescope parameter, grouped. Typing a value stages it (the row
+is highlighted); **Apply** sends all staged edits together, **Save** stores the running
+config on the telescope so it survives a reboot, and fields tagged `reboot` take effect
+only after one. **Export…** writes the telescope's current values to a `.toml` file and
+**Import…** stages what a file changes, to be applied like any edit. The files are in
+`starfinder/config` beside the logs folder: `$XDG_DATA_HOME/starfinder/config`, else
+`~/.local/share/starfinder/config` (`~/Library/Application Support` on macOS, `%APPDATA%`
+on Windows).
+
 ## Checks
 
 Run from `ground/`; CI runs the same three:

@@ -1,10 +1,11 @@
 //! Smoke tests of the pages: each render function is driven with a hand-built snapshot and
 //! the intents it returns are collected.
 
+use super::config::ConfigState;
 use super::log::LogState;
 use super::{
-    EXIT_MARGIN, GroundApp, HeaderState, MotionState, header, log, log_color, motion, overview,
-    pointing, stop_wins, telemetry,
+    EXIT_MARGIN, GroundApp, HeaderState, MotionState, config, header, log, log_color, motion,
+    overview, pointing, stop_wins, telemetry,
 };
 use crate::controller::{
     ConnectionView, ControllerHandle, Counters, Dir, Intent, JogMode, LogEntry, LogKind,
@@ -14,6 +15,7 @@ use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use ephemeris::{Body, Target};
+use ground_core::config_fields::{Kind, Value, fields, partial_config};
 use starfinder_proto::{
     AxisState, FaultReason, GpsFix, ImuState, LinkStats, Mode, SystemState, Telemetry,
     TrajectoryState, Vec3, fault_reason,
@@ -1298,4 +1300,258 @@ fn reconnecting_greys_orient_and_says_why() {
     harness.get_by_label("Orient").hover();
     harness.run();
     assert!(harness.query_by_label("reconnecting").is_some());
+}
+
+fn config_snapshot(staged: &[(&'static str, Value)]) -> Snapshot {
+    let edits = fields()
+        .iter()
+        .map(|f| {
+            let value = match f.kind {
+                Kind::F64 => Value::F64(1.0),
+                Kind::F32 => Value::F32(1.0),
+                Kind::U32 => Value::U32(1),
+                Kind::U64 => Value::U64(1),
+                Kind::Bool => Value::Bool(false),
+                Kind::Enum(_) => Value::Enum(3),
+            };
+            (f.path, value)
+        })
+        .collect();
+    let mut snapshot = connected(None);
+    snapshot.config.telescope = Some(partial_config(&edits));
+    snapshot.config.staged = staged.iter().copied().collect();
+    snapshot
+}
+
+fn config_harness(snapshot: Snapshot) -> Harness<'static, Collected<ConfigState>> {
+    let mut harness = Harness::builder()
+        .with_size([1200.0, 800.0])
+        .build_ui_state(
+            move |ui, collected: &mut Collected<ConfigState>| {
+                let intents = config::show(ui, &snapshot, &mut collected.state);
+                collected.intents.extend(intents);
+            },
+            Collected::new(ConfigState::default()),
+        );
+    harness.run();
+    harness
+}
+
+fn open_az_pid(harness: &mut Harness<'static, Collected<ConfigState>>) {
+    harness.get_by_label("Az").click();
+    harness.run();
+    harness.get_by_label("PID").click();
+    harness.run();
+}
+
+fn enabled(harness: &Harness<'static, Collected<ConfigState>>, label: &str) -> bool {
+    !harness.get_by_label(label).accesskit_node().is_disabled()
+}
+
+#[test]
+fn config_page_shows_not_connected_without_a_config() {
+    let harness = config_harness(Snapshot::default());
+    harness.get_by_label("not connected");
+    assert!(harness.query_by_label("Az").is_none());
+
+    let mut loading = Snapshot::default();
+    loading.config.busy = Some(crate::controller::ConfigOp::Load);
+    config_harness(loading).get_by_label("loading…");
+}
+
+#[test]
+fn every_group_is_listed() {
+    let harness = config_harness(config_snapshot(&[]));
+    for name in [
+        "Az",
+        "El",
+        "Focus",
+        "Supervisor",
+        "IMU",
+        "Network",
+        "GPS",
+        "Log forwarder",
+    ] {
+        harness.get_by_label(name);
+    }
+}
+
+/// Replace the text of the editor labelled `label`.
+fn type_into(harness: &mut Harness<'static, Collected<ConfigState>>, label: &str, text: &str) {
+    let role = egui::accesskit::Role::TextInput;
+    harness.get_by_role_and_label(role, label).click();
+    harness.run();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.run();
+    harness.get_by_role_and_label(role, label).type_text(text);
+    harness.run();
+}
+
+#[test]
+fn typing_a_value_stages_it() {
+    let mut harness = config_harness(config_snapshot(&[]));
+    open_az_pid(&mut harness);
+    type_into(&mut harness, "kp", "0.9");
+    assert!(harness.state().intents.iter().any(|i| matches!(
+        i,
+        Intent::ConfigStage { path: "az.pid.kp", value: Value::F64(v) } if *v == 0.9
+    )));
+}
+
+#[test]
+fn unparsable_entry_is_shown_and_not_staged() {
+    let mut harness = config_harness(config_snapshot(&[]));
+    open_az_pid(&mut harness);
+    type_into(&mut harness, "kp", "1,5");
+    let intents = &harness.state().intents;
+    assert!(
+        !intents.iter().any(|i| matches!(
+            i,
+            Intent::ConfigStage { path: "az.pid.kp", value: Value::F64(v) } if *v == 1.5
+        )),
+        "{intents:?}"
+    );
+    assert!(
+        intents
+            .iter()
+            .any(|i| matches!(i, Intent::ConfigUnstage("az.pid.kp")))
+    );
+    assert!(harness.state().state.errors.contains_key("az.pid.kp"));
+    harness.get_by_label_contains("expected a finite number");
+}
+
+#[test]
+fn apply_shows_the_staged_count_and_sends_apply() {
+    let mut harness = config_harness(config_snapshot(&[
+        ("az.pid.kp", Value::F64(2.0)),
+        ("el.pid.kp", Value::F64(3.0)),
+    ]));
+    harness.get_by_label("Apply 2 changes").click();
+    harness.run();
+    assert!(
+        harness
+            .state()
+            .intents
+            .iter()
+            .any(|i| matches!(i, Intent::ConfigApply))
+    );
+    let one = config_harness(config_snapshot(&[("az.pid.kp", Value::F64(2.0))]));
+    one.get_by_label("Apply 1 change");
+}
+
+#[test]
+fn reboot_fields_carry_the_tag() {
+    let mut harness = config_harness(config_snapshot(&[]));
+    harness.get_by_label("Az").click();
+    harness.run();
+    harness.get_by_label("gear_ratio");
+    assert!(harness.get_all_by_label("reboot").count() > 0);
+}
+
+#[test]
+fn reset_needs_a_confirmation() {
+    let mut harness = config_harness(config_snapshot(&[]));
+    harness.get_by_label("Reset to defaults…").click();
+    harness.run();
+    let resets = |h: &Harness<'static, Collected<ConfigState>>| {
+        h.state()
+            .intents
+            .iter()
+            .filter(|i| matches!(i, Intent::ConfigReset))
+            .count()
+    };
+    assert_eq!(resets(&harness), 0);
+    harness.get_by_label("Confirm reset").click();
+    harness.run();
+    assert_eq!(resets(&harness), 1);
+}
+
+#[test]
+fn actions_are_disabled_while_disconnected() {
+    let mut snapshot = config_snapshot(&[("az.pid.kp", Value::F64(2.0))]);
+    snapshot.connection = ConnectionView::Reconnecting {
+        since: UNIX_EPOCH,
+        attempts: 1,
+    };
+    let harness = config_harness(snapshot);
+    for label in ["Apply 1 change", "Save", "Reload", "Reset to defaults…"] {
+        assert!(!enabled(&harness, label), "{label}");
+    }
+    harness.get_by_label("Az");
+}
+
+#[test]
+fn enum_field_is_a_combo_box() {
+    let mut harness = config_harness(config_snapshot(&[]));
+    harness.get_by_label("Log forwarder").click();
+    harness.run();
+    harness.get_by_label("min_level");
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::ComboBox, "min_level")
+        .click();
+    harness.run();
+    for name in ["ERROR", "WARN", "DEBUG", "VERBOSE"] {
+        harness.get_by_label(name);
+    }
+    assert!(harness.query_by_label("UNSPECIFIED").is_none());
+    harness.get_by_label("ERROR").click();
+    harness.run();
+    assert!(harness.state().intents.iter().any(|i| matches!(
+        i,
+        Intent::ConfigStage {
+            path: "log_forwarder.min_level",
+            value: Value::Enum(1)
+        }
+    )));
+}
+
+#[test]
+fn export_asks_before_overwriting() {
+    let mut snapshot = config_snapshot(&[]);
+    snapshot.config.files = vec![crate::controller::ConfigFile {
+        name: "bench".into(),
+        modified: UNIX_EPOCH,
+    }];
+    let mut harness = config_harness(snapshot);
+    harness.get_by_label("Export…").click();
+    harness.run();
+    harness.state_mut().state.export_name = "bench".into();
+    harness.run();
+    harness.get_by_label("Export").click();
+    harness.run();
+    let exports = |h: &Harness<'static, Collected<ConfigState>>| {
+        h.state()
+            .intents
+            .iter()
+            .filter(|i| matches!(i, Intent::ConfigExport { .. }))
+            .count()
+    };
+    assert_eq!(exports(&harness), 0);
+    harness.get_by_label("Overwrite bench.toml?").click();
+    harness.run();
+    assert!(harness.state().intents.iter().any(|i| matches!(
+        i,
+        Intent::ConfigExport { name, overwrite: true } if name == "bench"
+    )));
+}
+
+#[test]
+fn import_lists_files_and_sends_the_chosen_one() {
+    let mut snapshot = config_snapshot(&[]);
+    snapshot.config.files = vec![crate::controller::ConfigFile {
+        name: "bench".into(),
+        modified: UNIX_EPOCH,
+    }];
+    let mut harness = config_harness(snapshot);
+    harness.get_by_label("Import…").click();
+    harness.run();
+    harness.get_by_label("bench").click();
+    harness.run();
+    let intents = &harness.state().intents;
+    assert!(intents.iter().any(|i| matches!(i, Intent::ConfigListFiles)));
+    assert!(
+        intents
+            .iter()
+            .any(|i| matches!(i, Intent::ConfigImport(n) if n == "bench"))
+    );
 }

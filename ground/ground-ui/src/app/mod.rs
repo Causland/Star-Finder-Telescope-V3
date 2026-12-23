@@ -2,6 +2,7 @@
 //! snapshot and return the intents the user asked for; `GroundApp` sends them, all from
 //! the egui thread.
 
+pub mod config;
 pub mod header;
 pub mod log;
 pub mod motion;
@@ -12,6 +13,7 @@ pub mod telemetry;
 #[cfg(test)]
 mod tests;
 
+pub use self::config::ConfigState;
 pub use self::header::HeaderState;
 pub use self::log::LogState;
 pub use self::motion::MotionState;
@@ -35,16 +37,18 @@ pub enum Page {
     Pointing,
     Motion,
     Telemetry,
+    Config,
     Log,
 }
 
 impl Page {
     /// The pages in the tab bar.
-    const TABS: [Page; 5] = [
+    const TABS: [Page; 6] = [
         Page::Overview,
         Page::Pointing,
         Page::Motion,
         Page::Telemetry,
+        Page::Config,
         Page::Log,
     ];
 
@@ -54,6 +58,7 @@ impl Page {
             Page::Pointing => "Pointing",
             Page::Motion => "Motion",
             Page::Telemetry => "Telemetry",
+            Page::Config => "Config",
             Page::Log => "Log",
         }
     }
@@ -76,6 +81,7 @@ pub struct GroundApp {
     header: HeaderState,
     motion: MotionState,
     log: LogState,
+    config: ConfigState,
     /// The Targets panel's star name filter.
     star_filter: String,
     focused: bool,
@@ -111,6 +117,7 @@ impl GroundApp {
             header,
             motion: MotionState::default(),
             log: LogState::default(),
+            config: ConfigState::default(),
             star_filter: String::new(),
             focused: true,
             exit_stop_wait,
@@ -187,6 +194,7 @@ impl eframe::App for GroundApp {
             Page::Pointing => intents.extend(pointing::show(ui, &snapshot, &mut self.star_filter)),
             Page::Motion => intents.extend(motion::show(ui, &snapshot, &mut self.motion)),
             Page::Telemetry => telemetry::show(ui, &snapshot),
+            Page::Config => intents.extend(config::show(ui, &snapshot, &mut self.config)),
             Page::Log => intents.extend(log::show(ui, &snapshot, &mut self.log)),
         });
 

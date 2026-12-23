@@ -192,6 +192,18 @@ snapshot and page state in, intents out.
   the ms, `app` or `telescope`, kind or level letter, text. The path, or the error, is logged.
   Tests inject the folder (`ControllerConfig::log_dir`). The UI's own simulator gets a free
   log port (`--log-port`) that its session binds.
+- **Config**: the page edits every telescope parameter. The field table
+  (`ground_core::config_fields`) has one row per leaf of `Config`: dotted proto path, type, unit
+  (from the name's suffix), and whether the telescope applies it only at its next boot. It holds
+  no bounds; the telescope checks those and the page shows its rejection beside the field. The
+  config is loaded at every connect and reconnect. Edits are staged per field (text parsed for
+  type and sign only; an entry that does not parse shows inline and is not staged), then **Apply**
+  sends them in one `ConfigSet`. **Save** stores the running config on the telescope; **Reset to
+  defaults** (confirmed) and **Reload** are there too. The page marks unsaved changes, reboot-only
+  fields and "reboot needed", and a staged value the telescope changed under it ("changed on
+  telescope"). **Export** writes the telescope's values to `<name>.toml` and **Import** stages what
+  a file changes; neither sends anything until Apply. The files are in `starfinder/config` beside
+  `starfinder/logs`.
 - **Live values** are shown only while connected; after a disconnect the snapshot keeps the
   last telemetry and the pages dim it.
 - **Reconnecting**: when the session loses the link the header shows `Reconnecting… (N s)`
@@ -243,8 +255,7 @@ snapshot and page state in, intents out.
 Known limits: a nudge's boundary is plotted at the time the nudge was accepted, not when
 the path splice takes effect.
 
-Not built yet: telescope log forwarding and live-view receivers, camera, focus, config,
-OTA and logs.
+Not built yet: live-view receivers, camera, focus and OTA.
 
 ## Duties that follow from the firmware design
 
