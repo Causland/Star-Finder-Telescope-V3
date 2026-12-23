@@ -203,7 +203,9 @@ snapshot and page state in, intents out.
   fields and "reboot needed", and a staged value the telescope changed under it ("changed on
   telescope"). **Export** writes the telescope's values to `<name>.toml` and **Import** stages what
   a file changes; neither sends anything until Apply. The files are in `starfinder/config` beside
-  `starfinder/logs`.
+  `starfinder/logs`. The page sends one config request at a time over the session's FIFO request
+  queue, so a stop waits behind at most one config request: one round trip on a live link, up to
+  the request timeout on a dying one.
 - **Live values** are shown only while connected; after a disconnect the snapshot keeps the
   last telemetry and the pages dim it.
 - **Reconnecting**: when the session loses the link the header shows `Reconnecting… (N s)`
