@@ -51,8 +51,8 @@ pub(super) struct FirmwareState {
     /// The running update's progress.
     pub(super) updates: Option<watch::Receiver<OtaProgress>>,
     /// The running update; aborted when the session closes.
-    task: Option<JoinHandle<()>>,
-    progress: Option<OtaProgress>,
+    pub(super) task: Option<JoinHandle<()>>,
+    pub(super) progress: Option<OtaProgress>,
 }
 
 /// Waits for the update's progress to change; `None` once the update is over and its last
@@ -144,6 +144,14 @@ impl Controller {
         self.log(LogKind::Warning, format!("firmware: {why}"));
     }
 
+    /// Whether the last progress taken is still sending or rebooting.
+    fn firmware_updating(&self) -> bool {
+        matches!(
+            self.firmware.progress,
+            Some(OtaProgress::Sending { .. } | OtaProgress::Rebooting)
+        )
+    }
+
     fn firmware_running(&self) -> bool {
         self.firmware
             .task
@@ -169,14 +177,22 @@ impl Controller {
         self.firmware.progress = Some(progress);
     }
 
-    /// The session is gone: the update holds a clone of it, so it ends here.
+    /// The session is gone: the update holds a clone of it, so it ends here. An outcome the
+    /// update published but the controller has not taken yet is kept; an update left
+    /// sending or rebooting fails.
     pub(super) fn firmware_session_closed(&mut self) {
-        let running = self.firmware.progress.is_some() && self.firmware_running();
         if let Some(task) = self.firmware.task.take() {
             task.abort();
         }
-        self.firmware.updates = None;
-        if running {
+        // The update's last value may not have been taken yet; an outcome already taken is
+        // not taken twice.
+        if let Some(updates) = self.firmware.updates.take()
+            && self.firmware_updating()
+        {
+            let last = updates.borrow().clone();
+            self.firmware_progress(Some(last));
+        }
+        if self.firmware_updating() {
             let error = OtaError::Session(SessionError::Closed {
                 reason: "the session closed".into(),
             });

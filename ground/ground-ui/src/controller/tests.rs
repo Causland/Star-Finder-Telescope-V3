@@ -3900,6 +3900,49 @@ mod firmware {
         fake.expect_no_command(Duration::from_millis(200)).await;
     }
 
+    /// A controller whose update task has ended with `last` as its final progress, which the
+    /// controller has not taken yet; it last saw `Sending`.
+    async fn ended_update(last: OtaProgress) -> Controller {
+        let (snapshot, _) = watch::channel(Arc::default());
+        let mut controller = Controller::new(config(), snapshot, Arc::default());
+        let (progress, updates) = watch::channel(OtaProgress::Sending { sent: 0, total: 1 });
+        let task = tokio::spawn(async move {
+            progress.send_replace(last);
+        });
+        while !task.is_finished() {
+            tokio::task::yield_now().await;
+        }
+        controller.firmware.progress = Some(OtaProgress::Sending { sent: 0, total: 1 });
+        controller.firmware.updates = Some(updates);
+        controller.firmware.task = Some(task);
+        controller
+    }
+
+    #[tokio::test]
+    async fn session_close_keeps_an_outcome_not_yet_taken() {
+        let mut controller = ended_update(OtaProgress::Done {
+            version: "v2".into(),
+        })
+        .await;
+        controller.firmware_session_closed();
+        assert!(matches!(
+            controller.firmware_view().progress,
+            Some(OtaProgress::Done { version }) if version == "v2"
+        ));
+    }
+
+    #[tokio::test]
+    async fn session_close_fails_an_update_that_ended_without_an_outcome() {
+        let mut controller = ended_update(OtaProgress::Rebooting).await;
+        controller.firmware_session_closed();
+        let view = controller.firmware_view();
+        assert!(!view.updating(), "{:?}", view.progress);
+        assert!(matches!(
+            view.progress,
+            Some(OtaProgress::Failed(ground_core::ota::OtaError::Session(_)))
+        ));
+    }
+
     #[tokio::test]
     async fn firmware_update_without_a_session_does_nothing() {
         let dir = tempfile::tempdir().unwrap();
