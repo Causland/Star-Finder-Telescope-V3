@@ -1,5 +1,6 @@
 /// @file
-/// The ESP32 execution model: the network loop on core 0 and the control loop on core 1.
+/// The ESP32 execution model: the network loop and the OTA channel on core 0, the control loop
+/// on core 1.
 
 #pragma once
 
@@ -16,6 +17,8 @@
 #include "runtime/control_runner.hpp"
 #include "runtime/log_publisher.hpp"
 #include "runtime/network_loop.hpp"
+#include "runtime/ota_server.hpp"
+#include "runtime/ota_service.hpp"
 #include "runtime/telemetry_publisher.hpp"
 #include "runtime/udp_sender.hpp"
 
@@ -67,7 +70,7 @@ struct LogWiring_t
   core::NetworkEventDetector& networkEvents; ///< Filled by the network task.
 };
 
-/// Runs the command link and the control loop as one FreeRTOS task per core.
+/// Runs the command link, the control loop and the OTA image channel as FreeRTOS tasks.
 ///
 /// The network task (core 0) runs `runtime::NetworkLoop`; the control task (core 1) runs the
 /// control loop at 100 Hz through `runtime::ControlRunner`. Intents cross to the control task
@@ -75,6 +78,13 @@ struct LogWiring_t
 /// atomic the control task reads each tick. Each tick's snapshot crosses to the network task
 /// under a spinlock; after each network pass that task reads the GPS and sends telemetry. The
 /// runtime holds the socket buffers, so give it static storage.
+///
+/// The control task advances the OTA session with `runtime::OtaService::tick` before each tick
+/// and reports its failure in the tick's inputs; the network task reads only the service's
+/// `snapshot` for telemetry. The OTA task (core 0, below the network task) runs
+/// `runtime::OtaServer` and is the only task that calls the service's calls that wait behind
+/// flash writes. When the session asks for a reboot, the OTA task waits 200 ms (so the last
+/// telemetry and the client's reply go out) and restarts the chip.
 class Runtime
 {
 public:
@@ -88,20 +98,24 @@ public:
   /// @param[in] config the config store; its boot-time network values are read here, then it
   ///            is used only by the network task.
   /// @param[in] gps the GPS; used only by the network task.
+  /// @param[in] ota the OTA session; ticked by the control task, fed by the OTA task, read for
+  ///            telemetry by the network task.
   /// @param[in] logs the log forwarding pieces; used only by the network task, except that the
   ///            control task's hooks fill `tickEvents`.
   ///
   /// All of them must outlive the runtime.
   Runtime(core::ControlLoop& loop, ControlHooks& hooks, core::CommandDispatcher& dispatcher,
-          core::Telemetry& telemetry, core::ConfigStore& config, core::Gps& gps, LogWiring_t logs);
+          core::Telemetry& telemetry, core::ConfigStore& config, core::Gps& gps,
+          runtime::OtaService& ota, LogWiring_t logs);
   Runtime(const Runtime&) = delete;
   Runtime& operator=(const Runtime&) = delete;
   Runtime(Runtime&&) = delete;
   Runtime& operator=(Runtime&&) = delete;
   ~Runtime() = default;
 
-  /// Create the queues, listen on `runtime::COMMAND_PORT`, open the UDP socket, and start both
-  /// tasks. Call once, after `startWifiAp`; aborts on any error. The runtime then runs forever.
+  /// Create the queues, listen on `runtime::COMMAND_PORT` and `runtime::OTA_PORT`, open the UDP
+  /// socket, tell the dispatcher the OTA port, and start the tasks. Call once, after
+  /// `startWifiAp`; aborts on any error. The runtime then runs until an update restarts the chip.
   void start();
 
   /// Queue a local intent for the control task. Callable from any task once `start` has
@@ -130,6 +144,14 @@ private:
   /// The control task's loop; never returns.
   [[noreturn]] void runControl();
 
+  /// FreeRTOS entry point of the OTA task.
+  ///
+  /// @param[in] context the runtime.
+  static void otaTask(void* context);
+
+  /// The OTA task's loop; never returns: it ends by restarting the chip.
+  [[noreturn]] void runOta();
+
   /// Send a telemetry message if one is due.
   ///
   /// @param[in] nowUs the current telescope time, in µs.
@@ -150,6 +172,7 @@ private:
   ControlHooks& m_hooks;                   ///< Tick hooks; control task only.
   core::CommandDispatcher& m_dispatcher;   ///< Request handling; network task only.
   core::Gps& m_gps;                        ///< The GPS receiver; network task only.
+  runtime::OtaService& m_ota;              ///< The OTA session; see the class notes.
   LogWiring_t m_logs;                      ///< Log forwarding; network task only.
   runtime::CommandServer m_server;         ///< Socket shell; network task only.
   runtime::NetworkLoop m_network;          ///< The command link; network task only.
@@ -157,6 +180,7 @@ private:
   runtime::TelemetryPublisher m_publisher; ///< Telemetry stream; network task only.
   runtime::LogPublisher m_logPublisher;    ///< Log stream; network task only.
   runtime::ControlRunner m_runner;         ///< Feeds intents to the loop; control task only.
+  runtime::OtaServer m_otaServer;          ///< OTA socket shell; OTA task only.
   QueueHandle_t m_intents{};               ///< Intents to the control task.
   QueueHandle_t m_results{};               ///< Results of network requests to the network task.
   std::atomic<core::LinkState> m_link{core::LinkState::DISCONNECTED}; ///< Latest link state.

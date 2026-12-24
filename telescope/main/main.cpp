@@ -12,6 +12,7 @@
 #include "core/log/log_forwarder.hpp"
 #include "core/supervisor/safety_supervisor.hpp"
 #include "core/telemetry/telemetry.hpp"
+#include "esp32/esp_firmware_target.hpp"
 #include "esp32/esp_log_source.hpp"
 #include "esp32/gpio_digital_input.hpp"
 #include "esp32/i2c_bus.hpp"
@@ -24,6 +25,7 @@
 #include "esp32/runtime.hpp"
 #include "esp32/uart_byte_stream.hpp"
 #include "esp32/wifi_ap.hpp"
+#include "runtime/ota_service.hpp"
 
 #include <driver/mcpwm_cap.h>
 #include <esp_app_desc.h>
@@ -107,8 +109,9 @@ constexpr core::Config_t DEFAULTS{
     .logForwarder = {.minLevel = starfinder_LogLevel_LOG_LEVEL_INFO, .linesPerStep = 16},
 };
 
-/// The application's per-tick hooks: no OTA yet, and state changes are recorded for the log
-/// forwarder, which formats and sends them from the network task.
+/// The application's per-tick hooks: state changes are recorded for the log forwarder, which
+/// formats and sends them from the network task. The OTA session is ticked by `esp32::Runtime`,
+/// so no OTA failure is reported here.
 class MainHooks final : public esp32::ControlHooks
 {
 public:
@@ -161,6 +164,11 @@ extern "C" void app_main()
   static core::LogForwarder forwarder{logSource,
                                       core::toCoreLevel(config.current().logForwarder.minLevel),
                                       config.current().logForwarder.linesPerStep};
+
+  // The session reads the running image's pending-verify state here, before anything can
+  // confirm it.
+  static esp32::EspFirmwareTarget firmware;
+  static runtime::OtaService ota{firmware};
 
   static esp32::McpwmPwmOutput azPwm{pins::AZ_CONTROL, MCPWM_GROUP};
   static esp32::McpwmPwmOutput elPwm{pins::EL_CONTROL, MCPWM_GROUP};
@@ -221,7 +229,8 @@ extern "C" void app_main()
                                  .elHigh = elHigh,
                                  .focusLow = focusLow,
                                  .focusHigh = focusHigh,
-                                 .imu = imu}};
+                                 .imu = imu,
+                                 .ota = &ota}};
   static MainHooks hooks{tickEvents};
   static core::Telemetry telemetry{version, config.current().network.telemetryRateHz};
   static core::CommandDispatcher dispatcher{version, telemetry, config};
@@ -232,6 +241,7 @@ extern "C" void app_main()
       telemetry,
       config,
       gps,
+      ota,
       {.forwarder = forwarder, .tickEvents = tickEvents, .networkEvents = networkEvents}};
 
   esp32::startWifiAp();

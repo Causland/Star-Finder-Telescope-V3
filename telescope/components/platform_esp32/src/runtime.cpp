@@ -1,5 +1,6 @@
 /// @file
-/// The ESP32 execution model: the network loop on core 0 and the control loop on core 1.
+/// The ESP32 execution model: the network loop and the OTA channel on core 0, the control loop
+/// on core 1.
 
 #include "esp32/runtime.hpp"
 
@@ -51,6 +52,20 @@ constexpr UBaseType_t NETWORK_PRIORITY{5};  ///< Network task's priority, below 
 /// the network loop and the dispatcher; the measured peak (a `TrajectoryStart` or
 /// `TrajectoryAppend` handled) is about 14.5 KiB.
 constexpr uint32_t NETWORK_STACK{20480};
+constexpr BaseType_t OTA_CORE{0};      ///< OTA task's core, beside the network task.
+constexpr UBaseType_t OTA_PRIORITY{4}; ///< OTA task's priority, below the network task.
+/// OTA task's stack, in bytes. The server's receive buffer is a member of the runtime, not on
+/// the stack; the deepest path is `esp_ota_end` validating the image, then hashing it back
+/// from flash, as in ESP-IDF's OTA examples, which give their tasks 8 KiB.
+constexpr uint32_t OTA_STACK{8192};
+
+/// Longest the OTA task blocks on its sockets in one pass, in ms. Data and new connections end
+/// the wait at once; this bounds only how late the session's deferred cleanup runs.
+constexpr int OTA_WAIT_MS{100};
+
+/// How long the OTA task waits after the session asks for a reboot before restarting, so the
+/// telemetry and the reply already due go out first.
+constexpr TickType_t REBOOT_DELAY{pdMS_TO_TICKS(200)};
 
 /// A result as it crosses the results queue. FreeRTOS queues copy bytes, and
 /// `core::IntentResult_t` holds a `std::expected`, which is not trivially copyable.
@@ -100,11 +115,11 @@ uint64_t nowUs()
 
 Runtime::Runtime(core::ControlLoop& loop, ControlHooks& hooks, core::CommandDispatcher& dispatcher,
                  core::Telemetry& telemetry, core::ConfigStore& config, core::Gps& gps,
-                 LogWiring_t logs)
-    : m_loop{loop}, m_hooks{hooks}, m_dispatcher{dispatcher}, m_gps{gps}, m_logs{logs},
+                 runtime::OtaService& ota, LogWiring_t logs)
+    : m_loop{loop}, m_hooks{hooks}, m_dispatcher{dispatcher}, m_gps{gps}, m_ota{ota}, m_logs{logs},
       m_network{m_server, dispatcher, config.current().network.linkSilenceTimeoutUs},
       m_publisher{m_server, telemetry, m_sender, config}, m_logPublisher{m_server, m_sender},
-      m_runner{loop}
+      m_runner{loop}, m_otaServer{ota}
 {
 }
 
@@ -125,22 +140,33 @@ void Runtime::start()
     std::abort();
   }
 
+  if (const std::expected<void, int> listening{m_otaServer.listen(runtime::OTA_PORT)}; !listening)
+  {
+    ESP_LOGE(TAG, "listen on OTA port %u: %s", static_cast<unsigned>(runtime::OTA_PORT),
+             std::strerror(listening.error()));
+    std::abort();
+  }
+
   if (const std::expected<void, int> opened{m_sender.open()}; !opened)
   {
     ESP_LOGE(TAG, "open the UDP socket: %s", std::strerror(opened.error()));
     std::abort();
   }
+  m_dispatcher.setOtaPort(runtime::OTA_PORT);
 
   const BaseType_t network{xTaskCreatePinnedToCore(&Runtime::networkTask, "network", NETWORK_STACK,
                                                    this, NETWORK_PRIORITY, nullptr, NETWORK_CORE)};
   const BaseType_t control{xTaskCreatePinnedToCore(&Runtime::controlTask, "control", CONTROL_STACK,
                                                    this, CONTROL_PRIORITY, nullptr, CONTROL_CORE)};
-  if (network != pdPASS || control != pdPASS)
+  const BaseType_t ota{xTaskCreatePinnedToCore(&Runtime::otaTask, "ota", OTA_STACK, this,
+                                               OTA_PRIORITY, nullptr, OTA_CORE)};
+  if (network != pdPASS || control != pdPASS || ota != pdPASS)
   {
     ESP_LOGE(TAG, "cannot create the runtime tasks");
     std::abort();
   }
-  ESP_LOGI(TAG, "listening on port %u", static_cast<unsigned>(runtime::COMMAND_PORT));
+  ESP_LOGI(TAG, "listening on port %u, OTA on port %u",
+           static_cast<unsigned>(runtime::COMMAND_PORT), static_cast<unsigned>(runtime::OTA_PORT));
 }
 
 core::RequestResult Runtime::submit(const core::Intent_t& intent)
@@ -160,6 +186,11 @@ void Runtime::networkTask(void* context)
 void Runtime::controlTask(void* context)
 {
   static_cast<Runtime*>(context)->runControl();
+}
+
+void Runtime::otaTask(void* context)
+{
+  static_cast<Runtime*>(context)->runOta();
 }
 
 /// @details While a request is in flight or a response is still going out, the pass waits on
@@ -217,7 +248,7 @@ void Runtime::publishTelemetry(uint64_t nowUs)
   m_telemetrySnapshot = m_published;
   portEXIT_CRITICAL(&m_snapshotLock);
   m_publisher.publish(m_telemetrySnapshot, m_network.snapshot(), m_gps.fix(),
-                      esp_get_free_heap_size(), m_logs.forwarder.dropped(), core::OtaSnapshot_t{});
+                      esp_get_free_heap_size(), m_logs.forwarder.dropped(), m_ota.snapshot());
 }
 
 /// @details Event lines are formatted here, on the network task, from the compact records the
@@ -253,7 +284,8 @@ void Runtime::forwardLogs(uint64_t nowUs)
 /// @details A result that does not fit the results queue is dropped. That cannot happen: one
 /// network request is in flight at a time, and local results never go to the queue. The snapshot
 /// crosses under a spinlock rather than in a queue because it is not trivially copyable; the
-/// network task holds the lock only for a copy, so the tick never waits on the network.
+/// network task holds the lock only for a copy, so the tick never waits on the network. The OTA
+/// session's tick only tries its lock, so the tick never waits behind a flash write either.
 void Runtime::runControl()
 {
   TickType_t wake{xTaskGetTickCount()};
@@ -264,7 +296,9 @@ void Runtime::runControl()
       m_loop.noteOverrun();
     }
     const uint64_t now{nowUs()};
-    const core::TickInputs_t inputs{m_hooks.inputs(now, m_link.load())};
+    core::TickInputs_t inputs{m_hooks.inputs(now, m_link.load())};
+    const bool otaFailed{m_ota.tick(now, inputs.link)};
+    inputs.otaFailed = inputs.otaFailed || otaFailed;
     const std::span<const core::IntentResult_t> results{
         m_runner.tick(now, inputs, [this] { return nextIntent(); })};
     for (const core::IntentResult_t& result : results)
@@ -279,6 +313,22 @@ void Runtime::runControl()
     m_published = m_loop.snapshot();
     portEXIT_CRITICAL(&m_snapshotLock);
     m_hooks.ticked(m_loop.snapshot(), results);
+  }
+}
+
+/// @details One socket pass, then the reboot check. Both may wait behind a flash write, which is
+/// why they run here and nowhere else. Nothing runs after `esp_restart`.
+void Runtime::runOta()
+{
+  for (;;)
+  {
+    m_otaServer.poll(nowUs(), OTA_WAIT_MS);
+    if (m_ota.rebootRequested())
+    {
+      ESP_LOGI(TAG, "firmware update activated; restarting");
+      vTaskDelay(REBOOT_DELAY);
+      esp_restart();
+    }
   }
 }
 

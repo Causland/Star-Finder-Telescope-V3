@@ -1,7 +1,8 @@
 # ESP-IDF implementations of the core's hardware interfaces
-# (MCPWM servo output and capture, GPIO, UART, I2C, SPI, esp_timer, NVS), the Wi-Fi access
-# point, and the FreeRTOS tasks that run the runtime's loops and read the IMU.
-idf_component_register(SRCS src/esp_log_source.cpp
+# (MCPWM servo output and capture, GPIO, UART, I2C, SPI, esp_timer, NVS, the OTA app slot), the
+# Wi-Fi access point, and the FreeRTOS tasks that run the runtime's loops and read the IMU.
+idf_component_register(SRCS src/esp_firmware_target.cpp
+                            src/esp_log_source.cpp
                             src/gpio_digital_input.cpp
                             src/i2c_bus.cpp
                             src/imu_reader.cpp
@@ -21,6 +22,8 @@ idf_component_register(SRCS src/esp_log_source.cpp
                                 esp_driver_mcpwm
                                 esp_wifi
                                 esp_netif
+                                app_update
+                                esp_partition
                        PRIV_REQUIRES nvs_flash
                                      esp_driver_uart
                                      esp_event
