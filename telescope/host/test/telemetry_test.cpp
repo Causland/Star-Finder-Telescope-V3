@@ -39,10 +39,11 @@ protected:
   [[nodiscard]] starfinder_Telemetry assemble() const
   {
     return m_telemetry.assemble(m_control, m_link, m_config, m_gps, m_freeHeapBytes,
-                                m_logLinesDropped, m_ota);
+                                m_logLinesDropped, m_ota, m_camera);
   }
 
   core::Telemetry m_telemetry{"v1", 10.0F}; ///< Under test.
+  core::CameraSnapshot_t m_camera;          ///< The camera service's snapshot.
   core::ControlSnapshot_t m_control;        ///< The control loop's snapshot.
   // cppcheck-suppress unusedStructMember ; false positive: `assemble` reads it.
   core::LinkSnapshot_t m_link; ///< The link's snapshot.
@@ -326,13 +327,41 @@ TEST(TelemetryRateTest, StartsAtTheGivenRate)
   EXPECT_TRUE(telemetry.due(1'050'000));
 }
 
+TEST_F(TelemetryTest, CameraStateIsAssembled)
+{
+  m_camera = {.state = core::CameraState::LIVE_VIEW,
+              .framesSent = 12,
+              .framesDropped = 3,
+              .photosFailed = 1,
+              .settings = {.autoExposure = false, .exposureUs = 7'000, .gain = 2.0F}};
+
+  const starfinder_Telemetry message{assemble()};
+
+  ASSERT_TRUE(message.has_camera);
+  EXPECT_EQ(message.camera.state, starfinder_CameraState_State_STATE_LIVE_VIEW);
+  EXPECT_EQ(message.camera.frames_sent, 12U);
+  EXPECT_EQ(message.camera.frames_dropped, 3U);
+  EXPECT_EQ(message.camera.photos_failed, 1U);
+  EXPECT_FALSE(message.camera.auto_exposure);
+  EXPECT_EQ(message.camera.exposure_us, 7'000U);
+  EXPECT_FLOAT_EQ(message.camera.gain, 2.0F);
+}
+
+TEST_F(TelemetryTest, CaptureAndIdleStatesMapToTheWire)
+{
+  m_camera.state = core::CameraState::CAPTURING;
+  EXPECT_EQ(assemble().camera.state, starfinder_CameraState_State_STATE_CAPTURING);
+  m_camera.state = core::CameraState::IDLE;
+  EXPECT_EQ(assemble().camera.state, starfinder_CameraState_State_STATE_IDLE);
+}
+
 TEST_F(TelemetryTest, LongVersionIsTruncated)
 {
   const core::Telemetry telemetry{std::string(60, 'x'), 10.0F};
 
   const starfinder_Telemetry message{
       // cppcheck-suppress ignoredReturnValue ; false positive: it initializes `message`.
-      telemetry.assemble(m_control, m_link, m_config, m_gps, m_freeHeapBytes, 0, {})};
+      telemetry.assemble(m_control, m_link, m_config, m_gps, m_freeHeapBytes, 0, {}, {})};
 
   EXPECT_EQ(std::string_view{message.system.firmware_version}, std::string(47, 'x'));
 }

@@ -49,6 +49,25 @@ starfinder_Mode toWire(Mode mode)
   return starfinder_Mode_MODE_UNSPECIFIED; // unreachable: every value handled
 }
 
+/// The wire state with the same meaning as a camera state.
+///
+/// @param[in] state the camera state.
+///
+/// @return the wire state.
+starfinder_CameraState_State toWire(CameraState state)
+{
+  switch (state)
+  {
+  case CameraState::IDLE:
+    return starfinder_CameraState_State_STATE_IDLE;
+  case CameraState::LIVE_VIEW:
+    return starfinder_CameraState_State_STATE_LIVE_VIEW;
+  case CameraState::CAPTURING:
+    return starfinder_CameraState_State_STATE_CAPTURING;
+  }
+  return starfinder_CameraState_State_STATE_UNSPECIFIED;
+}
+
 /// The wire OTA failure with the same name as a core one.
 ///
 /// @param[in] failure the core failure.
@@ -193,7 +212,7 @@ starfinder_Telemetry Telemetry::assemble(
     const ControlSnapshot_t& control, const LinkSnapshot_t& link, const ConfigSnapshot_t& config,
     // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): two counts; the names say which.
     const std::optional<GpsFix_t>& gps, uint32_t freeHeapBytes, uint32_t logLinesDropped,
-    const OtaSnapshot_t& ota) const
+    const OtaSnapshot_t& ota, const CameraSnapshot_t& camera) const
 {
   starfinder_Telemetry message = starfinder_Telemetry_init_zero;
   message.telescope_time_us = control.nowUs;
@@ -262,6 +281,15 @@ starfinder_Telemetry Telemetry::assemble(
                                      ? starfinder_SystemState_ConfigSource_CONFIG_SOURCE_STORED
                                      : starfinder_SystemState_ConfigSource_CONFIG_SOURCE_DEFAULTS;
   message.system.config_unsaved = config.unsaved;
+
+  message.has_camera = true;
+  message.camera.state = toWire(camera.state);
+  message.camera.frames_sent = camera.framesSent;
+  message.camera.frames_dropped = camera.framesDropped;
+  message.camera.photos_failed = camera.photosFailed;
+  message.camera.auto_exposure = camera.settings.autoExposure;
+  message.camera.exposure_us = camera.settings.exposureUs;
+  message.camera.gain = camera.settings.gain;
   return message;
 }
 

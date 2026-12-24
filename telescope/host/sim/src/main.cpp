@@ -387,7 +387,7 @@ int main(int argc, char** argv)
   networkEvents.bootConfig(clock.nowUs(), config.snapshot());
   SimHooks hooks{tickEvents};
   core::Telemetry telemetry{VERSION, config.current().network.telemetryRateHz};
-  core::CommandDispatcher dispatcher{VERSION, telemetry, config};
+  core::CommandDispatcher dispatcher{VERSION, telemetry, config, nullptr};
   sim::Runtime runtime{
       clock,
       loop,

@@ -59,9 +59,11 @@ public:
   /// @param[in] freeHeapBytes free heap, in bytes.
   /// @param[in] logLinesDropped log lines the forwarder lost so far.
   /// @param[in] ota the OTA session's snapshot.
+  /// @param[in] camera the camera service's snapshot.
   void publish(const std::optional<core::ControlSnapshot_t>& control, core::LinkSnapshot_t link,
                const std::optional<core::GpsFix_t>& gps, uint32_t freeHeapBytes,
-               uint32_t logLinesDropped, const core::OtaSnapshot_t& ota);
+               uint32_t logLinesDropped, const core::OtaSnapshot_t& ota,
+               const core::CameraSnapshot_t& camera);
 
 private:
   const CommandServer& m_server;     ///< Knows the client's address.

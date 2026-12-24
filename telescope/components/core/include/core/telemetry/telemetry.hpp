@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "core/camera/camera_service.hpp"
 #include "core/config/config_store.hpp"
 #include "core/control/control_loop.hpp"
 #include "core/gps/gps.hpp"
@@ -71,12 +72,14 @@ public:
   /// @param[in] freeHeapBytes free heap, in bytes.
   /// @param[in] logLinesDropped log lines the forwarder lost, from `LogForwarder::dropped()`.
   /// @param[in] ota the OTA session's snapshot.
+  /// @param[in] camera the camera service's snapshot.
   ///
   /// @return the message.
   [[nodiscard]] starfinder_Telemetry
   assemble(const ControlSnapshot_t& control, const LinkSnapshot_t& link,
            const ConfigSnapshot_t& config, const std::optional<GpsFix_t>& gps,
-           uint32_t freeHeapBytes, uint32_t logLinesDropped, const OtaSnapshot_t& ota) const;
+           uint32_t freeHeapBytes, uint32_t logLinesDropped, const OtaSnapshot_t& ota,
+           const CameraSnapshot_t& camera) const;
 
 private:
   /// Terminated version string.

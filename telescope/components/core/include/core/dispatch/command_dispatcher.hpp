@@ -3,8 +3,10 @@
 
 #pragma once
 
+#include "core/camera/camera_service.hpp"
 #include "core/config/config_store.hpp"
 #include "core/control/control_loop.hpp"
+#include "core/reject_reason.hpp"
 #include "core/telemetry/telemetry.hpp"
 #include "proto/command.pb.h"
 
@@ -52,7 +54,10 @@ public:
   ///            fit.
   /// @param[in] telemetry owner of the telemetry rate; must outlive the dispatcher.
   /// @param[in] config the config store; must outlive the dispatcher.
-  CommandDispatcher(std::string_view firmwareVersion, Telemetry& telemetry, ConfigStore& config);
+  /// @param[in] camera the camera commands; must outlive the dispatcher. With none, camera
+  ///            requests are answered `unsupported`.
+  CommandDispatcher(std::string_view firmwareVersion, Telemetry& telemetry, ConfigStore& config,
+                    CameraControl* camera);
 
   /// Validate a request and answer it now, or turn it into an intent.
   ///
@@ -158,6 +163,15 @@ private:
   template <typename Message>
   DispatchOutcome queue(uint64_t nowUs, const Message& message);
 
+  /// The rejection for a camera command the camera refused.
+  ///
+  /// @param[in] nowUs the telescope time, in µs.
+  /// @param[in] reason why the camera refused.
+  /// @param[in] field the request field named when `reason` is `OUT_OF_RANGE`.
+  ///
+  /// @return the response.
+  starfinder_Response cameraRefusal(uint64_t nowUs, RejectReason reason, std::string_view field);
+
   /// A `Rejected` response, counted in the snapshot.
   ///
   /// @param[in] nowUs the telescope time, in µs.
@@ -170,6 +184,7 @@ private:
 
   Telemetry& m_telemetry;                                      ///< Owner of the telemetry rate.
   ConfigStore& m_config;                                       ///< The configuration.
+  CameraControl* m_camera;                                     ///< Camera commands, or none.
   std::array<char, FIRMWARE_VERSION_SIZE> m_firmwareVersion{}; ///< Terminated version string.
   uint16_t m_otaPort{};                                        ///< Port named in `OtaBeginReply`.
   uint32_t m_nextTag{1};                                       ///< Tag of the next queued request.

@@ -166,7 +166,7 @@ void Runtime::publishTelemetry(uint64_t nowUs)
     m_telemetrySnapshot = m_published;
   }
   m_publisher.publish(m_telemetrySnapshot, m_network.snapshot(), m_gps.fix(), FREE_HEAP_BYTES,
-                      m_logs.forwarder.dropped(), m_ota.snapshot());
+                      m_logs.forwarder.dropped(), m_ota.snapshot(), {});
 }
 
 /// @details Event lines are formatted here, on the network thread, from the compact records the

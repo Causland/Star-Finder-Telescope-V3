@@ -233,7 +233,7 @@ extern "C" void app_main()
                                  .ota = &ota}};
   static MainHooks hooks{tickEvents};
   static core::Telemetry telemetry{version, config.current().network.telemetryRateHz};
-  static core::CommandDispatcher dispatcher{version, telemetry, config};
+  static core::CommandDispatcher dispatcher{version, telemetry, config, nullptr};
   static esp32::Runtime runtime{
       loop,
       hooks,

@@ -257,6 +257,15 @@ IntentOrField toIntent(const starfinder_OtaBegin& begin)
 } // namespace
 
 /// @details
+/// Only `OUT_OF_RANGE` names a field; the other reasons carry no detail.
+starfinder_Response CommandDispatcher::cameraRefusal(uint64_t nowUs, RejectReason reason,
+                                                     std::string_view field)
+{
+  return reject(nowUs, toWire(reason),
+                reason == RejectReason::OUT_OF_RANGE ? field : std::string_view{});
+}
+
+/// @details
 /// Shape errors are answered at once with `rejected{invalid: <field>}` and never queued.
 template <typename Message>
 DispatchOutcome CommandDispatcher::queue(uint64_t nowUs, const Message& message)
@@ -295,8 +304,8 @@ DispatchOutcome CommandDispatcher::configSet(uint64_t nowUs, const starfinder_Co
 }
 
 CommandDispatcher::CommandDispatcher(std::string_view firmwareVersion, Telemetry& telemetry,
-                                     ConfigStore& config)
-    : m_telemetry{telemetry}, m_config{config}
+                                     ConfigStore& config, CameraControl* camera)
+    : m_telemetry{telemetry}, m_config{config}, m_camera{camera}
 {
   copyTruncated(m_firmwareVersion, firmwareVersion);
 }
@@ -340,9 +349,58 @@ DispatchOutcome CommandDispatcher::handle(uint64_t nowUs, const starfinder_Reque
                : reject(nowUs, starfinder_RejectReason_REJECT_REASON_INVALID, set.error());
   }
   case starfinder_Request_live_view_tag:
-    return unsupported("live_view");
+  {
+    if (m_camera == nullptr)
+    {
+      return unsupported("live_view");
+    }
+    const RequestResult result{
+        m_camera->liveView(request.command.live_view.enabled, request.command.live_view.rate_hz)};
+    return result ? accepted(nowUs) : cameraRefusal(nowUs, result.error(), "rate_hz");
+  }
   case starfinder_Request_capture_tag:
-    return unsupported("capture");
+  {
+    if (m_camera == nullptr)
+    {
+      return unsupported("capture");
+    }
+    const std::expected<uint32_t, RejectReason> id{m_camera->capture(nowUs)};
+    if (!id)
+    {
+      return cameraRefusal(nowUs, id.error(), {});
+    }
+    starfinder_Response response{stamped(nowUs)};
+    response.which_result = starfinder_Response_capture_tag;
+    response.result.capture.capture_id = *id;
+    response.result.capture.port = m_camera->capturePort();
+    return response;
+  }
+  case starfinder_Request_camera_config_tag:
+  {
+    if (m_camera == nullptr)
+    {
+      return unsupported("camera_config");
+    }
+    const starfinder_CameraConfig& wire{request.command.camera_config};
+    CameraSettings_t applied;
+    CameraLimits_t limits{};
+    const RequestResult result{m_camera->configure(
+        {.autoExposure = wire.auto_exposure, .exposureUs = wire.exposure_us, .gain = wire.gain},
+        applied, limits)};
+    if (!result)
+    {
+      return cameraRefusal(nowUs, result.error(), "gain");
+    }
+    starfinder_Response response{stamped(nowUs)};
+    response.which_result = starfinder_Response_camera_config_tag;
+    response.result.camera_config = {.auto_exposure = applied.autoExposure,
+                                     .exposure_us = applied.exposureUs,
+                                     .gain = applied.gain,
+                                     .exposure_min_us = limits.exposureMinUs,
+                                     .exposure_max_us = limits.exposureMaxUs,
+                                     .gain_max = limits.gainMax};
+    return response;
+  }
   case starfinder_Request_config_get_tag:
   {
     starfinder_Response response{stamped(nowUs)};

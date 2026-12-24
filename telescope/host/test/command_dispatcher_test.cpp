@@ -4,9 +4,11 @@
 
 #include "config_sample.hpp"
 #include "core/axis_id.hpp"
+#include "core/camera/camera_service.hpp"
 #include "core/config/config.hpp"
 #include "core/config/config_store.hpp"
 #include "core/dispatch/command_dispatcher.hpp"
+#include "core/hw/camera_sensor.hpp"
 #include "core/reject_reason.hpp"
 #include "core/telemetry/telemetry.hpp"
 #include "fakes/fake_settings_store.hpp"
@@ -147,6 +149,54 @@ starfinder_Config kpConfig(std::size_t axis, double kp)
   return config;
 }
 
+/// A camera control that records what it was asked and answers with scripted results.
+class FakeCameraControl final : public core::CameraControl
+{
+public:
+  core::RequestResult configure(const core::CameraSettings_t& settings,
+                                core::CameraSettings_t& applied,
+                                core::CameraLimits_t& limits) override
+  {
+    requested = settings;
+    if (refusal)
+    {
+      return std::unexpected{*refusal};
+    }
+    applied = {.autoExposure = settings.autoExposure, .exposureUs = 9'000, .gain = 2.5F};
+    limits = {.exposureMinUs = 100, .exposureMaxUs = 40'000, .gainMax = 8.0F};
+    return {};
+  }
+
+  core::RequestResult liveView(bool enabled, float rateHz) override
+  {
+    liveEnabled = enabled;
+    liveRate = rateHz;
+    if (refusal)
+    {
+      return std::unexpected{*refusal};
+    }
+    return {};
+  }
+
+  std::expected<uint32_t, RejectReason> capture(uint64_t nowUs) override
+  {
+    captureAtUs = nowUs;
+    if (refusal)
+    {
+      return std::unexpected{*refusal};
+    }
+    return 77U;
+  }
+
+  [[nodiscard]] uint16_t capturePort() const override { return 8006; }
+
+  std::optional<RejectReason> refusal; ///< Refuse every request with this.
+  core::CameraSettings_t requested;    ///< Last `configure` settings.
+  bool liveEnabled{};                  ///< Last `liveView` enabled.
+  float liveRate{};                    ///< Last `liveView` rate.
+  uint64_t captureAtUs{};              ///< Last `capture` time.
+};
+
 /// A dispatcher and helpers that read its outcomes without unchecked access.
 class CommandDispatcherTest : public ::testing::Test
 {
@@ -208,7 +258,10 @@ protected:
   core::Telemetry m_telemetry{"v", 10.0F};                     ///< Owner of the telemetry rate.
   test::FakeSettingsStore m_settings;                          ///< Config storage.
   core::ConfigStore m_config{test::validConfig(), m_settings}; ///< The config store.
-  core::CommandDispatcher m_dispatcher{"v1.2.3-4-gabcdef", m_telemetry, m_config}; ///< Under test.
+  FakeCameraControl m_camera;                                  ///< The camera.
+  core::CommandDispatcher m_dispatcher{"v1.2.3-4-gabcdef", m_telemetry, m_config,
+                                       &m_camera}; ///< Under test, with a camera.
+  core::CommandDispatcher m_noCamera{"v", m_telemetry, m_config, nullptr}; ///< Without a camera.
 };
 
 /// The `which_result` of a response, or 0 for none.
@@ -296,7 +349,7 @@ TEST_F(CommandDispatcherTest, AcceptedResultIsAccepted)
 
 TEST_F(CommandDispatcherTest, HelloFirstRejectsAndCounts)
 {
-  core::CommandDispatcher dispatcher{"v", m_telemetry, m_config};
+  core::CommandDispatcher dispatcher{"v", m_telemetry, m_config, nullptr};
   // cppcheck-suppress ignoredReturnValue ; false positive: it initializes `response`.
   const starfinder_Response response{dispatcher.helloFirst(42)};
   EXPECT_EQ(response.which_result, starfinder_Response_rejected_tag);
@@ -372,25 +425,105 @@ TEST_F(CommandDispatcherTest, EmptyCommandIsInvalid)
                 starfinder_RejectReason_REJECT_REASON_INVALID, "command"}));
 }
 
-TEST_F(CommandDispatcherTest, UnsupportedRequestsAreRefusedByName)
+TEST_F(CommandDispatcherTest, WithoutCameraLiveViewIsUnsupported)
 {
-  const std::array<std::pair<pb_size_t, std::string_view>, 2> cases{{
+  const std::array<std::pair<pb_size_t, std::string_view>, 3> cases{{
       {starfinder_Request_live_view_tag, "live_view"},
       {starfinder_Request_capture_tag, "capture"},
+      {starfinder_Request_camera_config_tag, "camera_config"},
   }};
   for (const auto& [which, name] : cases)
   {
-    EXPECT_EQ(rejectionOf(immediate(700, request(which))),
+    const core::DispatchOutcome outcome{m_noCamera.handle(700, request(which))};
+    const auto* response{std::get_if<starfinder_Response>(&outcome)};
+    ASSERT_NE(response, nullptr) << name;
+    EXPECT_EQ(rejectionOf(*response),
               (std::pair<starfinder_RejectReason, std::string_view>{
                   starfinder_RejectReason_REJECT_REASON_UNSUPPORTED, name}));
-    EXPECT_FALSE(m_dispatcher.inFlight()) << name;
+    EXPECT_FALSE(m_noCamera.inFlight()) << name;
   }
+}
+
+TEST_F(CommandDispatcherTest, LiveViewGoesToCamera)
+{
+  starfinder_Request req{request(starfinder_Request_live_view_tag)};
+  req.command.live_view = {.enabled = true, .rate_hz = 4.0F};
+
+  EXPECT_EQ(resultOf(immediate(700, req)), starfinder_Response_accepted_tag);
+  EXPECT_TRUE(m_camera.liveEnabled);
+  EXPECT_FLOAT_EQ(m_camera.liveRate, 4.0F);
+  EXPECT_FALSE(m_dispatcher.inFlight());
+}
+
+TEST_F(CommandDispatcherTest, CaptureReplyCarriesIdAndPort)
+{
+  const auto response{immediate(900, request(starfinder_Request_capture_tag))};
+
+  ASSERT_EQ(resultOf(response), starfinder_Response_capture_tag);
+  EXPECT_EQ(response->result.capture.capture_id, 77U);
+  EXPECT_EQ(response->result.capture.port, 8006U);
+  EXPECT_EQ(m_camera.captureAtUs, 900U);
+  EXPECT_EQ(timeOf(response), 900U);
+}
+
+TEST_F(CommandDispatcherTest, CameraConfigReplyCarriesAppliedAndLimits)
+{
+  starfinder_Request req{request(starfinder_Request_camera_config_tag)};
+  req.command.camera_config = {.auto_exposure = false, .exposure_us = 5'000, .gain = 3.0F};
+
+  const auto response{immediate(700, req)};
+
+  ASSERT_EQ(resultOf(response), starfinder_Response_camera_config_tag);
+  EXPECT_FALSE(m_camera.requested.autoExposure);
+  EXPECT_EQ(m_camera.requested.exposureUs, 5'000U);
+  EXPECT_FLOAT_EQ(m_camera.requested.gain, 3.0F);
+  const starfinder_CameraConfigReply& reply{response->result.camera_config};
+  EXPECT_FALSE(reply.auto_exposure);
+  EXPECT_EQ(reply.exposure_us, 9'000U);
+  EXPECT_FLOAT_EQ(reply.gain, 2.5F);
+  EXPECT_EQ(reply.exposure_min_us, 100U);
+  EXPECT_EQ(reply.exposure_max_us, 40'000U);
+  EXPECT_FLOAT_EQ(reply.gain_max, 8.0F);
+}
+
+TEST_F(CommandDispatcherTest, CameraRefusalIsRejected)
+{
+  m_camera.refusal = RejectReason::CAMERA_BUSY;
+  EXPECT_EQ(reasonOf(immediate(700, request(starfinder_Request_capture_tag))),
+            starfinder_RejectReason_REJECT_REASON_CAMERA_BUSY);
+  EXPECT_EQ(reasonOf(immediate(700, request(starfinder_Request_camera_config_tag))),
+            starfinder_RejectReason_REJECT_REASON_CAMERA_BUSY);
+
+  m_camera.refusal = RejectReason::WRONG_MODE;
+  EXPECT_EQ(reasonOf(immediate(700, request(starfinder_Request_live_view_tag))),
+            starfinder_RejectReason_REJECT_REASON_WRONG_MODE);
+  EXPECT_EQ(m_dispatcher.snapshot().rejected, 3U);
+}
+
+TEST_F(CommandDispatcherTest, OutOfRangeLiveViewNamesTheRate)
+{
+  m_camera.refusal = RejectReason::OUT_OF_RANGE;
+  starfinder_Request req{request(starfinder_Request_live_view_tag)};
+  req.command.live_view = {.enabled = true, .rate_hz = 50.0F};
+
+  EXPECT_EQ(rejectionOf(immediate(700, req)),
+            (std::pair<starfinder_RejectReason, std::string_view>{
+                starfinder_RejectReason_REJECT_REASON_OUT_OF_RANGE, "rate_hz"}));
+}
+
+TEST_F(CommandDispatcherTest, OutOfRangeCameraConfigNamesTheGain)
+{
+  m_camera.refusal = RejectReason::OUT_OF_RANGE;
+
+  EXPECT_EQ(rejectionOf(immediate(700, request(starfinder_Request_camera_config_tag))),
+            (std::pair<starfinder_RejectReason, std::string_view>{
+                starfinder_RejectReason_REJECT_REASON_OUT_OF_RANGE, "gain"}));
 }
 
 TEST_F(CommandDispatcherTest, UnknownCommandIsUnsupportedWithoutAName)
 {
   // A newer ground station may send a request this firmware's proto does not know.
-  EXPECT_EQ(rejectionOf(immediate(700, request(starfinder_Request_ota_begin_tag + 1))),
+  EXPECT_EQ(rejectionOf(immediate(700, request(starfinder_Request_camera_config_tag + 1))),
             (std::pair<starfinder_RejectReason, std::string_view>{
                 starfinder_RejectReason_REJECT_REASON_UNSUPPORTED, ""}));
   EXPECT_FALSE(m_dispatcher.inFlight());
@@ -399,6 +532,7 @@ TEST_F(CommandDispatcherTest, UnknownCommandIsUnsupportedWithoutAName)
 TEST_F(CommandDispatcherTest, CountersCountRequestsAndRejections)
 {
   (void)immediate(700, request(starfinder_Request_ping_tag));
+  m_camera.refusal = RejectReason::WRONG_MODE;
   (void)immediate(700, request(starfinder_Request_live_view_tag));
   (void)immediate(700, request(0));
 
@@ -412,7 +546,7 @@ TEST(CommandDispatcherStandaloneTest, LongFirmwareVersionIsTruncated)
   core::Telemetry telemetry{"v", 10.0F};
   test::FakeSettingsStore settings;
   core::ConfigStore config{test::validConfig(), settings};
-  core::CommandDispatcher dispatcher{std::string(60, 'x'), telemetry, config};
+  core::CommandDispatcher dispatcher{std::string(60, 'x'), telemetry, config, nullptr};
   const core::DispatchOutcome outcome{
       dispatcher.handle(500, request(starfinder_Request_hello_tag))};
   const auto* response{std::get_if<starfinder_Response>(&outcome)};

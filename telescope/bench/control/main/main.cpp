@@ -418,7 +418,7 @@ public:
                 .focusHigh = m_open,
                 .imu = m_imu}},
         m_telemetry{esp_app_get_description()->version, config.current().network.telemetryRateHz},
-        m_dispatcher{esp_app_get_description()->version, m_telemetry, config},
+        m_dispatcher{esp_app_get_description()->version, m_telemetry, config, nullptr},
         m_gps{config.current().gps, m_nmeaTee},
         m_forwarder{m_logCapture, core::toCoreLevel(config.current().logForwarder.minLevel),
                     config.current().logForwarder.linesPerStep},
