@@ -18,8 +18,9 @@ use tokio::time::{Instant, timeout, timeout_at};
 const CHUNK_BYTES: usize = 16 * 1024;
 
 /// How long after the last byte the update may take to show an outcome: a reboot that comes
-/// back confirmed, or a failure in telemetry.
-pub const OTA_OUTCOME_TIMEOUT: Duration = Duration::from_secs(30);
+/// back confirmed, or a failure in telemetry. The ESP32 is the Wi-Fi access point, so this
+/// covers its reboot, the AP starting again and the laptop re-associating.
+pub const OTA_OUTCOME_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// How long to wait for the telescope's reason after it closed the OTA connection early.
 const FAILURE_REASON_GRACE: Duration = Duration::from_secs(2);
@@ -372,6 +373,13 @@ mod tests {
         let mut elf = vec![0u8; 4096];
         elf[..4].copy_from_slice(b"\x7fELF");
         assert!(matches!(parse(elf), Err(ImageError::NotAnAppImage)));
+    }
+
+    #[test]
+    fn outcome_timeout_covers_an_esp32_reboot() {
+        // The ESP32 is the Wi-Fi access point: reboot, AP start and the laptop's
+        // re-association can take longer than 30 s.
+        assert!(OTA_OUTCOME_TIMEOUT >= Duration::from_secs(60));
     }
 
     #[test]
