@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 
 /// The simulator's largest accepted image: the ESP32 OTA slot size.
 const SLOT_BYTES: u32 = 0x1A_9000;
@@ -151,25 +151,42 @@ fn az_kp(config: &Config) -> f64 {
         .unwrap()
 }
 
-/// Every telemetry sample the session takes from now on, with the reconnect count at the
-/// time, recorded on a task of its own.
-fn record_confirmations(session: &Session) -> Arc<Mutex<Vec<(u32, bool)>>> {
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let mut state = session.state();
+/// One telemetry sample's OTA confirmation fields.
+#[derive(Clone, Copy, Debug)]
+struct Confirmation {
+    booted_pending_verify: bool,
+    confirmed: bool,
+}
+
+/// Every telemetry sample the session takes from now on, recorded on a task of its own from
+/// the session's sample stream: the state watch coalesces samples and a reconnect clears
+/// its telemetry, so it can miss the one sample a new boot sends before it confirms.
+/// The samples recorded, and how many the recorder fell too far behind to see.
+#[derive(Clone, Debug, Default)]
+struct Recorded {
+    samples: Vec<Confirmation>,
+    missed: u64,
+}
+
+fn record_confirmations(session: &Session) -> Arc<Mutex<Recorded>> {
+    let seen = Arc::new(Mutex::new(Recorded::default()));
+    let mut samples = session.telemetry_samples();
     let record = seen.clone();
     tokio::spawn(async move {
-        let mut last_count = state.borrow_and_update().telemetry_count;
-        while state.changed().await.is_ok() {
-            let state = state.borrow_and_update();
-            if state.telemetry_count == last_count {
-                continue;
-            }
-            last_count = state.telemetry_count;
-            if let Some(system) = latest(&state).and_then(|t| t.system.as_ref()) {
-                record
-                    .lock()
-                    .unwrap()
-                    .push((state.reconnects, system.ota_confirmed));
+        loop {
+            match samples.recv().await {
+                Ok(sample) => {
+                    if let Some(system) = sample.message.system {
+                        record.lock().unwrap().samples.push(Confirmation {
+                            booted_pending_verify: system.booted_pending_verify,
+                            confirmed: system.ota_confirmed,
+                        });
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(missed)) => {
+                    record.lock().unwrap().missed += missed;
+                }
+                Err(broadcast::error::RecvError::Closed) => break,
             }
         }
     });
@@ -214,29 +231,31 @@ async fn update_reboots_and_confirms() {
     assert_eq!(state.reconnects, 1, "{state:#?}");
     assert!(state.last_reconnect.unwrap().rebooted, "{state:#?}");
 
-    // The new boot starts unconfirmed and confirms once the link is back. It confirms when
-    // the command link connects, before the session counts the reconnect, so the unconfirmed
-    // telemetry arrives just ahead of the reconnect: the fresh boot was confirmed, so only
-    // the new boot can send it.
+    // The fresh boot was confirmed and not pending. The new boot was pending at boot and
+    // starts unconfirmed; it confirms once the command link connects.
     wait_for(&mut session.state(), Duration::from_secs(2), |s| {
         s.telemetry_count > state.telemetry_count
     })
     .await;
-    let seen = seen.lock().unwrap().clone();
+    let Recorded {
+        samples: seen,
+        missed,
+    } = seen.lock().unwrap().clone();
+    assert_eq!(missed, 0, "the recorder fell behind");
     let unconfirmed = seen
         .iter()
-        .position(|&(_, confirmed)| !confirmed)
+        .position(|c| c.booted_pending_verify && !c.confirmed)
         .unwrap_or_else(|| panic!("no unconfirmed telemetry from the new boot: {seen:?}"));
     assert!(
-        seen[unconfirmed..]
+        seen[..unconfirmed]
             .iter()
-            .any(|&(reconnects, confirmed)| reconnects == 1 && confirmed),
-        "never confirmed after the reconnect: {seen:?}"
+            .all(|c| !c.booted_pending_verify && c.confirmed),
+        "the fresh boot was not confirmed: {seen:?}"
     );
     assert!(
         seen.last()
-            .is_some_and(|&(reconnects, confirmed)| reconnects == 1 && confirmed),
-        "{seen:?}"
+            .is_some_and(|c| c.booted_pending_verify && c.confirmed),
+        "the new boot never confirmed: {seen:?}"
     );
 
     assert_eq!(az_kp(&config_get(&session).await), kp);
@@ -354,11 +373,7 @@ async fn oversize_is_refused() {
         ),
         "{result:?}"
     );
-    wait_for(
-        &mut session.state(),
-        Duration::from_secs(2),
-        in_mode(Mode::Hold),
-    )
-    .await;
+    // The supervisor entered Updating for the request; the refused start must bring it back.
+    wait_failure(&session, Duration::from_secs(2), OtaFailure::Begin).await;
     assert_no_reconnect(&session, Duration::from_secs(1)).await;
 }
