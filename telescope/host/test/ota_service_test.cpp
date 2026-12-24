@@ -20,10 +20,10 @@ namespace
 using core::LinkState;
 using core::OtaFailure;
 using core::OtaState;
-using core::Sha256_t;
+using core::Sha256Digest;
 using namespace std::chrono_literals;
 
-constexpr Sha256_t HASH{1, 2, 3, 4, 5, 6, 7, 8};
+constexpr Sha256Digest HASH{1, 2, 3, 4, 5, 6, 7, 8};
 
 /// Longest a call that must not wait behind the target may take.
 constexpr auto PROMPT{50ms};

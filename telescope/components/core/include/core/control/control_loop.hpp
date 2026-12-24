@@ -99,8 +99,8 @@ struct SaveConfigIntent_t
 /// Hold → Updating; the update gate starts the session when the supervisor accepts.
 struct BeginUpdateIntent_t
 {
-  uint32_t sizeBytes{}; ///< Announced image size.
-  Sha256_t sha256{};    ///< Announced image digest.
+  uint32_t sizeBytes{};  ///< Announced image size.
+  Sha256Digest sha256{}; ///< Announced image digest.
 };
 
 /// A command for an owner in the tick.
@@ -157,6 +157,7 @@ struct AxisHardware
 };
 
 /// The hardware the tick reads and drives; everything must outlive the control loop.
+// NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init): az/el/focus are references; ota defaults.
 struct ControlLoopHardware
 {
   AxisHardware az;         ///< Azimuth servo.

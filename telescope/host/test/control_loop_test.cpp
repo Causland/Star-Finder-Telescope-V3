@@ -97,13 +97,13 @@ public:
   /// One recorded `start` call.
   struct Call_t
   {
-    uint64_t nowUs{};        ///< The time passed.
-    uint32_t sizeBytes{};    ///< The size passed.
-    core::Sha256_t sha256{}; ///< The digest passed.
+    uint64_t nowUs{};            ///< The time passed.
+    uint32_t sizeBytes{};        ///< The size passed.
+    core::Sha256Digest sha256{}; ///< The digest passed.
   };
 
   [[nodiscard]] core::RequestResult start(uint64_t nowUs, uint32_t sizeBytes,
-                                          const core::Sha256_t& sha256) override
+                                          const core::Sha256Digest& sha256) override
   {
     m_calls.push_back({.nowUs = nowUs, .sizeBytes = sizeBytes, .sha256 = sha256});
     return m_result;
@@ -642,8 +642,9 @@ TEST_F(ControlLoopTest, SaveConfigIsGatedBySupervisor)
 
 namespace
 {
-constexpr core::Sha256_t OTA_HASH{1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15, 16,
-                                  17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32};
+constexpr core::Sha256Digest OTA_HASH{1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11,
+                                      12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
+                                      23, 24, 25, 26, 27, 28, 29, 30, 31, 32};
 } // namespace
 
 TEST_F(ControlLoopTest, BeginUpdateWithoutGateIsRefused)

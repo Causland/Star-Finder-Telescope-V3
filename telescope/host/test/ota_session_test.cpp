@@ -18,12 +18,12 @@ using core::OtaFailure;
 using core::OtaSession;
 using core::OtaState;
 using core::RejectReason;
-using core::Sha256_t;
+using core::Sha256Digest;
 using testing::ElementsAre;
 using testing::IsEmpty;
 
-constexpr Sha256_t HASH{1, 2, 3, 4, 5, 6, 7, 8};
-constexpr Sha256_t OTHER_HASH{9, 9, 9};
+constexpr Sha256Digest HASH{1, 2, 3, 4, 5, 6, 7, 8};
+constexpr Sha256Digest OTHER_HASH{9, 9, 9};
 
 std::array<std::byte, 16> bytes()
 {

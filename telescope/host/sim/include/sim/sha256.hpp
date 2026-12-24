@@ -25,7 +25,7 @@ public:
   /// Finish the message and get its digest. The hasher is spent afterwards.
   ///
   /// @return the SHA-256 of all bytes given to `update`.
-  [[nodiscard]] core::Sha256_t digest();
+  [[nodiscard]] core::Sha256Digest digest();
 
 private:
   /// Mix one 64-byte block into the state.

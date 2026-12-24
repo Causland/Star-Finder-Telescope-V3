@@ -66,7 +66,7 @@ public:
   /// @param[in] sha256 announced image digest.
   /// @return accepted, or `OTA_FAILED` if an update cannot start.
   [[nodiscard]] virtual RequestResult start(uint64_t nowUs, uint32_t sizeBytes,
-                                            const Sha256_t& sha256) = 0;
+                                            const Sha256Digest& sha256) = 0;
 
 protected:
   ~FirmwareUpdateGate() = default;
@@ -99,7 +99,7 @@ public:
   /// Refused unless idle with no deferred abort pending and `0 < sizeBytes ≤ slot size`.
   /// A refusal from idle enters `FAILED(BEGIN)` so the supervisor leaves Updating.
   [[nodiscard]] RequestResult start(uint64_t nowUs, uint32_t sizeBytes,
-                                    const Sha256_t& sha256) override;
+                                    const Sha256Digest& sha256) override;
 
   /// Advance the session by one tick. Never calls the target.
   ///
@@ -143,7 +143,7 @@ private:
   OtaFailure m_lastFailure{OtaFailure::NONE}; ///< Why the last update failed.
   uint32_t m_size{};                          ///< Announced image size.
   uint32_t m_received{};                      ///< Image bytes written so far.
-  Sha256_t m_sha256{};                        ///< Announced image digest.
+  Sha256Digest m_sha256{};                    ///< Announced image digest.
   uint64_t m_lastDataUs{};                    ///< Time of the last data, or of the accept.
   bool m_opened{false};           ///< `begin` succeeded and the slot is not yet aborted.
   bool m_abortPending{false};     ///< `service` must abort the slot.

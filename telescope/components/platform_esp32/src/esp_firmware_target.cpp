@@ -65,7 +65,7 @@ bool EspFirmwareTarget::write(std::span<const std::byte> bytes)
 /// returns the image's appended digest instead, which leaves out the image's last 32 bytes, so
 /// it is given the slot as a data partition of the written length: for that type it hashes
 /// exactly `size` bytes from `address`.
-std::optional<core::Sha256_t> EspFirmwareTarget::finish()
+std::optional<core::Sha256Digest> EspFirmwareTarget::finish()
 {
   if (!m_open)
   {
@@ -81,7 +81,7 @@ std::optional<core::Sha256_t> EspFirmwareTarget::finish()
   esp_partition_t written{*m_slot};
   written.type = ESP_PARTITION_TYPE_DATA;
   written.size = m_written;
-  core::Sha256_t digest{};
+  core::Sha256Digest digest{};
   if (const esp_err_t err{esp_partition_get_sha256(&written, digest.data())}; err != ESP_OK)
   {
     ESP_LOGE(TAG, "hash %u bytes: %s", static_cast<unsigned>(m_written), esp_err_to_name(err));

@@ -13,7 +13,7 @@ namespace core
 {
 
 /// A SHA-256 digest.
-using Sha256_t = std::array<uint8_t, 32>;
+using Sha256Digest = std::array<uint8_t, 32>;
 
 /// The inactive firmware slot, written during an update and activated once verified.
 ///
@@ -49,7 +49,7 @@ public:
   ///
   /// @return the SHA-256 of the bytes written, or `std::nullopt` if the slot could not be
   ///         closed or read back.
-  [[nodiscard]] virtual std::optional<Sha256_t> finish() = 0;
+  [[nodiscard]] virtual std::optional<Sha256Digest> finish() = 0;
 
   /// Make the written image the one the next boot runs.
   ///

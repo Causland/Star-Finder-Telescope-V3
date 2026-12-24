@@ -58,7 +58,7 @@ bool FileFirmwareTarget::write(std::span<const std::byte> bytes)
 }
 
 /// @details Closes the file, then hashes what is on disk, as a flash read-back would.
-std::optional<core::Sha256_t> FileFirmwareTarget::finish()
+std::optional<core::Sha256Digest> FileFirmwareTarget::finish()
 {
   if (!m_slot.is_open())
   {

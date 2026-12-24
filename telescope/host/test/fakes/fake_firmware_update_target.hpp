@@ -42,7 +42,7 @@ public:
     return writeOk;
   }
 
-  [[nodiscard]] std::optional<core::Sha256_t> finish() override
+  [[nodiscard]] std::optional<core::Sha256Digest> finish() override
   {
     record("finish");
     return finishHash;
@@ -63,7 +63,7 @@ public:
   uint32_t slotSize{1000};                      ///< Value `slotSizeBytes()` returns.
   bool beginOk{true};                           ///< Value `begin()` returns.
   bool writeOk{true};                           ///< Value `write()` returns.
-  std::optional<core::Sha256_t> finishHash;     ///< Value `finish()` returns.
+  std::optional<core::Sha256Digest> finishHash; ///< Value `finish()` returns.
   bool activateOk{true};                        ///< Value `activate()` returns.
   bool pending{false};                          ///< Value `pendingVerify()` returns.
   std::vector<std::string> calls;               ///< Calls so far, in order.

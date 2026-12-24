@@ -11,7 +11,8 @@ OtaSession::OtaSession(FirmwareUpdateTarget& target)
 {
 }
 
-RequestResult OtaSession::start(uint64_t nowUs, uint32_t sizeBytes, const Sha256_t& sha256)
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): time and size have unit-named params.
+RequestResult OtaSession::start(uint64_t nowUs, uint32_t sizeBytes, const Sha256Digest& sha256)
 {
   if (m_state != OtaState::IDLE || m_abortPending)
   {

@@ -37,7 +37,7 @@ void Sha256::update(std::span<const std::byte> bytes)
   while (!bytes.empty())
   {
     const std::size_t count{std::min(bytes.size(), m_block.size() - m_blockLength)};
-    std::copy_n(bytes.begin(), count, m_block.begin() + static_cast<std::ptrdiff_t>(m_blockLength));
+    std::ranges::copy(bytes.first(count), std::span{m_block}.subspan(m_blockLength).begin());
     m_blockLength += count;
     bytes = bytes.subspan(count);
     if (m_blockLength == m_block.size())
@@ -48,25 +48,25 @@ void Sha256::update(std::span<const std::byte> bytes)
   }
 }
 
-core::Sha256_t Sha256::digest()
+core::Sha256Digest Sha256::digest()
 {
   const uint64_t bitLength{m_totalBytes * 8U};
   std::array<std::byte, 72> padding{};
-  padding[0] = std::byte{0x80};
+  padding.at(0) = std::byte{0x80};
   // Pad with zeros so the length lands in the last 8 bytes of a block.
   const std::size_t zeros{(m_blockLength < 56 ? 56 : 120) - m_blockLength};
   for (std::size_t i{0}; i < 8; ++i)
   {
-    padding[zeros + i] = static_cast<std::byte>(bitLength >> (56U - 8U * i));
+    padding.at(zeros + i) = static_cast<std::byte>(bitLength >> (56U - 8U * i));
   }
   update(std::span{padding}.first(zeros + 8));
 
-  core::Sha256_t result{};
+  core::Sha256Digest result{};
   for (std::size_t i{0}; i < m_state.size(); ++i)
   {
     for (std::size_t j{0}; j < 4; ++j)
     {
-      result[(4 * i) + j] = static_cast<uint8_t>(m_state[i] >> (24U - 8U * j));
+      result.at((4 * i) + j) = static_cast<uint8_t>(m_state.at(i) >> (24U - 8U * j));
     }
   }
   return result;
@@ -77,16 +77,17 @@ void Sha256::compress(std::span<const std::byte, 64> block)
   std::array<uint32_t, 64> w{};
   for (std::size_t i{0}; i < 16; ++i)
   {
-    w[i] = (static_cast<uint32_t>(block[4 * i]) << 24U) |
-           (static_cast<uint32_t>(block[(4 * i) + 1]) << 16U) |
-           (static_cast<uint32_t>(block[(4 * i) + 2]) << 8U) |
-           static_cast<uint32_t>(block[(4 * i) + 3]);
+    const auto word{block.subspan(4 * i, 4)};
+    w.at(i) = (static_cast<uint32_t>(word[0]) << 24U) | (static_cast<uint32_t>(word[1]) << 16U) |
+              (static_cast<uint32_t>(word[2]) << 8U) | static_cast<uint32_t>(word[3]);
   }
   for (std::size_t i{16}; i < 64; ++i)
   {
-    const uint32_t s0{std::rotr(w[i - 15], 7) ^ std::rotr(w[i - 15], 18) ^ (w[i - 15] >> 3U)};
-    const uint32_t s1{std::rotr(w[i - 2], 17) ^ std::rotr(w[i - 2], 19) ^ (w[i - 2] >> 10U)};
-    w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    const uint32_t w15{w.at(i - 15)};
+    const uint32_t w2{w.at(i - 2)};
+    const uint32_t s0{std::rotr(w15, 7) ^ std::rotr(w15, 18) ^ (w15 >> 3U)};
+    const uint32_t s1{std::rotr(w2, 17) ^ std::rotr(w2, 19) ^ (w2 >> 10U)};
+    w.at(i) = w.at(i - 16) + s0 + w.at(i - 7) + s1;
   }
 
   auto [a, b, c, d, e, f, g, h] = m_state;
@@ -94,7 +95,7 @@ void Sha256::compress(std::span<const std::byte, 64> block)
   {
     const uint32_t s1{std::rotr(e, 6) ^ std::rotr(e, 11) ^ std::rotr(e, 25)};
     const uint32_t choose{(e & f) ^ (~e & g)};
-    const uint32_t t1{h + s1 + choose + ROUND_CONSTANTS[i] + w[i]};
+    const uint32_t t1{h + s1 + choose + ROUND_CONSTANTS.at(i) + w.at(i)};
     const uint32_t s0{std::rotr(a, 2) ^ std::rotr(a, 13) ^ std::rotr(a, 22)};
     const uint32_t majority{(a & b) ^ (a & c) ^ (b & c)};
     const uint32_t t2{s0 + majority};

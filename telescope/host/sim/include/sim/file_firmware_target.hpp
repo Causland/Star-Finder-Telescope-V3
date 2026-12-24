@@ -42,7 +42,7 @@ public:
   [[nodiscard]] bool write(std::span<const std::byte> bytes) override;
 
   /// @copydoc core::FirmwareUpdateTarget::finish
-  [[nodiscard]] std::optional<core::Sha256_t> finish() override;
+  [[nodiscard]] std::optional<core::Sha256Digest> finish() override;
 
   /// Write the `pending` marker.
   ///

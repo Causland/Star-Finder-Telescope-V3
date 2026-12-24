@@ -16,7 +16,7 @@ namespace
 {
 
 /// @return the digest as lowercase hex.
-std::string hex(const core::Sha256_t& digest)
+std::string hex(const core::Sha256Digest& digest)
 {
   static constexpr std::string_view DIGITS{"0123456789abcdef"};
   std::string text;
@@ -54,6 +54,29 @@ TEST(Sha256, KnownVectors)
   }
   EXPECT_EQ(hex(million.digest()),
             "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
+}
+
+TEST(Sha256, MessagesThatSpillThePaddingIntoASecondBlock)
+{
+  // 56 bytes: the length no longer fits after the 0x80 byte in the first block.
+  sim::Sha256 fiftySix;
+  const std::string_view text{"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"};
+  ASSERT_EQ(text.size(), 56U);
+  fiftySix.update(std::as_bytes(std::span{text}));
+  EXPECT_EQ(hex(fiftySix.digest()),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
+
+  // 64 bytes: exactly one block, so the padding is a whole second block.
+  sim::Sha256 sixtyFour;
+  const std::array<std::byte, 64> block{[]
+                                        {
+                                          std::array<std::byte, 64> bytes{};
+                                          bytes.fill(std::byte{'a'});
+                                          return bytes;
+                                        }()};
+  sixtyFour.update(block);
+  EXPECT_EQ(hex(sixtyFour.digest()),
+            "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb");
 }
 
 TEST(Sha256, SplitUpdatesMatchOneUpdate)

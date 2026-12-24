@@ -52,7 +52,7 @@ public:
   /// `markValid` writes flash), the update is refused with `OTA_FAILED` and the next
   /// `tick` reports a failure.
   [[nodiscard]] core::RequestResult start(uint64_t nowUs, uint32_t sizeBytes,
-                                          const core::Sha256_t& sha256) override;
+                                          const core::Sha256Digest& sha256) override;
 
   /// Advance the session by one tick without waiting for the OTA task.
   ///

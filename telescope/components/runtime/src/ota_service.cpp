@@ -15,7 +15,7 @@ OtaService::OtaService(core::FirmwareUpdateTarget& target) : m_session{target}
 }
 
 core::RequestResult OtaService::start(uint64_t nowUs, uint32_t sizeBytes,
-                                      const core::Sha256_t& sha256)
+                                      const core::Sha256Digest& sha256)
 {
   const std::unique_lock lock{m_mutex, std::try_to_lock};
   if (!lock.owns_lock())

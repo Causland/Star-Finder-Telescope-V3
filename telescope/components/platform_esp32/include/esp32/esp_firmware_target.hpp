@@ -46,7 +46,7 @@ public:
   /// flash.
   ///
   /// @copydoc core::FirmwareUpdateTarget::finish
-  [[nodiscard]] std::optional<core::Sha256_t> finish() override;
+  [[nodiscard]] std::optional<core::Sha256Digest> finish() override;
 
   /// Point otadata at the slot; ESP-IDF validates the image again first.
   ///

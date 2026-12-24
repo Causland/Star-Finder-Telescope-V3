@@ -23,10 +23,10 @@
 namespace
 {
 
-using core::Sha256_t;
+using core::Sha256Digest;
 using namespace std::chrono_literals;
 
-constexpr Sha256_t HASH{1, 2, 3, 4, 5, 6, 7, 8};
+constexpr Sha256Digest HASH{1, 2, 3, 4, 5, 6, 7, 8};
 
 /// Image size: several of the server's 4096-byte reads.
 constexpr uint32_t IMAGE_SIZE{10'000};

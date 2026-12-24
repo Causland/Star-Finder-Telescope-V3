@@ -245,7 +245,7 @@ IntentOrField toIntent(const starfinder_OtaBegin& begin)
   {
     return std::unexpected{"size_bytes"};
   }
-  static_assert(sizeof(begin.sha256) == std::tuple_size_v<Sha256_t>);
+  static_assert(sizeof(begin.sha256) == std::tuple_size_v<Sha256Digest>);
   BeginUpdateIntent_t intent{.sizeBytes = begin.size_bytes, .sha256 = {}};
   std::ranges::copy(begin.sha256, intent.sha256.begin());
   return intent;

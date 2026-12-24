@@ -51,7 +51,7 @@ TEST_F(FileFirmwareTargetTest, WritesHashesAndMarksPending)
   ASSERT_TRUE(target.begin());
   ASSERT_TRUE(target.write(std::span{image}.first(2)));
   ASSERT_TRUE(target.write(std::span{image}.subspan(2)));
-  const std::optional<core::Sha256_t> digest{target.finish()};
+  const std::optional<core::Sha256Digest> digest{target.finish()};
 
   sim::Sha256 expected;
   expected.update(image);
