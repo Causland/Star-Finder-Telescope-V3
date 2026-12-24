@@ -34,7 +34,7 @@ enum class OtaFailure : uint8_t
   FINISH,   ///< Closing or activating the slot failed.
   HASH,     ///< The image's SHA-256 differs from the announced one.
   TIMEOUT,  ///< No data arrived within `OTA_INACTIVITY_TIMEOUT_US`.
-  LINK,     ///< The command link went silent or dropped during the update.
+  LINK,     ///< The command link went silent or dropped, or the OTA stream was reopened.
 };
 
 /// Longest time without image data before an update fails, in µs.
@@ -115,6 +115,10 @@ public:
   // OTA task side.
 
   /// The ground station opened the OTA connection: open the slot.
+  ///
+  /// @details
+  /// A second connection after the slot was opened (the first client hung up mid-image)
+  /// fails the update with `LINK` instead of reopening the slot.
   ///
   /// @param[in] nowUs telescope clock, in µs.
   /// @return true if the update can receive data.

@@ -208,6 +208,20 @@ TEST_F(OtaSessionTest, SilentLinkFails)
   EXPECT_EQ(session.snapshot().state, OtaState::IDLE);
 }
 
+TEST_F(OtaSessionTest, SecondConnectionFailsWithoutReopeningTheSlot)
+{
+  // The first client hung up mid-image; a second one must not restart the slot.
+  startAndConnect(10);
+  feed(1, 4);
+  EXPECT_FALSE(session.connected(2));
+  EXPECT_FALSE(session.accepting());
+  EXPECT_THAT(target.calls, ElementsAre("begin", "write"));
+  EXPECT_TRUE(session.step(3, LinkState::CONNECTED));
+  EXPECT_EQ(session.snapshot().lastFailure, OtaFailure::LINK);
+  session.service();
+  EXPECT_THAT(target.calls, ElementsAre("begin", "write", "abort"));
+}
+
 TEST_F(OtaSessionTest, RetryAfterFailureStartsClean)
 {
   target.finishHash = OTHER_HASH;

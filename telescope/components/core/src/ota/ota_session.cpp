@@ -75,6 +75,12 @@ bool OtaSession::connected(uint64_t nowUs)
   {
     return false;
   }
+  if (m_opened)
+  {
+    // The first client hung up mid-image; the bytes it sent cannot be resumed.
+    fail(OtaFailure::LINK);
+    return false;
+  }
   m_lastDataUs = nowUs;
   if (!m_target.begin())
   {

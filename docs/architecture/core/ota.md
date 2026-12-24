@@ -41,7 +41,8 @@ calls the target.
 **OTA task side** (call the target):
 
 - `connected(now)`: the ground station opened the OTA connection; calls `begin()`. A
-  failure ends the session in `Failed(BEGIN)`.
+  failure ends the session in `Failed(BEGIN)`; a second connection after `begin()` ends it
+  in `Failed(LINK)`.
 - `data(now, bytes)`: calls `write`. At `bytes received == size`: `finish()` → compare
   hash → `activate()` → request reboot from the composition root.
 - `service()`: the cleanup the tick deferred: `abort()` of a failed slot, and `markValid()`
@@ -117,7 +118,8 @@ the session is back in `Idle`.
   picks a free port, which `OtaBeginReply` reports). It accepts one client while the
   session is `accepting`, calls `connected` on that accept, and passes bytes to `data`;
   any other connection is closed at once. When the client hangs up the session times
-  out. It runs `service` after each pass. Sockets are non-blocking and close-on-exec.
+  out; a new connection before then fails the update with `link` rather than reopening
+  the slot, since the bytes already written cannot be resumed. It runs `service` after each pass. Sockets are non-blocking and close-on-exec.
 - **`begin()` runs at connect, on the OTA task,** not in `start`: opening the slot is a
   flash operation, which the tick must not do. The cost is that the slot is opened only
   when the ground station connects; until then the session is `Receiving` with nothing
