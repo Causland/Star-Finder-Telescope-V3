@@ -3865,7 +3865,9 @@ mod firmware {
         wait_snapshot(&controller, |s| s.firmware.image.is_some()).await;
         controller.send(Intent::FirmwareUpdate);
         let snapshot = wait_snapshot(&controller, |s| {
-            s.log.iter().any(|e| e.text.contains("firmware"))
+            s.log
+                .iter()
+                .any(|e| e.kind == LogKind::Warning && e.text.contains("firmware: not connected"))
         })
         .await;
         assert!(snapshot.firmware.progress.is_none());

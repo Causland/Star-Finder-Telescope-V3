@@ -188,20 +188,7 @@ pub async fn update(
         Ok(version) => progress.send_replace(OtaProgress::Done {
             version: version.clone(),
         }),
-        Err(error) => progress.send_replace(OtaProgress::Failed(match error {
-            OtaError::NotInHold => OtaError::NotInHold,
-            OtaError::Refused(reason) => OtaError::Refused(*reason),
-            OtaError::Connect(text) => OtaError::Connect(text.clone()),
-            OtaError::Send(text) => OtaError::Send(text.clone()),
-            OtaError::Telescope(reason) => OtaError::Telescope(*reason),
-            OtaError::Timeout => OtaError::Timeout,
-            OtaError::RolledBack { running } => OtaError::RolledBack {
-                running: running.clone(),
-            },
-            OtaError::Session(error) => OtaError::Session(SessionError::Closed {
-                reason: error.to_string(),
-            }),
-        })),
+        Err(error) => progress.send_replace(OtaProgress::Failed(error.clone())),
     };
     result
 }
