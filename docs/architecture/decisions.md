@@ -253,6 +253,11 @@ review; change freely.
   point can already send motion commands, so TLS on OTA alone would not change that.
   Rollback guards against a bad update stranding the telescope in the field. Signing
   can be added later without changing the transport.
+- **As built:** the stream is raw image bytes on TCP port 8004, announced by `OtaBegin`
+  and answered with `OtaBeginReply` (the port). The slot is opened when the ground
+  station connects, on the OTA task, so the control tick never waits on flash. The
+  announced hash is checked over exactly the bytes written. The simulator takes the same
+  path with a file-backed slot and re-executes itself to reboot.
 
 ### D23. Telescope learns the ground station's address — Decided
 

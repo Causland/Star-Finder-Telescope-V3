@@ -17,7 +17,9 @@ Log forwarding is built: the telescope sends its log lines to the laptop, and th
 page shows them and can save them to a file. The ground app's Config page edits the
 telescope's config, saves it on the telescope, resets it, and backs it up to a file.
 Focus is nudged from the keys `[` and `]` on every page, and from buttons on the Motion
-page. Camera and OTA are not built yet. The ground station has its first slice: a
+page. OTA is built: the Firmware page streams an image to the telescope, which activates it and
+confirms it after the reboot, or rolls back (tested against the simulator; the ESP32 side is not
+tried on hardware yet). The camera is not built yet. The ground station has its first slice: a
 `ground-core` session (link, time sync, telemetry, manual moves) tested against the
 simulator, and an egui app on top of it (jogs, go-to, test tracks, telemetry and log
 pages) that can start the simulator itself. It also does Orient, Sync, and go-to and

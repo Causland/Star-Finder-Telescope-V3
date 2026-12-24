@@ -32,11 +32,13 @@ backward-compatible; each side reports its protocol version at connect.
 | Logs | UDP | telescope → ground | Best effort, fire and forget | Log lines (one `LogLine` per datagram) |
 | Live view | UDP | telescope → ground | Best effort, frames may drop | Small JPEG frames, chunked |
 | Capture | TCP | telescope → ground | Reliable | Full-resolution still, one transfer per capture |
-| OTA | TCP (ground station streams) | ground → telescope | Reliable | Firmware image, written with `esp_ota_ops` |
+| OTA | TCP (ground station streams) | ground → telescope | Reliable | Raw firmware image bytes (no length prefix; the size comes from `OtaBegin`), written with `esp_ota_ops` |
 
-Framing on TCP channels: length-prefixed protobuf messages. A UDP datagram carries its
+Framing on TCP channels: length-prefixed protobuf messages, except the OTA channel, which
+carries the image bytes as they are. A UDP datagram carries its
 message with no prefix. Port numbers are an implementation detail (V2 used 8000–8004):
-commands use 8000 on the telescope, and telemetry goes to port 8001 and log lines to
+commands use 8000 on the telescope, the OTA channel 8004 (the sim default too; `0`
+picks a free port, which `OtaBeginReply` reports), and telemetry goes to port 8001 and log lines to
 port 8002, both at the address the command client connected from, one message per
 datagram. Log lines are sent only while a command client exists; there is no client, no
 log traffic, and nothing is kept for later.
@@ -69,7 +71,9 @@ The schemas in `proto/` are authoritative; this section summarizes them.
 - `ConfigReset` — restore compiled-in defaults (RAM; `ConfigSave` to persist).
 - `ClearFault`
 - `OtaBegin` — size and SHA-256 of the image about to be streamed on the OTA channel;
-  the telescope enters Updating.
+  the telescope enters Updating. The reply is `OtaBeginReply` with the OTA channel's TCP
+  port. Refused (`OTA_FAILED`) if the size is zero or exceeds the slot, or if the OTA task
+  is busy; the ground station then waits for a failure in telemetry (`last_ota_failure`).
 
 **Response**: status (ok / rejected + reason), telescope clock at handling time,
 command-specific payload. Commands that change control state are applied at the start
@@ -87,7 +91,7 @@ owning component (e.g. `abort trajectory first`, `axes moving`). Owners per comm
 - Trajectory: ID, points buffered, current index, time to buffer end.
 - GPS: lat/lon/alt, UTC, and age of the fix (absent without a fresh fix).
 - IMU: raw magnetometer and accelerometer vectors, tube elevation, plausible.
-- System: firmware version, uptime, free heap, link stats, config source (stored or defaults), unsaved config changes, log lines dropped (only those lost while the link is up), OTA confirmed, control tick overruns.
+- System: firmware version, uptime, free heap, link stats, config source (stored or defaults), unsaved config changes, log lines dropped (only those lost while the link is up), OTA confirmed, last OTA failure (`last_ota_failure`: why the last update failed, until the next accepted one), control tick overruns.
 
 Field-by-field sources: [core/telemetry.md](core/telemetry.md#field-table).
 

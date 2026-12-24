@@ -47,6 +47,13 @@ faults as timed events or as commands on the simulator's stdin, plus GPS fix los
 Link drop is not injected by the simulator: the test harness drops or silences the
 connection itself.
 
+**Firmware update**: `telescope-sim --ota-dir DIR --ota-port TCP_PORT` (default 8004; 0
+picks a free port). The OTA channel writes the image to `slot.bin` (`sim::FileFirmwareTarget`).
+Activating it makes the simulator re-execute itself (SIGUSR1) with the same ports, so the
+ground station sees a real disconnect and reconnect; the simulator restarts from its
+scenario and keeps its saved config. *Built*; the SIL tests are in
+`ground-core/tests/ota_sim.rs`.
+
 **Log output**: `telescope-sim --log-port UDP_PORT` (default 8002; 0 turns it off) sends log
 lines to the command client as the firmware does. The sim's own lines (scenario events,
 bad stdin commands) go in through a host `LogSource` (`sim::LogRing`), and the control tick's events (mode changes, faults, limits)

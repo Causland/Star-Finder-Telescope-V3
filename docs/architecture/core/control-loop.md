@@ -95,8 +95,8 @@ until the next tick; this list is the reply slots.
 components built so far. Intents: `TrajectoryAppend`, `StartTrajectory`,
 `AbortTrajectory`, `ManualMove` (rate or go-to), `StopManual`, `Focus`, `ClearFault`,
 `ApplyConfig` (a whole validated `ControlLoopConfig_t`), `SaveConfig` (the save gate).
-Not yet: `OtaBegin` (OTA). The link and OTA snapshots come in as `TickInputs_t`, the per-tick inputs from
-outside the tick.
+`BeginUpdate` (from `OtaBegin`; size and SHA-256). The link and OTA snapshots come in as
+`TickInputs_t`, the per-tick inputs from outside the tick.
 
 Details the steps above leave open:
 
@@ -172,7 +172,7 @@ with an ideal plant: each axis's feedback reads its previous shaped position):
 - feedback lost in tick N's sample → Fault and `stop()` in tick N, not N+1;
 - two-owner sequencing: `ManualMove` refused by the supervisor never reaches manual
   control; `ClearFault` is decided with the same tick's inputs; accepted `OtaBegin`
-  calls OTA `start` in the same tick and its result is the response (not yet: no OTA);
+  calls OTA `start` in the same tick and its result is the response (`OtaBeginReply` with the OTA port on accept);
 - `ApplyConfig` reaches the components before the supervisor step of the same tick,
   and keeps the mode and position; `SaveConfig` is refused while an axis moves;
 - a refused focus move in Fault leaves no target to move after `ClearFault`;

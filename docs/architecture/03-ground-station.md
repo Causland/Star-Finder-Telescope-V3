@@ -37,7 +37,7 @@ ephemeris (Meeus series, D37). Runs fully offline.
 | **Camera** | Assembles live-view frames for display; runs still captures and saves them to disk with metadata (time, pointing, focus position). Future home of autofocus (sharpness metric → focus commands). |
 | **Focus** | Manual jog / go-to; reports position and limit state. |
 | **Config** | Download the telescope's config (`ConfigGet`), edit, push changes live (`ConfigSet`), save them on the telescope (`ConfigSave`), save/load config files on the laptop, show differences between them. |
-| **OTA** | Streams a firmware image to the telescope over TCP after `OtaBegin`. |
+| **OTA** | Streams a firmware image to the telescope over TCP after `OtaBegin` (`ground-core::ota`). |
 | **Logs** | Receives and stores telescope log lines. |
 | **Session** | Owns the above, exposes a command API (track target, manual move, capture, …) and an observable state for the UI and for tests. |
 
@@ -192,6 +192,14 @@ snapshot and page state in, intents out.
   the ms, `app` or `telescope`, kind or level letter, text. The path, or the error, is logged.
   Tests inject the folder (`ControllerConfig::log_dir`). The UI's own simulator gets a free
   log port (`--log-port`) that its session binds.
+- **Firmware**: pick an image file (`telescope.bin`; the page reads its version and
+  SHA-256 and shows both), then **Update**, enabled only with an image loaded, a connected
+  link and the telescope in Hold. `ground_core::ota::update` sends `OtaBegin`, streams the
+  image to the port in `OtaBeginReply` and shows progress (sending, rebooting, done). It
+  ends `Done` when the telescope reconnects after its reboot confirmed and running the
+  image's version; `RolledBack` when it confirmed another version; or the failure the
+  telescope reports (`last_ota_failure`, e.g. hash mismatch) once back in Hold. The page
+  shows what is running and whether it is confirmed. The path is remembered between runs.
 - **Config**: the page edits every telescope parameter. The field table
   (`ground_core::config_fields`) has one row per leaf of `Config`: dotted proto path, type, unit
   (from the name's suffix), and whether the telescope applies it only at its next boot. It holds
@@ -278,7 +286,7 @@ snapshot and page state in, intents out.
 Known limits: a nudge's boundary is plotted at the time the nudge was accepted, not when
 the path splice takes effect.
 
-Not built yet: live-view receivers, camera and OTA.
+Not built yet: live-view receivers and camera.
 
 ## Duties that follow from the firmware design
 
