@@ -24,6 +24,7 @@ set(core_srcs
   src/log/event_logger.cpp
   src/log/log_capture.cpp
   src/log/log_forwarder.cpp
+  src/ota/ota_session.cpp
   src/setpoint/focus_control.cpp
   src/setpoint/manual_control.cpp
   src/setpoint/shaper.cpp

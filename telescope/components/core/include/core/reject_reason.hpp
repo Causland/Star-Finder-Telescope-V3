@@ -31,6 +31,9 @@ enum class RejectReason : uint8_t
 
   // Control loop
   BUSY, ///< The intent queue is full.
+
+  // OTA session
+  OTA_FAILED, ///< The update cannot start: not idle, or the image size does not fit the slot.
 };
 
 /// The decision on one request: accepted (has a value) or refused with a reason.

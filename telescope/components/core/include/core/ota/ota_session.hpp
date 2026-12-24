@@ -1,0 +1,155 @@
+/// @file
+/// Over-the-air update session: one image received, verified and activated.
+
+#pragma once
+
+#include "core/hw/firmware_update_target.hpp"
+#include "core/link_state.hpp"
+#include "core/reject_reason.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <span>
+
+namespace core
+{
+
+/// Where an update is.
+enum class OtaState : uint8_t
+{
+  IDLE,       ///< No update in progress.
+  RECEIVING,  ///< An update was accepted; image bytes are expected.
+  VERIFYING,  ///< The last byte arrived; the hash is being checked.
+  ACTIVATING, ///< The hash matched; the image is being made the next boot's.
+  FAILED,     ///< The update failed; the tick has not yet reported it.
+};
+
+/// Why the last update failed.
+enum class OtaFailure : uint8_t
+{
+  NONE,     ///< No failure since the last accepted update.
+  BEGIN,    ///< The update was refused, or the slot could not be opened.
+  TOO_LONG, ///< More bytes arrived than the announced size.
+  WRITE,    ///< Writing to the slot failed.
+  FINISH,   ///< Closing or activating the slot failed.
+  HASH,     ///< The image's SHA-256 differs from the announced one.
+  TIMEOUT,  ///< No data arrived within `OTA_INACTIVITY_TIMEOUT_US`.
+  LINK,     ///< The command link dropped during the update.
+};
+
+/// Longest time without image data before an update fails, in µs.
+inline constexpr uint64_t OTA_INACTIVITY_TIMEOUT_US{5'000'000};
+
+/// The session's state for telemetry.
+struct OtaSnapshot_t
+{
+  OtaState state{OtaState::IDLE};           ///< Where the update is.
+  uint32_t bytesReceived{};                 ///< Image bytes written so far.
+  bool confirmed{};                         ///< The running image is confirmed valid.
+  OtaFailure lastFailure{OtaFailure::NONE}; ///< Why the last update failed.
+};
+
+/// The part of the session the supervisor's `BeginUpdate` request uses.
+class FirmwareUpdateGate
+{
+public:
+  FirmwareUpdateGate() = default;
+  FirmwareUpdateGate(const FirmwareUpdateGate&) = delete;
+  FirmwareUpdateGate& operator=(const FirmwareUpdateGate&) = delete;
+  FirmwareUpdateGate(FirmwareUpdateGate&&) = delete;
+  FirmwareUpdateGate& operator=(FirmwareUpdateGate&&) = delete;
+
+  /// Accept or refuse an update. Never calls the target.
+  ///
+  /// @param[in] nowUs telescope clock, in µs.
+  /// @param[in] sizeBytes announced image size.
+  /// @param[in] sha256 announced image digest.
+  /// @return accepted, or `OTA_FAILED` if an update cannot start.
+  [[nodiscard]] virtual RequestResult start(uint64_t nowUs, uint32_t sizeBytes,
+                                            const Sha256_t& sha256) = 0;
+
+protected:
+  ~FirmwareUpdateGate() = default;
+};
+
+/// One firmware update, driven from two threads.
+///
+/// @details
+/// The control tick calls `start` and `step`; they never call the target, so a slow flash
+/// operation cannot hold up the tick. The OTA task calls `connected`, `data` and
+/// `service`; only they call the target. The two sides share one session, so the runtime
+/// must serialize calls to it. Cleanup the tick causes (`abort`, `markValid`) is deferred
+/// to `service`.
+///
+/// An image is activated only after `finish` returned a digest equal to the announced one.
+class OtaSession final : public FirmwareUpdateGate
+{
+public:
+  /// Create an idle session.
+  ///
+  /// @param[in] target the inactive slot; must outlive the session. Its `pendingVerify`
+  ///                   is read once: a running image that is not pending is confirmed.
+  explicit OtaSession(FirmwareUpdateTarget& target);
+
+  // Tick side.
+
+  /// Accept or refuse an update; see `FirmwareUpdateGate::start`.
+  ///
+  /// @details
+  /// Refused unless idle with no deferred abort pending and `0 < sizeBytes ≤ slot size`.
+  /// A refusal from idle enters `FAILED(BEGIN)` so the supervisor leaves Updating.
+  [[nodiscard]] RequestResult start(uint64_t nowUs, uint32_t sizeBytes,
+                                    const Sha256_t& sha256) override;
+
+  /// Advance the session by one tick. Never calls the target.
+  ///
+  /// @param[in] nowUs telescope clock, in µs.
+  /// @param[in] link the link state this tick.
+  /// @return true on the one tick that reports a failure; the session then returns to idle.
+  [[nodiscard]] bool step(uint64_t nowUs, LinkState link);
+
+  // OTA task side.
+
+  /// The ground station opened the OTA connection: open the slot.
+  ///
+  /// @param[in] nowUs telescope clock, in µs.
+  /// @return true if the update can receive data.
+  [[nodiscard]] bool connected(uint64_t nowUs);
+
+  /// Write received image bytes; on the last byte, verify and activate the image.
+  ///
+  /// @param[in] nowUs telescope clock, in µs.
+  /// @param[in] bytes the next bytes of the image. Ignored unless `accepting`.
+  void data(uint64_t nowUs, std::span<const std::byte> bytes);
+
+  /// Run the cleanup the tick deferred: discard a failed image, confirm a good boot.
+  void service();
+
+  /// Whether image bytes are expected.
+  [[nodiscard]] bool accepting() const;
+
+  /// Whether a verified image was activated and the device should reboot.
+  [[nodiscard]] bool rebootRequested() const;
+
+  /// Get the session's state for telemetry.
+  [[nodiscard]] OtaSnapshot_t snapshot() const;
+
+private:
+  /// End the update with a failure; defers `abort` if the slot was opened.
+  void fail(OtaFailure failure);
+
+  FirmwareUpdateTarget& m_target;             ///< The inactive slot.
+  OtaState m_state{OtaState::IDLE};           ///< Where the update is.
+  OtaFailure m_lastFailure{OtaFailure::NONE}; ///< Why the last update failed.
+  uint32_t m_size{};                          ///< Announced image size.
+  uint32_t m_received{};                      ///< Image bytes written so far.
+  Sha256_t m_sha256{};                        ///< Announced image digest.
+  uint64_t m_lastDataUs{};                    ///< Time of the last data, or of the accept.
+  bool m_opened{false};           ///< `begin` succeeded and the slot is not yet aborted.
+  bool m_abortPending{false};     ///< `service` must abort the slot.
+  bool m_markValidPending{false}; ///< `service` must confirm the running image.
+  bool m_confirmed;               ///< The running image is confirmed valid.
+  bool m_rebootRequested{false};  ///< A verified image was activated.
+};
+
+} // namespace core

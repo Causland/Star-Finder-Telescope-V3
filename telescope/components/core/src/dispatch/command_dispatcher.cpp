@@ -83,6 +83,8 @@ starfinder_RejectReason toWire(RejectReason reason)
     return starfinder_RejectReason_REJECT_REASON_ID_MISMATCH;
   case RejectReason::BUSY:
     return starfinder_RejectReason_REJECT_REASON_BUSY;
+  case RejectReason::OTA_FAILED:
+    return starfinder_RejectReason_REJECT_REASON_OTA_FAILED;
   }
   return starfinder_RejectReason_REJECT_REASON_UNSPECIFIED; // unreachable: every value handled
 }
