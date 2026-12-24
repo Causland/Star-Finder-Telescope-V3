@@ -29,7 +29,8 @@ struct ImuMounting_t
 ImuMounting_t imuMountingFromConfig();
 
 /// Reads both sensors at 50 Hz on its own task and keeps the latest sample, in the tube
-/// frame. Once started, the task is the only user of the sensors and their bus.
+/// frame. Once started, the task is the only user of the sensors. Their bus is shared with the
+/// camera's sensor, whose transfers the `i2c_master` driver serializes with theirs.
 class ImuReader final : public core::ImuSensor
 {
 public:

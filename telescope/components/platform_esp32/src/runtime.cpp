@@ -1,6 +1,6 @@
 /// @file
-/// The ESP32 execution model: the network loop and the OTA channel on core 0, the control loop
-/// on core 1.
+/// The ESP32 execution model: the network loop, the OTA channel and the camera on core 0, the
+/// control loop on core 1.
 
 #include "esp32/runtime.hpp"
 
@@ -59,6 +59,22 @@ constexpr UBaseType_t OTA_PRIORITY{4}; ///< OTA task's priority, below the netwo
 /// from flash, as in ESP-IDF's OTA examples, which give their tasks 8 KiB.
 constexpr uint32_t OTA_STACK{8192};
 
+constexpr BaseType_t CAMERA_CORE{0}; ///< Camera task's core, away from the control task.
+/// Camera task's priority: below the network (5), OTA (4) and IMU (3) tasks; the camera is the
+/// least urgent work, and each step sleeps in its SPI and I2C transfers.
+constexpr UBaseType_t CAMERA_PRIORITY{2};
+/// Camera task's stack, in bytes. The service's frame buffers and the driver's DMA buffer are
+/// members of static objects, not on the stack; the deepest path is a driver error logged
+/// from inside a step.
+constexpr uint32_t CAMERA_STACK{6144};
+
+/// How long the camera task sleeps between steps while the camera is idle.
+constexpr TickType_t CAMERA_IDLE_PERIOD{pdMS_TO_TICKS(10)};
+
+/// How long the camera task sleeps between steps while live view or a photo runs: short, so a
+/// frame's chunks go out well within the live-view period, but never a spin.
+constexpr TickType_t CAMERA_ACTIVE_PERIOD{pdMS_TO_TICKS(2)};
+
 /// Longest the OTA task blocks on its sockets in one pass, in ms. Data and new connections end
 /// the wait at once; this bounds only how late the session's deferred cleanup runs.
 constexpr int OTA_WAIT_MS{100};
@@ -115,11 +131,11 @@ uint64_t nowUs()
 
 Runtime::Runtime(core::ControlLoop& loop, ControlHooks& hooks, core::CommandDispatcher& dispatcher,
                  core::Telemetry& telemetry, core::ConfigStore& config, core::Gps& gps,
-                 runtime::OtaService& ota, LogWiring_t logs)
+                 runtime::OtaService& ota, LogWiring_t logs, runtime::CameraRunner& camera)
     : m_loop{loop}, m_hooks{hooks}, m_dispatcher{dispatcher}, m_gps{gps}, m_ota{ota}, m_logs{logs},
       m_network{m_server, dispatcher, config.current().network.linkSilenceTimeoutUs},
       m_publisher{m_server, telemetry, m_sender, config}, m_logPublisher{m_server, m_sender},
-      m_runner{loop}, m_otaServer{ota}
+      m_runner{loop}, m_otaServer{ota}, m_camera{camera}, m_captureServer{m_liveViewSender}
 {
 }
 
@@ -147,12 +163,26 @@ void Runtime::start()
     std::abort();
   }
 
+  if (const std::expected<void, int> listening{m_captureServer.listen(runtime::CAPTURE_PORT)};
+      !listening)
+  {
+    ESP_LOGE(TAG, "listen on capture port %u: %s", static_cast<unsigned>(runtime::CAPTURE_PORT),
+             std::strerror(listening.error()));
+    std::abort();
+  }
+
   if (const std::expected<void, int> opened{m_sender.open()}; !opened)
   {
     ESP_LOGE(TAG, "open the UDP socket: %s", std::strerror(opened.error()));
     std::abort();
   }
+  if (const std::expected<void, int> opened{m_liveViewSender.open()}; !opened)
+  {
+    ESP_LOGE(TAG, "open the live-view socket: %s", std::strerror(opened.error()));
+    std::abort();
+  }
   m_dispatcher.setOtaPort(runtime::OTA_PORT);
+  m_camera.setCapturePort(m_captureServer.port());
 
   const BaseType_t network{xTaskCreatePinnedToCore(&Runtime::networkTask, "network", NETWORK_STACK,
                                                    this, NETWORK_PRIORITY, nullptr, NETWORK_CORE)};
@@ -160,13 +190,16 @@ void Runtime::start()
                                                    this, CONTROL_PRIORITY, nullptr, CONTROL_CORE)};
   const BaseType_t ota{xTaskCreatePinnedToCore(&Runtime::otaTask, "ota", OTA_STACK, this,
                                                OTA_PRIORITY, nullptr, OTA_CORE)};
-  if (network != pdPASS || control != pdPASS || ota != pdPASS)
+  const BaseType_t camera{xTaskCreatePinnedToCore(&Runtime::cameraTask, "camera", CAMERA_STACK,
+                                                  this, CAMERA_PRIORITY, nullptr, CAMERA_CORE)};
+  if (network != pdPASS || control != pdPASS || ota != pdPASS || camera != pdPASS)
   {
     ESP_LOGE(TAG, "cannot create the runtime tasks");
     std::abort();
   }
-  ESP_LOGI(TAG, "listening on port %u, OTA on port %u",
-           static_cast<unsigned>(runtime::COMMAND_PORT), static_cast<unsigned>(runtime::OTA_PORT));
+  ESP_LOGI(TAG, "listening on port %u, OTA on port %u, capture on port %u",
+           static_cast<unsigned>(runtime::COMMAND_PORT), static_cast<unsigned>(runtime::OTA_PORT),
+           static_cast<unsigned>(m_captureServer.port()));
 }
 
 core::RequestResult Runtime::submit(const core::Intent_t& intent)
@@ -191,6 +224,11 @@ void Runtime::controlTask(void* context)
 void Runtime::otaTask(void* context)
 {
   static_cast<Runtime*>(context)->runOta();
+}
+
+void Runtime::cameraTask(void* context)
+{
+  static_cast<Runtime*>(context)->runCamera();
 }
 
 /// @details While a request is in flight or a response is still going out, the pass waits on
@@ -232,6 +270,9 @@ void Runtime::runNetwork()
       }
     }
     m_link.store(m_network.snapshot().state);
+    // The command server is the network task's alone, so its client's address is read here
+    // and handed over for the camera task's live view.
+    m_captureServer.setLiveViewAddress(m_server.clientAddress());
     m_gps.step(now);
     publishTelemetry(now);
     forwardLogs(now);
@@ -248,7 +289,8 @@ void Runtime::publishTelemetry(uint64_t nowUs)
   m_telemetrySnapshot = m_published;
   portEXIT_CRITICAL(&m_snapshotLock);
   m_publisher.publish(m_telemetrySnapshot, m_network.snapshot(), m_gps.fix(),
-                      esp_get_free_heap_size(), m_logs.forwarder.dropped(), m_ota.snapshot(), {});
+                      esp_get_free_heap_size(), m_logs.forwarder.dropped(), m_ota.snapshot(),
+                      m_camera.snapshot());
 }
 
 /// @details Event lines are formatted here, on the network task, from the compact records the
@@ -312,6 +354,7 @@ void Runtime::runControl()
     portENTER_CRITICAL(&m_snapshotLock);
     m_published = m_loop.snapshot();
     portEXIT_CRITICAL(&m_snapshotLock);
+    m_updating.store(m_loop.snapshot().supervisor.mode == core::Mode::UPDATING);
     m_hooks.ticked(m_loop.snapshot(), results);
   }
 }
@@ -329,6 +372,19 @@ void Runtime::runOta()
       vTaskDelay(REBOOT_DELAY);
       esp_restart();
     }
+  }
+}
+
+/// @details One bounded step per pass, with the Updating flag of the last tick. The task sleeps
+/// between steps, briefly while the camera has work and longer while it is idle, so it never
+/// spins; a step never waits on a socket.
+void Runtime::runCamera()
+{
+  for (;;)
+  {
+    m_camera.step(nowUs(), m_updating.load(), m_captureServer);
+    const bool idle{m_camera.snapshot().state == core::CameraState::IDLE};
+    vTaskDelay(idle ? CAMERA_IDLE_PERIOD : CAMERA_ACTIVE_PERIOD);
   }
 }
 

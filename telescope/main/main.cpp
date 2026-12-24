@@ -12,6 +12,7 @@
 #include "core/log/log_forwarder.hpp"
 #include "core/supervisor/safety_supervisor.hpp"
 #include "core/telemetry/telemetry.hpp"
+#include "esp32/arducam_ov2640.hpp"
 #include "esp32/esp_firmware_target.hpp"
 #include "esp32/esp_log_source.hpp"
 #include "esp32/gpio_digital_input.hpp"
@@ -25,15 +26,19 @@
 #include "esp32/runtime.hpp"
 #include "esp32/uart_byte_stream.hpp"
 #include "esp32/wifi_ap.hpp"
+#include "runtime/camera_runner.hpp"
 #include "runtime/ota_service.hpp"
 
 #include <driver/mcpwm_cap.h>
+#include <driver/spi_master.h>
 #include <esp_app_desc.h>
 #include <esp_check.h>
 #include <esp_err.h>
 #include <esp_log.h>
 #include <esp_timer.h>
+#include <sdkconfig.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <span>
 
@@ -57,7 +62,23 @@ constexpr int FOCUS_HIGH_SWITCH{5};
 constexpr int I2C_SDA{21};
 constexpr int I2C_SCL{22};
 constexpr int GPS_RX{16};
+constexpr int CAMERA_SCK{14};
+constexpr int CAMERA_MOSI{23};
+constexpr int CAMERA_MISO{34}; ///< Input-only GPIO, which suits the ArduCAM's data out.
+constexpr int CAMERA_CS{15};
 } // namespace pins
+
+/// The ArduCAM camera: SPI2 (HSPI) through the GPIO matrix, its FIFO size from the build config.
+constexpr esp32::ArducamConfig_t CAMERA_CONFIG{
+    .host = SPI2_HOST,
+    .pins = {.sck = pins::CAMERA_SCK,
+             .mosi = pins::CAMERA_MOSI,
+             .miso = pins::CAMERA_MISO,
+             .cs = pins::CAMERA_CS},
+    .fifoLimitBytes = std::size_t{CONFIG_TELESCOPE_CAMERA_FIFO_BYTES},
+    // Provisional: the clock the ArduCAM board feeds the OV2640. Exposure conversion and the
+    // exposure range scale with it; confirm on the bench from the frame period.
+    .sensorClockHz = 24'000'000};
 
 /// MCPWM group shared by every axis.
 constexpr int MCPWM_GROUP{0};
@@ -215,6 +236,15 @@ extern "C" void app_main()
   {
     ESP_LOGE(TAG, "imu: magnetometer init failed (%s)", esp_err_to_name(err));
   }
+  // The camera's sensor is on the same bus; it is set up before the IMU task starts using it.
+  // Without a working camera only its requests fail, so a failure here is logged and the
+  // firmware keeps running.
+  static esp32::ArducamOv2640 camera{CAMERA_CONFIG, i2cBus};
+  if (const esp_err_t err{camera.init()}; err != ESP_OK)
+  {
+    ESP_LOGE(TAG, "camera: init failed (%s)", esp_err_to_name(err));
+  }
+  static runtime::CameraRunner cameraRunner{camera};
   imu.start();
 
   static esp32::UartByteStream gpsStream{pins::GPS_RX};
@@ -233,7 +263,7 @@ extern "C" void app_main()
                                  .ota = &ota}};
   static MainHooks hooks{tickEvents};
   static core::Telemetry telemetry{version, config.current().network.telemetryRateHz};
-  static core::CommandDispatcher dispatcher{version, telemetry, config, nullptr};
+  static core::CommandDispatcher dispatcher{version, telemetry, config, &cameraRunner};
   static esp32::Runtime runtime{
       loop,
       hooks,
@@ -242,7 +272,8 @@ extern "C" void app_main()
       config,
       gps,
       ota,
-      {.forwarder = forwarder, .tickEvents = tickEvents, .networkEvents = networkEvents}};
+      {.forwarder = forwarder, .tickEvents = tickEvents, .networkEvents = networkEvents},
+      cameraRunner};
 
   esp32::startWifiAp();
   runtime.start();

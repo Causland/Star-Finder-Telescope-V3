@@ -38,4 +38,14 @@ menu "Star Finder telescope"
             TELESCOPE_IMU_ACCEL_AXES. Use the chip's axes, not the arrows printed on a
             GY-271 board, which do not match them.
 
+    config TELESCOPE_CAMERA_FIFO_BYTES
+        int "Camera FIFO size, in bytes"
+        default 393216
+        range 4096 8388608
+        help
+            Size of the ArduCAM's frame FIFO. A frame whose length reads 0 or at least
+            this many bytes is refused ("photo too large"). The default, 393216 (384 KB),
+            is the ArduCAM Mini 2MP's; the Mini 2MP Plus has 8388608 (8 MB). Above
+            524288 the driver also reads the Plus boards' wider length register.
+
 endmenu

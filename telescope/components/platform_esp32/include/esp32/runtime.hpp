@@ -1,6 +1,6 @@
 /// @file
-/// The ESP32 execution model: the network loop and the OTA channel on core 0, the control loop
-/// on core 1.
+/// The ESP32 execution model: the network loop, the OTA channel and the camera on core 0, the
+/// control loop on core 1.
 
 #pragma once
 
@@ -13,6 +13,8 @@
 #include "core/log/log_forwarder.hpp"
 #include "core/reject_reason.hpp"
 #include "core/telemetry/telemetry.hpp"
+#include "runtime/camera_runner.hpp"
+#include "runtime/capture_server.hpp"
 #include "runtime/command_server.hpp"
 #include "runtime/control_runner.hpp"
 #include "runtime/log_publisher.hpp"
@@ -70,7 +72,8 @@ struct LogWiring_t
   core::NetworkEventDetector& networkEvents; ///< Filled by the network task.
 };
 
-/// Runs the command link, the control loop and the OTA image channel as FreeRTOS tasks.
+/// Runs the command link, the control loop, the OTA image channel and the camera as FreeRTOS
+/// tasks.
 ///
 /// The network task (core 0) runs `runtime::NetworkLoop`; the control task (core 1) runs the
 /// control loop at 100 Hz through `runtime::ControlRunner`. Intents cross to the control task
@@ -85,6 +88,14 @@ struct LogWiring_t
 /// `runtime::OtaServer` and is the only task that calls the service's calls that wait behind
 /// flash writes. When the session asks for a reboot, the OTA task waits 200 ms (so the last
 /// telemetry and the client's reply go out) and restarts the chip.
+///
+/// The camera task (core 0, below the network, OTA and IMU tasks) steps `runtime::CameraRunner`
+/// with the supervisor's Updating flag (an atomic the control task sets after each tick) and
+/// `runtime::CaptureServer` as its link; it is the only task that touches the camera sensor
+/// once started. Live view goes from a UDP socket of its own to the command client's address,
+/// which the network task hands to the capture server on every pass. The network task reads
+/// only the runner's snapshot for telemetry; the dispatcher's camera requests take the
+/// runner's lock, which a camera step holds for one bounded step.
 class Runtime
 {
 public:
@@ -102,19 +113,22 @@ public:
   ///            telemetry by the network task.
   /// @param[in] logs the log forwarding pieces; used only by the network task, except that the
   ///            control task's hooks fill `tickEvents`.
+  /// @param[in] camera the camera; stepped by the camera task, its snapshot read for telemetry
+  ///            by the network task.
   ///
   /// All of them must outlive the runtime.
   Runtime(core::ControlLoop& loop, ControlHooks& hooks, core::CommandDispatcher& dispatcher,
           core::Telemetry& telemetry, core::ConfigStore& config, core::Gps& gps,
-          runtime::OtaService& ota, LogWiring_t logs);
+          runtime::OtaService& ota, LogWiring_t logs, runtime::CameraRunner& camera);
   Runtime(const Runtime&) = delete;
   Runtime& operator=(const Runtime&) = delete;
   Runtime(Runtime&&) = delete;
   Runtime& operator=(Runtime&&) = delete;
   ~Runtime() = default;
 
-  /// Create the queues, listen on `runtime::COMMAND_PORT` and `runtime::OTA_PORT`, open the UDP
-  /// socket, tell the dispatcher the OTA port, and start the tasks. Call once, after
+  /// Create the queues, listen on `runtime::COMMAND_PORT`, `runtime::OTA_PORT` and
+  /// `runtime::CAPTURE_PORT`, open the UDP sockets, tell the dispatcher the OTA port and the
+  /// camera the capture port, and start the tasks. Call once, after
   /// `startWifiAp`; aborts on any error. The runtime then runs until an update restarts the chip.
   void start();
 
@@ -152,6 +166,14 @@ private:
   /// The OTA task's loop; never returns: it ends by restarting the chip.
   [[noreturn]] void runOta();
 
+  /// FreeRTOS entry point of the camera task.
+  ///
+  /// @param[in] context the runtime.
+  static void cameraTask(void* context);
+
+  /// The camera task's loop; never returns.
+  [[noreturn]] void runCamera();
+
   /// Send a telemetry message if one is due.
   ///
   /// @param[in] nowUs the current telescope time, in µs.
@@ -181,9 +203,14 @@ private:
   runtime::LogPublisher m_logPublisher;    ///< Log stream; network task only.
   runtime::ControlRunner m_runner;         ///< Feeds intents to the loop; control task only.
   runtime::OtaServer m_otaServer;          ///< OTA socket shell; OTA task only.
+  runtime::CameraRunner& m_camera;         ///< The camera; see the class notes.
+  runtime::UdpSender m_liveViewSender;     ///< Live-view socket; camera task only.
+  runtime::CaptureServer m_captureServer;  ///< Camera socket shell; camera task, but for
+                                           ///< `setLiveViewAddress` from the network task.
   QueueHandle_t m_intents{};               ///< Intents to the control task.
   QueueHandle_t m_results{};               ///< Results of network requests to the network task.
   std::atomic<core::LinkState> m_link{core::LinkState::DISCONNECTED}; ///< Latest link state.
+  std::atomic<bool> m_updating{false}; ///< The last tick's mode was Updating; for the camera.
 
   portMUX_TYPE m_snapshotLock = portMUX_INITIALIZER_UNLOCKED; ///< Guards `m_published`.
   std::optional<core::ControlSnapshot_t> m_published;         ///< Last tick's snapshot.
