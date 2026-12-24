@@ -6,6 +6,8 @@
 #   - by the host project (host/CMakeLists.txt) as a plain static library.
 set(runtime_include_dirs include)
 set(runtime_srcs
+  src/camera_runner.cpp
+  src/capture_server.cpp
   src/command_server.cpp
   src/log_publisher.cpp
   src/ota_server.cpp
