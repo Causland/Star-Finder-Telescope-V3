@@ -108,7 +108,8 @@ the session is back in `Idle`.
   OTA task holds it for whole calls, flash operations included, so the tick only tries
   it. `tick` skips `step` when the lock is held (the next uncontended tick runs it).
   `start` under contention is refused with `OTA_FAILED`, and the next tick reports that
-  failure once, so the supervisor leaves Updating. A failure the OTA task causes is
+  failure once, so the supervisor leaves Updating; so is any `start` the session refuses
+  (e.g. one still `Failed` after a contended tick already reported that failure). A failure the OTA task causes is
   reported once too, even by a contended tick. `snapshot` reads a copy kept under its
   own small lock, so telemetry never waits behind flash either.
 - **OTA channel shell.** `runtime::OtaServer` listens on TCP port 8004 (`OTA_PORT`; 0

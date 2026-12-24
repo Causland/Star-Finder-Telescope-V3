@@ -26,6 +26,12 @@ core::RequestResult OtaService::start(uint64_t nowUs, uint32_t sizeBytes,
     return std::unexpected{core::RejectReason::OTA_FAILED};
   }
   const auto result{m_session.start(nowUs, sizeBytes, sha256)};
+  if (!result)
+  {
+    // The session may refuse without a failure of its own to report (e.g. one still in
+    // `FAILED` that a contended tick already reported); the next tick reports this one.
+    m_startRefused = true;
+  }
   refresh();
   return result;
 }

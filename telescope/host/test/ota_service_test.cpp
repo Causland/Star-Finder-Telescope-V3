@@ -214,6 +214,28 @@ TEST_F(OtaServiceTest, StartRefusedWhileContendedIsReportedByAContendedTick)
   EXPECT_FALSE(service.tick(0, LinkState::CONNECTED));
 }
 
+TEST_F(OtaServiceTest, StartRefusedByTheSessionAfterAnEarlyReportIsReported)
+{
+  // A failure the contended tick already reported leaves the session in `FAILED`.
+  ASSERT_TRUE(service.start(0, 100, HASH).has_value());
+  ASSERT_TRUE(service.connected(0));
+  target.writeOk = false;
+  std::array<std::byte, 10> chunk{};
+  service.data(0, chunk);
+  blockOn("abort");
+  std::thread ota{[&] { service.service(); }};
+  waitBlocked();
+  ASSERT_EQ(promptTick(), std::optional<bool>{true});
+  release();
+  ota.join();
+
+  // A new `BeginUpdate` reaches the uncontended session before the tick returns it to idle.
+  EXPECT_FALSE(service.start(0, 100, HASH).has_value());
+  // The supervisor entered Updating for it; the next tick must make it leave.
+  EXPECT_TRUE(service.tick(0, LinkState::CONNECTED));
+  EXPECT_FALSE(service.tick(0, LinkState::CONNECTED));
+}
+
 TEST_F(OtaServiceTest, RefusedStartIsReportedOnce)
 {
   EXPECT_FALSE(service.start(0, 0, HASH).has_value());

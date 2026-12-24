@@ -32,9 +32,9 @@ inline constexpr uint16_t OTA_PORT{8004};
 ///
 /// A failure is reported by `tick` as true exactly once. A failure the OTA task causes is
 /// reported even by a contended tick; the session's own report of it, from the next
-/// `step`, is then dropped. A start refused because the lock was held is reported by the
-/// next tick, so the supervisor leaves Updating; it shares a report with any session
-/// failure pending at the same tick.
+/// `step`, is then dropped. A refused start (the lock was held, or the session refused) is
+/// reported by the next tick, so the supervisor leaves Updating; it shares a report with
+/// any session failure pending at the same tick.
 class OtaService final : public core::FirmwareUpdateGate
 {
 public:
@@ -50,7 +50,7 @@ public:
   /// @details
   /// Never waits for the OTA task: if it holds the session (a deferred `abort` or
   /// `markValid` writes flash), the update is refused with `OTA_FAILED` and the next
-  /// `tick` reports a failure.
+  /// `tick` reports a failure. Any refusal by the session is reported by the next `tick` too.
   [[nodiscard]] core::RequestResult start(uint64_t nowUs, uint32_t sizeBytes,
                                           const core::Sha256Digest& sha256) override;
 
@@ -100,7 +100,8 @@ private:
   /// A contended tick reported the session's pending failure, so the next `step`'s report
   /// of it is dropped. Touched only by `tick`, which runs on one thread.
   bool m_failureReportedEarly{false};
-  /// `start` was refused because the OTA task held the session; the next tick reports it.
+  /// `start` was refused (the OTA task held the session, or the session refused); the
+  /// next tick reports it.
   /// Touched only by `start` and `tick`, which run on the tick's thread.
   bool m_startRefused{false};
 
