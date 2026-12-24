@@ -135,13 +135,20 @@ It keeps the saved config in a file (`telescope-sim-settings.bin` in the working
 
 ```bash
 build/host/sim/telescope-sim [--settings FILE] [--scenario FILE] [--port TCP_PORT] \
-                             [--telemetry-port UDP_PORT] [--log-port UDP_PORT] [--truth-port UDP_PORT]
+                             [--telemetry-port UDP_PORT] [--log-port UDP_PORT] [--truth-port UDP_PORT] \
+                             [--ota-dir DIR] [--ota-port TCP_PORT]
 python3 tools/link_client.py --host 127.0.0.1 --motion --telemetry 5
 ```
 
 Stop it with Ctrl-C. Telemetry reaches a client on the same machine, WSL included. `--port 0`
 lets the OS pick a free command port; the simulator prints `listening on port N` once it
 listens, `config: SOURCE` for the config it booted with, and `mode NAME` on each mode change.
+
+**Firmware updates.** The OTA image channel listens on TCP port 8004 (`--ota-port`; `0` picks a
+free one, printed as `ota on port N` after `listening on port N`). The received image goes to
+`slot.bin` under `--ota-dir` (default: the settings file's path plus `.ota`). Activating it
+reboots the simulator: it prints `rebooting`, then runs itself again with the same arguments and
+the same command and OTA ports, and starts again from its scenario.
 
 **Scenario file.** `--scenario FILE` changes the simulated hardware from its defaults (without
 it the simulator runs the defaults, `sim::defaultScenario()` in `host/sim/src/scenario.cpp`) and

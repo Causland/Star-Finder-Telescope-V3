@@ -181,6 +181,9 @@ impl SimProcess {
         let mut child = command
             .arg("--port")
             .arg("0")
+            // An ephemeral OTA port, so parallel simulators do not collide on 8004.
+            .arg("--ota-port")
+            .arg("0")
             .arg("--telemetry-port")
             .arg(telemetry_port.to_string())
             .arg("--log-port")

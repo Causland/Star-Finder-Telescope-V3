@@ -16,6 +16,19 @@
 namespace runtime
 {
 
+namespace
+{
+
+#ifdef __linux__
+/// Socket type flag that makes a new socket close-on-exec, so a re-exec'd simulator does
+/// not inherit it. lwIP has no `exec`, so it needs none.
+constexpr int CLOSE_ON_EXEC{SOCK_CLOEXEC};
+#else
+constexpr int CLOSE_ON_EXEC{0};
+#endif
+
+} // namespace
+
 UdpSender::~UdpSender()
 {
   if (m_fd >= 0)
@@ -30,7 +43,7 @@ std::expected<void, int> UdpSender::open()
   {
     return std::unexpected{EISCONN};
   }
-  m_fd = socket(AF_INET, SOCK_DGRAM, 0);
+  m_fd = socket(AF_INET, SOCK_DGRAM | CLOSE_ON_EXEC, 0);
   if (m_fd < 0)
   {
     return std::unexpected{errno};

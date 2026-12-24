@@ -9,6 +9,7 @@ add_executable(sim_tests
   key_value_file_test.cpp
   log_ring_test.cpp
   mount_test.cpp
+  reboot_args_test.cpp
   scenario_runner_test.cpp
   scenario_test.cpp
   sha256_test.cpp

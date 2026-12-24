@@ -13,7 +13,9 @@
 #include "core/log/log_line.hpp"
 #include "core/supervisor/safety_supervisor.hpp"
 #include "core/telemetry/telemetry.hpp"
+#include "runtime/ota_service.hpp"
 #include "sim/clock.hpp"
+#include "sim/file_firmware_target.hpp"
 #include "sim/file_settings_store.hpp"
 #include "sim/gps_stream.hpp"
 #include "sim/hardware.hpp"
@@ -21,6 +23,7 @@
 #include "sim/key_value_file.hpp"
 #include "sim/log_ring.hpp"
 #include "sim/mount.hpp"
+#include "sim/reboot_args.hpp"
 #include "sim/runtime.hpp"
 #include "sim/scenario.hpp"
 #include "sim/scenario_runner.hpp"
@@ -28,6 +31,7 @@
 
 #include <unistd.h>
 
+#include <cerrno>
 #include <charconv>
 #include <csignal>
 #include <cstdint>
@@ -108,13 +112,15 @@ struct Options_t
   sim::RuntimePorts_t ports;                  ///< Where to listen and send.
   uint16_t truthPort{DEFAULT_TRUTH_PORT};     ///< UDP port of the truth channel; 0 disables it.
   std::optional<std::string> scenarioPath;    ///< The scenario file, or none for the defaults.
+  std::optional<std::string> otaDir; ///< The firmware slot's directory, or none for the default.
 };
 
 /// Print the usage line.
 void usage()
 {
   (void)std::fputs("usage: telescope-sim [--settings FILE] [--scenario FILE] [--port TCP_PORT] "
-                   "[--telemetry-port UDP_PORT] [--log-port UDP_PORT] [--truth-port UDP_PORT]\n",
+                   "[--telemetry-port UDP_PORT] [--log-port UDP_PORT] [--truth-port UDP_PORT] "
+                   "[--ota-dir DIR] [--ota-port TCP_PORT]\n",
                    stderr);
 }
 
@@ -157,6 +163,11 @@ std::optional<Options_t> parseOptions(std::span<char*> args)
       options.scenarioPath = value;
       continue;
     }
+    if (name == "--ota-dir")
+    {
+      options.otaDir = value;
+      continue;
+    }
     const std::optional<uint16_t> port{parsePort(value)};
     if (!port)
     {
@@ -179,6 +190,10 @@ std::optional<Options_t> parseOptions(std::span<char*> args)
     else if (name == "--truth-port")
     {
       options.truthPort = *port;
+    }
+    else if (name == "--ota-port")
+    {
+      options.ports.ota = *port;
     }
     else
     {
@@ -236,8 +251,8 @@ const char* modeName(core::Mode mode)
   return "unknown";
 }
 
-/// The simulator's per-tick hooks: no OTA; mode changes are logged, and every tick goes to the
-/// event detector.
+/// The simulator's per-tick hooks: mode changes are logged, and every tick goes to the event
+/// detector. The OTA session is ticked by `sim::Runtime`, so no OTA failure is reported here.
 class SimHooks final : public sim::ControlHooks
 {
 public:
@@ -266,9 +281,33 @@ private:
   core::Mode m_lastMode{core::Mode::HOLD}; ///< Last mode logged; control thread only.
 };
 
+/// Restart the simulator as a reboot does: execute this program again with its own arguments,
+/// the command and OTA ports pinned to the ones bound, so clients reconnect to the same place.
+/// Every socket is close-on-exec; standard input and output stay open and are inherited.
+///
+/// @param[in] argv the program's arguments, the program name first.
+/// @param[in] commandPort the bound command port.
+/// @param[in] otaPort the bound OTA port.
+/// @return only if `execv` fails: 1, after printing why.
+int reboot(std::span<char* const> argv, uint16_t commandPort, uint16_t otaPort)
+{
+  std::vector<std::string> args{sim::rebootArgs(argv, commandPort, otaPort)};
+  std::vector<char*> pointers;
+  pointers.reserve(args.size() + 1);
+  for (std::string& arg : args)
+  {
+    pointers.push_back(arg.data());
+  }
+  pointers.push_back(nullptr);
+  execv("/proc/self/exe", pointers.data());
+  (void)std::fprintf(stderr, "cannot reboot: %s\n", std::strerror(errno));
+  return 1;
+}
+
 } // namespace
 
-/// Build the telescope on simulated hardware and run it until SIGINT or SIGTERM.
+/// Build the telescope on simulated hardware and run it until SIGINT or SIGTERM; restart it on
+/// SIGUSR1, which the runtime raises when a firmware update asks for a reboot.
 int main(int argc, char** argv)
 {
   const std::optional<Options_t> options{
@@ -283,12 +322,13 @@ int main(int argc, char** argv)
     return 2;
   }
 
-  // Block the stop signals before any thread starts, so every thread inherits the mask and
-  // only `sigwait` below receives them.
+  // Block the stop and reboot signals before any thread starts, so every thread inherits the
+  // mask and only `sigwait` below receives them.
   sigset_t stopSignals{};
   sigemptyset(&stopSignals);
   sigaddset(&stopSignals, SIGINT);
   sigaddset(&stopSignals, SIGTERM);
+  sigaddset(&stopSignals, SIGUSR1);
   pthread_sigmask(SIG_BLOCK, &stopSignals, nullptr);
 
   (void)std::printf("telescope-sim %s\n", VERSION);
@@ -309,6 +349,10 @@ int main(int argc, char** argv)
   {
     (void)std::printf("config: %s\n", core::sourceName(config.snapshot().source));
   }
+
+  sim::FileFirmwareTarget firmware{options->otaDir.value_or(options->settingsPath + ".ota"),
+                                   sim::SIM_SLOT_SIZE_BYTES};
+  runtime::OtaService ota{firmware};
 
   sim::Mount mount{scenario->mount};
   sim::SimPwmOutput azPwm{mount, clock, core::AxisId::AZ};
@@ -333,7 +377,8 @@ int main(int argc, char** argv)
                           .elHigh = elHigh,
                           .focusLow = focusLow,
                           .focusHigh = focusHigh,
-                          .imu = imu}};
+                          .imu = imu,
+                          .ota = &ota}};
   sim::LogRing logRing;
   core::TickEventDetector tickEvents;
   core::NetworkEventDetector networkEvents;
@@ -351,6 +396,7 @@ int main(int argc, char** argv)
       telemetry,
       config,
       gps,
+      ota,
       {.forwarder = forwarder, .tickEvents = tickEvents, .networkEvents = networkEvents},
       options->ports};
 
@@ -360,6 +406,7 @@ int main(int argc, char** argv)
     return 1;
   }
   (void)std::printf("listening on port %u\n", static_cast<unsigned>(runtime.commandPort()));
+  (void)std::printf("ota on port %u\n", static_cast<unsigned>(runtime.otaPort()));
 
   std::optional<sim::TruthPublisher> truth;
   if (options->truthPort != 0)
@@ -386,12 +433,22 @@ int main(int argc, char** argv)
 
   int signal{};
   sigwait(&stopSignals, &signal);
-  (void)std::printf("stopping (%s)\n", signal == SIGINT ? "SIGINT" : "SIGTERM");
+  if (signal != SIGUSR1)
+  {
+    (void)std::printf("stopping (%s)\n", signal == SIGINT ? "SIGINT" : "SIGTERM");
+  }
   scenarioRunner.stop();
   if (truth)
   {
     truth->stop();
   }
   runtime.stop();
+  if (signal == SIGUSR1)
+  {
+    (void)std::printf("rebooting\n");
+    (void)std::fflush(stdout);
+    return reboot(std::span{argv, static_cast<std::size_t>(argc)}, runtime.commandPort(),
+                  runtime.otaPort());
+  }
   return 0;
 }

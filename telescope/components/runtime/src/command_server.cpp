@@ -21,6 +21,28 @@ namespace runtime
 namespace
 {
 
+#ifdef __linux__
+/// Socket type flag that makes a new socket close-on-exec, so a re-exec'd simulator does
+/// not inherit it and can bind the same port again. lwIP has no `exec`, so it needs none.
+constexpr int CLOSE_ON_EXEC{SOCK_CLOEXEC};
+#else
+constexpr int CLOSE_ON_EXEC{0};
+#endif
+
+/// Accepts a pending connection, close-on-exec where the platform has `exec`.
+/// @param[in] listenFd the listening socket.
+/// @param[out] peer the client's address.
+/// @param[in,out] len the size of `peer`.
+/// @return the new socket, or -1.
+int acceptCloseOnExec(int listenFd, sockaddr* peer, socklen_t* len)
+{
+#ifdef __linux__
+  return accept4(listenFd, peer, len, CLOSE_ON_EXEC);
+#else
+  return accept(listenFd, peer, len);
+#endif
+}
+
 /// Puts a socket into non-blocking mode.
 /// @return true on success.
 bool setNonBlocking(int fd)
@@ -52,7 +74,7 @@ std::expected<void, int> CommandServer::listen(uint16_t port)
   {
     return std::unexpected{EISCONN};
   }
-  const int fd{socket(AF_INET, SOCK_STREAM, 0)};
+  const int fd{socket(AF_INET, SOCK_STREAM | CLOSE_ON_EXEC, 0)};
   if (fd < 0)
   {
     return std::unexpected{errno};
@@ -115,7 +137,7 @@ bool CommandServer::acceptPending()
   sockaddr_in peer{};
   socklen_t len{sizeof(peer)};
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): BSD sockets API.
-  const int fd{accept(m_listenFd, reinterpret_cast<sockaddr*>(&peer), &len)};
+  const int fd{acceptCloseOnExec(m_listenFd, reinterpret_cast<sockaddr*>(&peer), &len)};
   if (fd < 0)
   {
     return false;

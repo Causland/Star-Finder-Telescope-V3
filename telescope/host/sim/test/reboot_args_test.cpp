@@ -1,0 +1,63 @@
+/// @file
+/// Tests for sim::rebootArgs.
+
+#include "sim/reboot_args.hpp"
+
+#include <gtest/gtest.h>
+
+#include <string>
+#include <vector>
+
+namespace
+{
+
+/// @param[in,out] args the arguments; must outlive the result.
+/// @return pointers to the arguments' characters, as `main` gets them.
+std::vector<char*> argvOf(std::vector<std::string>& args)
+{
+  std::vector<char*> argv;
+  argv.reserve(args.size());
+  for (std::string& arg : args)
+  {
+    argv.push_back(arg.data());
+  }
+  return argv;
+}
+
+TEST(RebootArgs, ReplacesPorts)
+{
+  std::vector<std::string> args{"sim", "--port", "0", "--settings", "s", "--ota-port", "0"};
+  const std::vector<std::string> expected{"sim", "--port",     "8000", "--settings",
+                                          "s",   "--ota-port", "41234"};
+
+  EXPECT_EQ(sim::rebootArgs(argvOf(args), 8000, 41234), expected);
+}
+
+TEST(RebootArgs, AppendsMissingOtaPort)
+{
+  std::vector<std::string> args{"sim", "--port", "0"};
+  const std::vector<std::string> expected{"sim", "--port", "8000", "--ota-port", "8004"};
+
+  EXPECT_EQ(sim::rebootArgs(argvOf(args), 8000, 8004), expected);
+}
+
+TEST(RebootArgs, AppendsBothPortsWhenAbsent)
+{
+  std::vector<std::string> args{"sim", "--settings", "s"};
+  const std::vector<std::string> expected{"sim",  "--settings", "s",   "--port",
+                                          "8000", "--ota-port", "8004"};
+
+  EXPECT_EQ(sim::rebootArgs(argvOf(args), 8000, 8004), expected);
+}
+
+TEST(RebootArgs, LeavesAPortLikeValueOfAnotherOptionAlone)
+{
+  // The first "--port" is the value of --settings, not an option.
+  std::vector<std::string> args{"sim", "--settings", "--port", "--port", "1"};
+  const std::vector<std::string> expected{"sim",  "--settings", "--port", "--port",
+                                          "8000", "--ota-port", "8004"};
+
+  EXPECT_EQ(sim::rebootArgs(argvOf(args), 8000, 8004), expected);
+}
+
+} // namespace

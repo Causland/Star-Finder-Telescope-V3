@@ -1,5 +1,6 @@
 /// @file
-/// The simulator's execution model: the network loop and the control loop on two threads.
+/// The simulator's execution model: the network loop, the control loop and the OTA channel on
+/// three threads.
 
 #pragma once
 
@@ -16,6 +17,8 @@
 #include "runtime/control_runner.hpp"
 #include "runtime/log_publisher.hpp"
 #include "runtime/network_loop.hpp"
+#include "runtime/ota_server.hpp"
+#include "runtime/ota_service.hpp"
 #include "runtime/telemetry_publisher.hpp"
 #include "runtime/udp_sender.hpp"
 #include "sim/bounded_queue.hpp"
@@ -68,6 +71,7 @@ struct RuntimePorts_t
   uint16_t command{runtime::COMMAND_PORT};     ///< TCP port of the command channel; 0 picks one.
   uint16_t telemetry{runtime::TELEMETRY_PORT}; ///< UDP port on the client that gets telemetry.
   uint16_t log{runtime::LOG_PORT};             ///< UDP port that gets log lines; 0 turns them off.
+  uint16_t ota{runtime::OTA_PORT};             ///< TCP port of the OTA image channel; 0 picks one.
 };
 
 /// The log forwarding pieces the runtime drives; all must outlive the runtime.
@@ -78,14 +82,21 @@ struct LogWiring_t
   core::NetworkEventDetector& networkEvents; ///< Filled by the network thread.
 };
 
-/// Runs the command link and the control loop as one thread each: the host counterpart of
-/// `esp32::Runtime`, with the same loops and the same handoffs.
+/// Runs the command link, the control loop and the OTA image channel as one thread each: the
+/// host counterpart of `esp32::Runtime`, with the same loops and the same handoffs.
 ///
 /// The network thread runs `runtime::NetworkLoop`, then steps the GPS, sends telemetry, and
 /// forwards log lines; the
 /// control thread runs the control loop at 100 Hz through `runtime::ControlRunner`. Intents
 /// cross to the control thread in one bounded queue and results of network requests come back
 /// in another; the link state is an atomic; each tick's snapshot crosses under a mutex.
+///
+/// The control thread advances the OTA session with `runtime::OtaService::tick` before each
+/// tick and reports its failure in the tick's inputs; the OTA thread runs `runtime::OtaServer`.
+/// When the session asks for a reboot, the OTA thread waits 200 ms (so the last
+/// telemetry and the client's reply go out) and raises `SIGUSR1` in the process; whoever waits
+/// for that signal restarts the simulator. Only the OTA thread calls the service's calls that
+/// wait behind flash writes.
 class Runtime
 {
 public:
@@ -99,13 +110,16 @@ public:
   /// @param[in] config the config store; its boot-time network values are read here, then it is
   ///            used only by the network thread.
   /// @param[in] gps the GPS; used only by the network thread.
+  /// @param[in] ota the OTA session; ticked by the control thread, fed by the OTA thread, read
+  ///            for telemetry by the network thread.
   /// @param[in] logs the log forwarding pieces; used only by the network thread.
   /// @param[in] ports where to listen and send.
   ///
   /// All references must outlive the runtime.
   Runtime(const Clock& clock, core::ControlLoop& loop, ControlHooks& hooks,
           core::CommandDispatcher& dispatcher, core::Telemetry& telemetry,
-          core::ConfigStore& config, core::Gps& gps, LogWiring_t logs, RuntimePorts_t ports);
+          core::ConfigStore& config, core::Gps& gps, runtime::OtaService& ota, LogWiring_t logs,
+          RuntimePorts_t ports);
   Runtime(const Runtime&) = delete;
   Runtime& operator=(const Runtime&) = delete;
   Runtime(Runtime&&) = delete;
@@ -113,16 +127,20 @@ public:
   /// Stops the threads if they still run.
   ~Runtime();
 
-  /// Listen for the command client, open the UDP socket, and start both threads. Call once.
+  /// Listen for the command and OTA clients, open the UDP socket, tell the dispatcher the OTA
+  /// port, and start the threads. Call once.
   ///
   /// @return nothing, or the `errno` of the failing socket call; no thread starts then.
   [[nodiscard]] std::expected<void, int> start();
 
-  /// Ask both threads to finish their current pass, and wait for them.
+  /// Ask the threads to finish their current pass, and wait for them.
   void stop();
 
   /// @return the TCP port the command channel listens on (0 before `start`).
   [[nodiscard]] uint16_t commandPort() const;
+
+  /// @return the TCP port the OTA channel listens on (0 before `start`).
+  [[nodiscard]] uint16_t otaPort() const;
 
 private:
   /// Results waiting for the network thread; one request is in flight at a time.
@@ -136,6 +154,9 @@ private:
 
   /// The control thread's loop; returns once `m_stopping` is set.
   void runControl();
+
+  /// The OTA thread's loop; returns once `m_stopping` is set or after asking for a reboot.
+  void runOta();
 
   /// Send a telemetry message if one is due.
   ///
@@ -152,6 +173,7 @@ private:
   ControlHooks& m_hooks;                   ///< Tick hooks; control thread only.
   core::CommandDispatcher& m_dispatcher;   ///< Request handling; network thread only.
   core::Gps& m_gps;                        ///< The GPS receiver; network thread only.
+  runtime::OtaService& m_ota;              ///< The OTA session; see the class notes.
   LogWiring_t m_logs;                      ///< Log forwarding; network thread only.
   RuntimePorts_t m_ports;                  ///< Where to listen and send.
   runtime::CommandServer m_server;         ///< Socket shell; network thread only.
@@ -160,10 +182,11 @@ private:
   runtime::TelemetryPublisher m_publisher; ///< Telemetry stream; network thread only.
   runtime::LogPublisher m_logPublisher;    ///< Log stream; network thread only.
   runtime::ControlRunner m_runner;         ///< Feeds intents to the loop; control thread only.
+  runtime::OtaServer m_otaServer;          ///< OTA socket shell; OTA thread only.
   BoundedQueue<core::Intent_t, INTENT_QUEUE_DEPTH> m_intents;         ///< To the control thread.
   BoundedQueue<core::IntentResult_t, RESULT_QUEUE_DEPTH> m_results;   ///< To the network thread.
   std::atomic<core::LinkState> m_link{core::LinkState::DISCONNECTED}; ///< Latest link state.
-  std::atomic<bool> m_stopping; ///< Set by `stop`; both threads return when they see it.
+  std::atomic<bool> m_stopping; ///< Set by `stop`; the threads return when they see it.
 
   std::mutex m_snapshotLock;                                  ///< Guards `m_published`.
   std::optional<core::ControlSnapshot_t> m_published;         ///< Last tick's snapshot.
@@ -171,6 +194,7 @@ private:
 
   std::thread m_networkThread; ///< Runs `runNetwork`.
   std::thread m_controlThread; ///< Runs `runControl`.
+  std::thread m_otaThread;     ///< Runs `runOta`.
 };
 
 } // namespace sim
