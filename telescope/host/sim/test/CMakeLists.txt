@@ -2,6 +2,7 @@
 add_executable(sim_tests
   bounded_queue_test.cpp
   closed_loop_test.cpp
+  file_firmware_target_test.cpp
   file_settings_store_test.cpp
   gps_stream_test.cpp
   imu_test.cpp
@@ -10,6 +11,7 @@ add_executable(sim_tests
   mount_test.cpp
   scenario_runner_test.cpp
   scenario_test.cpp
+  sha256_test.cpp
   sim_command_test.cpp
   truth_publisher_test.cpp)
 target_link_libraries(sim_tests PRIVATE platform_sim GTest::gmock_main)

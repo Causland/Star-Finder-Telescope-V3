@@ -9,6 +9,7 @@ find_package(Threads REQUIRED)
 
 add_library(platform_sim STATIC
   src/clock.cpp
+  src/file_firmware_target.cpp
   src/file_settings_store.cpp
   src/gps_stream.cpp
   src/hardware.cpp
@@ -19,6 +20,7 @@ add_library(platform_sim STATIC
   src/runtime.cpp
   src/scenario.cpp
   src/scenario_runner.cpp
+  src/sha256.cpp
   src/sim_command.cpp
   src/truth_publisher.cpp)
 target_include_directories(platform_sim PUBLIC include)
