@@ -63,7 +63,9 @@ public:
   [[nodiscard]] bool pendingVerify() const override;
 
   /// Cancel the rollback; a failure is logged.
-  void markValid() override;
+  ///
+  /// @copydoc core::FirmwareUpdateTarget::markValid
+  [[nodiscard]] bool markValid() override;
 
 private:
   const esp_partition_t* m_slot; ///< The update slot, or null if the table has none.

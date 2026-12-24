@@ -252,6 +252,30 @@ TEST_F(OtaSessionTest, ConfirmsOnceAfterPendingBoot)
   EXPECT_TRUE(pendingSession.snapshot().confirmed);
 }
 
+TEST_F(OtaSessionTest, FailedConfirmationIsRetried)
+{
+  target.pending = true;
+  target.markValidOk = false;
+  OtaSession pendingSession{target};
+
+  EXPECT_FALSE(pendingSession.step(0, LinkState::CONNECTED));
+  pendingSession.service();
+  EXPECT_FALSE(pendingSession.snapshot().confirmed);
+
+  // Not retried while the same connection lasts, so a lasting failure does not spin.
+  target.markValidOk = true;
+  EXPECT_FALSE(pendingSession.step(1, LinkState::CONNECTED));
+  pendingSession.service();
+  EXPECT_FALSE(pendingSession.snapshot().confirmed);
+
+  // The next connect retries.
+  EXPECT_FALSE(pendingSession.step(2, LinkState::DISCONNECTED));
+  EXPECT_FALSE(pendingSession.step(3, LinkState::CONNECTED));
+  pendingSession.service();
+  EXPECT_TRUE(pendingSession.snapshot().confirmed);
+  EXPECT_THAT(target.calls, ElementsAre("markValid", "markValid"));
+}
+
 TEST_F(OtaSessionTest, NotPendingIsConfirmedAtBoot)
 {
   EXPECT_TRUE(session.snapshot().confirmed);

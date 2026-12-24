@@ -54,10 +54,12 @@ bool OtaSession::step(uint64_t nowUs, LinkState link)
     }
   }
 
-  if (link == LinkState::CONNECTED && !m_confirmed)
+  // Confirm on each connect until confirmed; a failed `markValid` waits for the next one.
+  if (link == LinkState::CONNECTED && m_lastLink != LinkState::CONNECTED && !m_confirmed)
   {
     m_markValidPending = true;
   }
+  m_lastLink = link;
 
   if (m_state == OtaState::FAILED)
   {
@@ -139,9 +141,8 @@ void OtaSession::service()
   }
   if (m_markValidPending)
   {
-    m_target.markValid();
     m_markValidPending = false;
-    m_confirmed = true;
+    m_confirmed = m_target.markValid();
   }
 }
 

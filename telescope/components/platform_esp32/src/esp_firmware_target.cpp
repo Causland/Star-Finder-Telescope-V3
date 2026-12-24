@@ -125,14 +125,15 @@ bool EspFirmwareTarget::pendingVerify() const
          state == ESP_OTA_IMG_PENDING_VERIFY;
 }
 
-void EspFirmwareTarget::markValid()
+bool EspFirmwareTarget::markValid()
 {
   if (const esp_err_t err{esp_ota_mark_app_valid_cancel_rollback()}; err != ESP_OK)
   {
     ESP_LOGE(TAG, "confirm the running image: %s", esp_err_to_name(err));
-    return;
+    return false;
   }
   ESP_LOGI(TAG, "running image confirmed");
+  return true;
 }
 
 } // namespace esp32

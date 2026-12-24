@@ -90,7 +90,7 @@ TEST_F(FileFirmwareTargetTest, PendingSurvivesNewInstance)
 
   sim::FileFirmwareTarget second{m_dir, 1024};
   EXPECT_TRUE(second.pendingVerify());
-  second.markValid();
+  EXPECT_TRUE(second.markValid());
 
   sim::FileFirmwareTarget third{m_dir, 1024};
   EXPECT_FALSE(third.pendingVerify());

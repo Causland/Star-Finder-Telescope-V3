@@ -65,7 +65,9 @@ public:
   [[nodiscard]] virtual bool pendingVerify() const = 0;
 
   /// Confirm the running image so it is not rolled back.
-  virtual void markValid() = 0;
+  ///
+  /// @return true if the running image is confirmed.
+  [[nodiscard]] virtual bool markValid() = 0;
 
 protected:
   ~FirmwareUpdateTarget() = default;

@@ -56,7 +56,9 @@ public:
   [[nodiscard]] bool pendingVerify() const override;
 
   /// Remove the `pending` marker.
-  void markValid() override;
+  ///
+  /// @return true if the marker is gone.
+  [[nodiscard]] bool markValid() override;
 
 private:
   std::filesystem::path m_dir; ///< The directory holding the slot and marker.

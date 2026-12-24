@@ -58,7 +58,11 @@ public:
 
   [[nodiscard]] bool pendingVerify() const override { return pending; }
 
-  void markValid() override { record("markValid"); }
+  [[nodiscard]] bool markValid() override
+  {
+    record("markValid");
+    return markValidOk;
+  }
 
   uint32_t slotSize{1000};                      ///< Value `slotSizeBytes()` returns.
   bool beginOk{true};                           ///< Value `begin()` returns.
@@ -66,6 +70,7 @@ public:
   std::optional<core::Sha256Digest> finishHash; ///< Value `finish()` returns.
   bool activateOk{true};                        ///< Value `activate()` returns.
   bool pending{false};                          ///< Value `pendingVerify()` returns.
+  bool markValidOk{true};                       ///< Value `markValid()` returns.
   std::vector<std::string> calls;               ///< Calls so far, in order.
   std::vector<std::byte> written;               ///< Bytes accepted by `write()`.
   std::function<void(std::string_view)> onCall; ///< Runs first in each logged call.

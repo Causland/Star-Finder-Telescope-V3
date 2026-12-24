@@ -103,6 +103,10 @@ public:
 
   /// Advance the session by one tick. Never calls the target.
   ///
+  /// @details
+  /// When the link becomes connected while the running image is unconfirmed, queues
+  /// `markValid` for `service`; a failed `markValid` is retried on the next connect.
+  ///
   /// @param[in] nowUs telescope clock, in µs.
   /// @param[in] link the link state this tick.
   /// @return true on the one tick that reports a failure; the session then returns to idle.
@@ -148,8 +152,9 @@ private:
   bool m_opened{false};           ///< `begin` succeeded and the slot is not yet aborted.
   bool m_abortPending{false};     ///< `service` must abort the slot.
   bool m_markValidPending{false}; ///< `service` must confirm the running image.
-  bool m_confirmed;               ///< The running image is confirmed valid.
-  bool m_rebootRequested{false};  ///< A verified image was activated.
+  LinkState m_lastLink{LinkState::DISCONNECTED}; ///< The link state at the last `step`.
+  bool m_confirmed;                              ///< The running image is confirmed valid.
+  bool m_rebootRequested{false};                 ///< A verified image was activated.
 };
 
 } // namespace core

@@ -181,7 +181,7 @@ class FirmwareUpdateTarget {
   virtual Status write(std::span<const std::byte> chunk) = 0;
   virtual std::expected<Sha256, Status> finish() = 0;  // validates image, returns its hash
   virtual Status activate() = 0;    // set boot partition; reboot is the caller's next step
-  virtual void markValid() = 0;     // cancel rollback for the running image
+  virtual bool markValid() = 0;     // cancel rollback for the running image; false on failure
   virtual bool pendingVerify() = 0; // running image is new and not yet marked valid
 };
 ```

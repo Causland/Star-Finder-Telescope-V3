@@ -103,11 +103,16 @@ bool FileFirmwareTarget::pendingVerify() const
   return m_pendingVerify;
 }
 
-void FileFirmwareTarget::markValid()
+bool FileFirmwareTarget::markValid()
 {
   std::error_code error;
   std::filesystem::remove(m_dir / "pending", error);
+  if (error)
+  {
+    return false;
+  }
   m_pendingVerify = false;
+  return true;
 }
 
 } // namespace sim

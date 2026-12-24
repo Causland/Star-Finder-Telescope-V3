@@ -91,7 +91,8 @@ the session is back in `Idle`.
   aborted by `service` on the OTA task, not by the tick.
 - **Confirmation:** at boot, if `pendingVerify()` is true, `confirmed` is false.
   The first time `LinkState` becomes `Connected`, `markValid()` is called and
-  `confirmed` becomes true. If the image never gets that far, the next reboot rolls
+  `confirmed` becomes true if it succeeded; a failed `markValid()` is retried the next
+  time the link becomes `Connected`, not on every pass. If the image never gets that far, the next reboot rolls
   back to the previous image.
 - Flash writes happen only in Updating, where all outputs are off.
 
