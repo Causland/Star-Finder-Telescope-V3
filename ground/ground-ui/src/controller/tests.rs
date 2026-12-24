@@ -3785,3 +3785,89 @@ mod focus {
         assert_eq!(degrees, [2.0, 10.0, 45.0]);
     }
 }
+
+mod firmware {
+    use super::pointing::send;
+    use super::*;
+    use ground_core::ota::OtaProgress;
+    use ground_core::test_support::synthetic_image;
+
+    fn write_image(dir: &tempfile::TempDir, name: &str, bytes: &[u8]) -> std::path::PathBuf {
+        let path = dir.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    #[tokio::test]
+    async fn firmware_load_reports_summary_and_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let good = write_image(&dir, "good.bin", &synthetic_image("v1.2.3-test", 4096));
+        let short = write_image(&dir, "short.bin", &[0xE9; 10]);
+        let controller = spawn();
+
+        controller.send(Intent::FirmwareLoad(good.clone()));
+        let snapshot = wait_snapshot(&controller, |s| s.firmware.image.is_some()).await;
+        let image = snapshot.firmware.image.clone().unwrap();
+        assert_eq!(image.version, "v1.2.3-test");
+        assert_eq!(image.project, "telescope");
+        assert_eq!(image.size, 4096);
+        assert_eq!(image.sha256_hex.len(), 64);
+        assert_eq!(snapshot.firmware.load_error, None);
+        assert_eq!(snapshot.firmware.path, good.display().to_string());
+
+        controller.send(Intent::FirmwareLoad(short.clone()));
+        let snapshot = wait_snapshot(&controller, |s| s.firmware.load_error.is_some()).await;
+        assert!(snapshot.firmware.image.is_none());
+        assert_eq!(snapshot.firmware.path, short.display().to_string());
+
+        controller.send(Intent::FirmwareLoad(dir.path().join("missing.bin")));
+        let snapshot = wait_snapshot(&controller, |s| {
+            s.firmware
+                .load_error
+                .as_ref()
+                .is_some_and(|e| e.contains("cannot read"))
+        })
+        .await;
+        assert!(snapshot.firmware.image.is_none());
+    }
+
+    #[tokio::test]
+    async fn firmware_update_runs_and_reports_a_refusal() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_image(&dir, "fw.bin", &synthetic_image("v9", 4096));
+        let (controller, mut fake, port) = connected().await;
+        send(&controller, port, hold(1_000_000)).await;
+        controller.send(Intent::FirmwareLoad(path));
+        wait_snapshot(&controller, |s| s.firmware.image.is_some()).await;
+
+        controller.send(Intent::FirmwareUpdate);
+        assert!(matches!(
+            next(&mut fake).await,
+            request::Command::OtaBegin(_)
+        ));
+        fake.reject(RejectReason::WrongMode).await;
+        let snapshot = wait_snapshot(&controller, |s| {
+            matches!(s.firmware.progress, Some(OtaProgress::Failed(_)))
+        })
+        .await;
+        assert!(matches!(
+            snapshot.firmware.progress,
+            Some(OtaProgress::Failed(ground_core::ota::OtaError::Refused(_)))
+        ));
+    }
+
+    #[tokio::test]
+    async fn firmware_update_without_a_session_does_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_image(&dir, "fw.bin", &synthetic_image("v9", 4096));
+        let controller = spawn();
+        controller.send(Intent::FirmwareLoad(path));
+        wait_snapshot(&controller, |s| s.firmware.image.is_some()).await;
+        controller.send(Intent::FirmwareUpdate);
+        let snapshot = wait_snapshot(&controller, |s| {
+            s.log.iter().any(|e| e.text.contains("firmware"))
+        })
+        .await;
+        assert!(snapshot.firmware.progress.is_none());
+    }
+}

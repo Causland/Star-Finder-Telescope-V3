@@ -94,7 +94,7 @@ impl FirmwareImage {
 }
 
 /// How an update is going, for display.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum OtaProgress {
     Sending {
         sent: usize,
@@ -138,6 +138,27 @@ fn outcome_after_reboot(running: &str, image: &FirmwareImage) -> Result<String, 
         Err(OtaError::RolledBack {
             running: running.to_string(),
         })
+    }
+}
+
+/// A copy for display: a session error is kept as its text (`SessionError::Closed`), since
+/// the session's errors cannot be cloned.
+impl Clone for OtaError {
+    fn clone(&self) -> Self {
+        match self {
+            OtaError::NotInHold => OtaError::NotInHold,
+            OtaError::Refused(reason) => OtaError::Refused(*reason),
+            OtaError::Connect(text) => OtaError::Connect(text.clone()),
+            OtaError::Send(text) => OtaError::Send(text.clone()),
+            OtaError::Telescope(reason) => OtaError::Telescope(*reason),
+            OtaError::Timeout => OtaError::Timeout,
+            OtaError::RolledBack { running } => OtaError::RolledBack {
+                running: running.clone(),
+            },
+            OtaError::Session(error) => OtaError::Session(SessionError::Closed {
+                reason: error.to_string(),
+            }),
+        }
     }
 }
 

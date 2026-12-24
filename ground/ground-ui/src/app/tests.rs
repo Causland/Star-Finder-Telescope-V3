@@ -2,14 +2,15 @@
 //! the intents it returns are collected.
 
 use super::config::ConfigState;
+use super::firmware::{self, FirmwareState};
 use super::log::LogState;
 use super::{
     EXIT_MARGIN, GroundApp, HeaderState, MotionState, config, header, log, log_color, motion,
     overview, pointing, stop_wins, telemetry,
 };
 use crate::controller::{
-    ConnectionView, ControllerHandle, Counters, Dir, FocusDir, FocusView, Intent, JogMode,
-    LogEntry, LogKind, OrientationView, PointingView, Snapshot, StepSize, TargetRow,
+    ConnectionView, ControllerHandle, Counters, Dir, FocusDir, FocusView, ImageSummary, Intent,
+    JogMode, LogEntry, LogKind, OrientationView, PointingView, Snapshot, StepSize, TargetRow,
     TelescopeLevel,
 };
 use eframe::egui;
@@ -17,8 +18,9 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use ephemeris::{Body, Target};
 use ground_core::config_fields::{Kind, Value, fields, partial_config};
+use ground_core::ota::{OtaError, OtaProgress};
 use starfinder_proto::{
-    AxisState, FaultReason, GpsFix, ImuState, LinkStats, Mode, SystemState, Telemetry,
+    AxisState, FaultReason, GpsFix, ImuState, LinkStats, Mode, OtaFailure, SystemState, Telemetry,
     TrajectoryState, Vec3, fault_reason,
 };
 use std::sync::Arc;
@@ -1816,4 +1818,128 @@ fn a_stop_frame_drops_focus_nudges() {
     );
     // The step choice still goes, like the other settings.
     assert!(kept.iter().any(|i| matches!(i, Intent::FocusStep(_))));
+}
+
+fn firmware_harness(snapshot: Snapshot) -> Harness<'static, Collected<FirmwareState>> {
+    Harness::builder()
+        .with_size([1000.0, 600.0])
+        .build_ui_state(
+            move |ui, collected: &mut Collected<FirmwareState>| {
+                let intents = firmware::show(ui, &snapshot, &mut collected.state);
+                collected.intents.extend(intents);
+            },
+            Collected::new(FirmwareState::default()),
+        )
+}
+
+fn firmware_snapshot(mode: Mode, with_image: bool, progress: Option<OtaProgress>) -> Snapshot {
+    let mut telemetry = full_telemetry();
+    telemetry.set_mode(mode);
+    let mut snapshot = connected(Some(telemetry));
+    if with_image {
+        snapshot.firmware.image = Some(ImageSummary {
+            version: "v1.4.0-13-gdef5678".into(),
+            project: "telescope".into(),
+            size: 1_213_456,
+            sha256_hex: "3f9a".repeat(16),
+        });
+    }
+    snapshot.firmware.progress = progress;
+    snapshot
+}
+
+fn update_disabled(harness: &Harness<'_, Collected<FirmwareState>>) -> bool {
+    harness
+        .get_by_label("Update")
+        .accesskit_node()
+        .is_disabled()
+}
+
+#[test]
+fn firmware_update_disabled_outside_hold() {
+    let harness = firmware_harness(firmware_snapshot(Mode::Manual, true, None));
+    assert!(update_disabled(&harness));
+    let harness = firmware_harness(firmware_snapshot(Mode::Hold, false, None));
+    assert!(update_disabled(&harness));
+    let running = Some(OtaProgress::Sending {
+        sent: 10,
+        total: 100,
+    });
+    let harness = firmware_harness(firmware_snapshot(Mode::Hold, true, running));
+    assert!(update_disabled(&harness));
+    let mut disconnected = firmware_snapshot(Mode::Hold, true, None);
+    disconnected.connection = ConnectionView::Disconnected;
+    let harness = firmware_harness(disconnected);
+    assert!(update_disabled(&harness));
+}
+
+#[test]
+fn firmware_update_enabled_in_hold_sends_the_intent() {
+    let mut harness = firmware_harness(firmware_snapshot(Mode::Hold, true, None));
+    assert!(!update_disabled(&harness));
+    harness.get_by_label("Update").click();
+    harness.run();
+    assert!(
+        harness
+            .state()
+            .intents
+            .iter()
+            .any(|i| matches!(i, Intent::FirmwareUpdate))
+    );
+}
+
+#[test]
+fn firmware_reload_sends_the_typed_path() {
+    let mut harness = firmware_harness(firmware_snapshot(Mode::Hold, false, None));
+    harness.state_mut().state.path = "/tmp/telescope.bin".into();
+    harness.run();
+    harness.get_by_label("Reload").click();
+    harness.run();
+    assert!(harness.state().intents.iter().any(
+        |i| matches!(i, Intent::FirmwareLoad(p) if p == std::path::Path::new("/tmp/telescope.bin"))
+    ));
+}
+
+#[test]
+fn firmware_page_shows_failure_text() {
+    let failed = OtaProgress::Failed(OtaError::Telescope(OtaFailure::Hash));
+    let harness = firmware_harness(firmware_snapshot(Mode::Hold, true, Some(failed)));
+    harness.get_by_label_contains("hash mismatch (telescope back in Hold)");
+    let rolled = OtaProgress::Failed(OtaError::RolledBack {
+        running: "v0.9".into(),
+    });
+    let harness = firmware_harness(firmware_snapshot(Mode::Hold, true, Some(rolled)));
+    harness.get_by_label_contains("rolled back: telescope still runs v0.9");
+}
+
+#[test]
+fn firmware_page_shows_image_running_version_and_progress() {
+    let sending = OtaProgress::Sending {
+        sent: 600_000,
+        total: 1_200_000,
+    };
+    let harness = firmware_harness(firmware_snapshot(Mode::Hold, true, Some(sending)));
+    harness.get_by_label_contains("fw-1.2.3");
+    harness.get_by_label_contains("v1.4.0-13-gdef5678");
+    harness.get_by_label_contains("1213456 bytes");
+    harness.get_by_label_contains("50 %");
+    let done = OtaProgress::Done {
+        version: "v1.4.0-13-gdef5678".into(),
+    };
+    let harness = firmware_harness(firmware_snapshot(Mode::Hold, true, Some(done)));
+    harness.get_by_label_contains("Reconnected, running v1.4.0-13-gdef5678");
+    let harness = firmware_harness(firmware_snapshot(
+        Mode::Hold,
+        true,
+        Some(OtaProgress::Rebooting),
+    ));
+    harness.get_by_label_contains("Rebooting");
+}
+
+#[test]
+fn firmware_page_shows_a_load_error() {
+    let mut snapshot = firmware_snapshot(Mode::Hold, false, None);
+    snapshot.firmware.load_error = Some("not an ESP32 app image".into());
+    let harness = firmware_harness(snapshot);
+    harness.get_by_label_contains("not an ESP32 app image");
 }

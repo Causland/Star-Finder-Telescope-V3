@@ -4,6 +4,7 @@
 
 mod config;
 mod connection;
+mod firmware;
 mod focus;
 mod jog;
 mod logs;
@@ -17,6 +18,8 @@ mod track;
 use self::config::{ConfigEvent, ConfigState};
 pub use self::config::{ConfigFile, ConfigOp, ConfigView};
 use self::connection::StopEvent;
+use self::firmware::{FirmwareState, next_progress};
+pub use self::firmware::{FirmwareView, ImageSummary};
 pub use self::focus::{FocusDir, FocusView, StepSize};
 use self::focus::{FocusEvent, FocusState};
 use self::jog::Jog;
@@ -177,6 +180,10 @@ pub enum Intent {
     },
     /// Pick the step the focus keys and buttons use.
     FocusStep(StepSize),
+    /// Read and check the firmware image at this path (again, after a rebuild).
+    FirmwareLoad(std::path::PathBuf),
+    /// Send the loaded image to the telescope.
+    FirmwareUpdate,
     /// For tests: take this orientation, limits and sync as if Orient had run.
     #[cfg(test)]
     TestPointing {
@@ -220,6 +227,7 @@ pub struct Snapshot {
     pub log: LogView,
     pub config: ConfigView,
     pub focus: FocusView,
+    pub firmware: FirmwareView,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -417,6 +425,9 @@ struct Controller {
     focus: FocusState,
     focus_events: mpsc::UnboundedSender<(u64, FocusEvent)>,
     focus_events_rx: mpsc::UnboundedReceiver<(u64, FocusEvent)>,
+
+    /// The firmware image and the update in progress.
+    firmware: FirmwareState,
 }
 
 impl Controller {
@@ -473,6 +484,7 @@ impl Controller {
             focus: FocusState::default(),
             focus_events,
             focus_events_rx,
+            firmware: FirmwareState::default(),
         }
     }
 
@@ -527,6 +539,9 @@ impl Controller {
                 }
                 Some((session_id, event)) = self.focus_events_rx.recv() => {
                     self.focus_event(session_id, event);
+                }
+                progress = next_progress(&mut self.firmware.updates), if self.firmware.updates.is_some() => {
+                    self.firmware_progress(progress);
                 }
                 _ = targets.tick() => self.refresh_targets(),
                 alive = track::status_changed(&mut self.track), if self.track_started() => {
@@ -586,6 +601,8 @@ impl Controller {
             Intent::ConfigListFiles => self.config_list_files(),
             Intent::FocusNudge { dir, step } => self.focus_nudge(dir, step),
             Intent::FocusStep(step) => self.focus_step(step),
+            Intent::FirmwareLoad(path) => self.firmware_load(&path),
+            Intent::FirmwareUpdate => self.firmware_update(),
             #[cfg(test)]
             Intent::TestPointing {
                 oriented,
@@ -611,6 +628,7 @@ impl Controller {
             log: self.log_view(),
             config: self.telescope_config.view(),
             focus: self.focus_view(),
+            firmware: self.firmware_view(),
         };
         self.snapshot.send_replace(Arc::new(snapshot));
         let repaint = self.repaint.lock().unwrap().clone();

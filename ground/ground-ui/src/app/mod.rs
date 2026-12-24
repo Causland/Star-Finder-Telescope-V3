@@ -3,6 +3,7 @@
 //! the egui thread.
 
 pub mod config;
+pub mod firmware;
 pub mod header;
 pub mod log;
 pub mod motion;
@@ -14,6 +15,7 @@ pub mod telemetry;
 mod tests;
 
 pub use self::config::ConfigState;
+pub use self::firmware::FirmwareState;
 pub use self::header::HeaderState;
 pub use self::log::LogState;
 pub use self::motion::MotionState;
@@ -29,6 +31,7 @@ use tokio::sync::{oneshot, watch};
 
 const TELESCOPE_KEY: &str = "telescope_addr";
 const TELEMETRY_KEY: &str = "telemetry_addr";
+const FIRMWARE_KEY: &str = "firmware_image";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Page {
@@ -38,17 +41,19 @@ pub enum Page {
     Motion,
     Telemetry,
     Config,
+    Firmware,
     Log,
 }
 
 impl Page {
     /// The pages in the tab bar.
-    const TABS: [Page; 6] = [
+    const TABS: [Page; 7] = [
         Page::Overview,
         Page::Pointing,
         Page::Motion,
         Page::Telemetry,
         Page::Config,
+        Page::Firmware,
         Page::Log,
     ];
 
@@ -59,6 +64,7 @@ impl Page {
             Page::Motion => "Motion",
             Page::Telemetry => "Telemetry",
             Page::Config => "Config",
+            Page::Firmware => "Firmware",
             Page::Log => "Log",
         }
     }
@@ -82,6 +88,7 @@ pub struct GroundApp {
     motion: MotionState,
     log: LogState,
     config: ConfigState,
+    firmware: FirmwareState,
     /// The Targets panel's star name filter.
     star_filter: String,
     focused: bool,
@@ -110,6 +117,13 @@ impl GroundApp {
                 header.telemetry = telemetry;
             }
         }
+        let mut firmware = FirmwareState::default();
+        if let Some(path) = cc.storage.and_then(|s| s.get_string(FIRMWARE_KEY))
+            && !path.trim().is_empty()
+        {
+            handle.send(Intent::FirmwareLoad(path.trim().into()));
+            firmware.path = path;
+        }
         GroundApp {
             snapshot: handle.snapshot(),
             handle,
@@ -118,6 +132,7 @@ impl GroundApp {
             motion: MotionState::default(),
             log: LogState::default(),
             config: ConfigState::default(),
+            firmware,
             star_filter: String::new(),
             focused: true,
             exit_stop_wait,
@@ -195,6 +210,7 @@ impl eframe::App for GroundApp {
             Page::Motion => intents.extend(motion::show(ui, &snapshot, &mut self.motion)),
             Page::Telemetry => telemetry::show(ui, &snapshot),
             Page::Config => intents.extend(config::show(ui, &snapshot, &mut self.config)),
+            Page::Firmware => intents.extend(firmware::show(ui, &snapshot, &mut self.firmware)),
             Page::Log => intents.extend(log::show(ui, &snapshot, &mut self.log)),
         });
 
@@ -217,6 +233,7 @@ impl eframe::App for GroundApp {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         storage.set_string(TELESCOPE_KEY, self.header.telescope.clone());
         storage.set_string(TELEMETRY_KEY, self.header.telemetry.clone());
+        storage.set_string(FIRMWARE_KEY, self.firmware.path.clone());
     }
 }
 

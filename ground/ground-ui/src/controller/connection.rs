@@ -314,6 +314,7 @@ impl Controller {
         self.logs = None;
         self.session = None;
         self.focus_session_closed();
+        self.firmware_session_closed();
         self.track_link_closed();
     }
 
@@ -547,6 +548,7 @@ impl Controller {
         }
         // Before the motion task goes: Stop's focus stop would take its end as a later move.
         self.focus_session_closed();
+        self.firmware_session_closed();
         self.cancel_motion();
         self.session_state = None;
         self.samples = None;
