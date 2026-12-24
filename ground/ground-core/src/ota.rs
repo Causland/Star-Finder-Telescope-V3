@@ -122,8 +122,23 @@ pub enum OtaError {
     Telescope(OtaFailure),
     #[error("the telescope did not report an outcome in time")]
     Timeout,
+    #[error("the telescope rebooted into {running}, not the new image: it rolled back")]
+    RolledBack { running: String },
     #[error("{0}")]
     Session(SessionError),
+}
+
+/// The outcome of a reboot that came back confirmed. A confirmed old image after a rollback
+/// looks the same as a confirmed new one, so the running version decides. Flashing the same
+/// version again cannot be told from a rollback and counts as success.
+fn outcome_after_reboot(running: &str, image: &FirmwareImage) -> Result<String, OtaError> {
+    if running == image.version {
+        Ok(running.to_string())
+    } else {
+        Err(OtaError::RolledBack {
+            running: running.to_string(),
+        })
+    }
 }
 
 impl From<SessionError> for OtaError {
@@ -138,7 +153,8 @@ impl From<SessionError> for OtaError {
 /// Updates the telescope's firmware and returns the version it runs afterwards.
 ///
 /// `telescope` is the session's command address: the OTA connection goes to its IP and the
-/// port from the `OtaBegin` reply. Progress is published on `progress`; the final state
+/// port from the `OtaBegin` reply. A reboot that comes back confirmed but running another
+/// version than `image` is `RolledBack`; a same-version reflash counts as success. Progress is published on `progress`; the final state
 /// (`Done` or `Failed`) is published before returning.
 pub async fn update(
     session: &Session,
@@ -158,6 +174,9 @@ pub async fn update(
             OtaError::Send(text) => OtaError::Send(text.clone()),
             OtaError::Telescope(reason) => OtaError::Telescope(*reason),
             OtaError::Timeout => OtaError::Timeout,
+            OtaError::RolledBack { running } => OtaError::RolledBack {
+                running: running.clone(),
+            },
             OtaError::Session(error) => OtaError::Session(SessionError::Closed {
                 reason: error.to_string(),
             }),
@@ -232,6 +251,7 @@ async fn run(
         // The telescope closes the connection when it gives up; its telemetry says why.
         let outcome = wait_outcome(
             session,
+            image,
             reconnects,
             accepted_at_us,
             Instant::now() + FAILURE_REASON_GRACE,
@@ -245,6 +265,7 @@ async fn run(
     progress.send_replace(OtaProgress::Rebooting);
     wait_outcome(
         session,
+        image,
         reconnects,
         accepted_at_us,
         Instant::now() + OTA_OUTCOME_TIMEOUT,
@@ -257,6 +278,7 @@ async fn run(
 /// on the failure path, so an earlier update's failure does not count.
 async fn wait_outcome(
     session: &Session,
+    image: &FirmwareImage,
     reconnects: u32,
     accepted_at_us: u64,
     deadline: Instant,
@@ -271,7 +293,7 @@ async fn wait_outcome(
                     if state.last_reconnect.is_some_and(|r| r.rebooted)
                         && system.is_some_and(|s| s.ota_confirmed)
                     {
-                        return Ok(state.hello.firmware_version.clone());
+                        return outcome_after_reboot(&state.hello.firmware_version, image);
                     }
                 } else if telemetry.mode() == Mode::Hold
                     && telemetry.telescope_time_us >= accepted_at_us
@@ -333,6 +355,17 @@ mod tests {
     fn load_reports_a_missing_file() {
         let error = FirmwareImage::load(Path::new("/nonexistent/telescope.bin")).unwrap_err();
         assert!(matches!(error, ImageError::Io(_)), "{error:?}");
+    }
+
+    #[test]
+    fn reboot_outcome_detects_a_rollback() {
+        let image = parse(synthetic_image("v2", 4096)).unwrap();
+        assert_eq!(outcome_after_reboot("v2", &image).unwrap(), "v2");
+        let error = outcome_after_reboot("v1", &image).unwrap_err();
+        assert!(
+            matches!(&error, OtaError::RolledBack { running } if running == "v1"),
+            "{error:?}"
+        );
     }
 
     #[tokio::test]
