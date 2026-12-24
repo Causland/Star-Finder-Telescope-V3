@@ -184,6 +184,14 @@ TEST_F(OtaSessionTest, InactivityTimesOut)
   EXPECT_EQ(session.snapshot().lastFailure, OtaFailure::TIMEOUT);
 }
 
+TEST_F(OtaSessionTest, StepWithEarlierTimeThanLastDataDoesNotTimeOut)
+{
+  startAndConnect(10);
+  feed(10, 4);
+  EXPECT_FALSE(session.step(5, LinkState::CONNECTED));
+  EXPECT_EQ(session.snapshot().state, OtaState::RECEIVING);
+}
+
 TEST_F(OtaSessionTest, LinkLossFails)
 {
   startAndConnect(10);

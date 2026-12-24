@@ -41,7 +41,9 @@ bool OtaSession::step(uint64_t nowUs, LinkState link)
 {
   if (m_state == OtaState::RECEIVING)
   {
-    if (nowUs - m_lastDataUs > OTA_INACTIVITY_TIMEOUT_US)
+    // The OTA task may stamp data after the tick sampled `nowUs`; an earlier `nowUs` is not a
+    // timeout.
+    if (nowUs > m_lastDataUs && nowUs - m_lastDataUs > OTA_INACTIVITY_TIMEOUT_US)
     {
       fail(OtaFailure::TIMEOUT);
     }
