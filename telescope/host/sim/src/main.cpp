@@ -13,6 +13,7 @@
 #include "core/log/log_line.hpp"
 #include "core/supervisor/safety_supervisor.hpp"
 #include "core/telemetry/telemetry.hpp"
+#include "runtime/camera_runner.hpp"
 #include "runtime/ota_service.hpp"
 #include "sim/clock.hpp"
 #include "sim/file_firmware_target.hpp"
@@ -27,6 +28,7 @@
 #include "sim/runtime.hpp"
 #include "sim/scenario.hpp"
 #include "sim/scenario_runner.hpp"
+#include "sim/sim_camera.hpp"
 #include "sim/truth_publisher.hpp"
 
 #include <unistd.h>
@@ -120,7 +122,8 @@ void usage()
 {
   (void)std::fputs("usage: telescope-sim [--settings FILE] [--scenario FILE] [--port TCP_PORT] "
                    "[--telemetry-port UDP_PORT] [--log-port UDP_PORT] [--truth-port UDP_PORT] "
-                   "[--ota-dir DIR] [--ota-port TCP_PORT]\n",
+                   "[--ota-dir DIR] [--ota-port TCP_PORT] [--capture-port TCP_PORT] "
+                   "[--live-view-port UDP_PORT]\n",
                    stderr);
 }
 
@@ -194,6 +197,14 @@ std::optional<Options_t> parseOptions(std::span<char*> args)
     else if (name == "--ota-port")
     {
       options.ports.ota = *port;
+    }
+    else if (name == "--capture-port")
+    {
+      options.ports.capture = *port;
+    }
+    else if (name == "--live-view-port")
+    {
+      options.ports.liveView = *port;
     }
     else
     {
@@ -282,16 +293,19 @@ private:
 };
 
 /// Restart the simulator as a reboot does: execute this program again with its own arguments,
-/// the command and OTA ports pinned to the ones bound, so clients reconnect to the same place.
+/// the command, OTA and capture ports pinned to the ones bound, so clients reconnect to the same
+/// place.
 /// Every socket is close-on-exec; standard input and output stay open and are inherited.
 ///
 /// @param[in] argv the program's arguments, the program name first.
 /// @param[in] commandPort the bound command port.
 /// @param[in] otaPort the bound OTA port.
+/// @param[in] capturePort the bound capture port.
 /// @return only if `execv` fails: 1, after printing why.
-int reboot(std::span<char* const> argv, uint16_t commandPort, uint16_t otaPort)
+int reboot(std::span<char* const> argv, uint16_t commandPort, uint16_t otaPort,
+           uint16_t capturePort)
 {
-  std::vector<std::string> args{sim::rebootArgs(argv, commandPort, otaPort)};
+  std::vector<std::string> args{sim::rebootArgs(argv, commandPort, otaPort, capturePort)};
   std::vector<char*> pointers;
   pointers.reserve(args.size() + 1);
   for (std::string& arg : args)
@@ -387,7 +401,9 @@ int main(int argc, char** argv)
   networkEvents.bootConfig(clock.nowUs(), config.snapshot());
   SimHooks hooks{tickEvents};
   core::Telemetry telemetry{VERSION, config.current().network.telemetryRateHz};
-  core::CommandDispatcher dispatcher{VERSION, telemetry, config, nullptr};
+  sim::SimCamera camera;
+  runtime::CameraRunner cameraRunner{camera};
+  core::CommandDispatcher dispatcher{VERSION, telemetry, config, &cameraRunner};
   sim::Runtime runtime{
       clock,
       loop,
@@ -398,6 +414,7 @@ int main(int argc, char** argv)
       gps,
       ota,
       {.forwarder = forwarder, .tickEvents = tickEvents, .networkEvents = networkEvents},
+      cameraRunner,
       options->ports};
 
   if (const std::expected<void, int> started{runtime.start()}; !started)
@@ -407,6 +424,7 @@ int main(int argc, char** argv)
   }
   (void)std::printf("listening on port %u\n", static_cast<unsigned>(runtime.commandPort()));
   (void)std::printf("ota on port %u\n", static_cast<unsigned>(runtime.otaPort()));
+  (void)std::printf("capture on port %u\n", static_cast<unsigned>(runtime.capturePort()));
 
   std::optional<sim::TruthPublisher> truth;
   if (options->truthPort != 0)
@@ -448,7 +466,7 @@ int main(int argc, char** argv)
     (void)std::printf("rebooting\n");
     (void)std::fflush(stdout);
     return reboot(std::span{argv, static_cast<std::size_t>(argc)}, runtime.commandPort(),
-                  runtime.otaPort());
+                  runtime.otaPort(), runtime.capturePort());
   }
   return 0;
 }

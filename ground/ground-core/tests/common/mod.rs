@@ -28,6 +28,9 @@ pub struct SimOptions {
     /// Send log lines to this port at the session's address (`--log-port`); none turns
     /// them off, so a test that does not read logs never sends to the real port 8002.
     pub log_port: Option<u16>,
+    /// Send live view to this port at the session's address (`--live-view-port`); none
+    /// turns it off, so a test that does not read live view never sends to the real port 8005.
+    pub live_view_port: Option<u16>,
 }
 
 /// One truth datagram (`telescope/host/sim/include/sim/truth_publisher.hpp`).
@@ -119,6 +122,7 @@ impl Drop for TruthReader {
 /// A running simulator on free ports; killed when dropped.
 pub struct SimProcess {
     pub command: SocketAddr,
+    capture_port: u16,
     child: Child,
     _files: tempfile::TempDir,
     truth: TruthReader,
@@ -184,6 +188,11 @@ impl SimProcess {
             // An ephemeral OTA port, so parallel simulators do not collide on 8004.
             .arg("--ota-port")
             .arg("0")
+            // Likewise for the capture port and 8006; the simulator prints the one it bound.
+            .arg("--capture-port")
+            .arg("0")
+            .arg("--live-view-port")
+            .arg(options.live_view_port.unwrap_or(0).to_string())
             .arg("--telemetry-port")
             .arg(telemetry_port.to_string())
             .arg("--log-port")
@@ -201,28 +210,42 @@ impl SimProcess {
         // Drain stdout for the simulator's whole life, so a full pipe never blocks it.
         let stdout = child.stdout.take().unwrap();
         let (port_tx, port_rx) = mpsc::channel();
+        let (capture_tx, capture_rx) = mpsc::channel();
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines() {
                 let Ok(line) = line else { break };
                 if let Some(port) = line.strip_prefix("listening on port ") {
                     let _ = port_tx.send(port.trim().parse::<u16>().unwrap());
+                } else if let Some(port) = line.strip_prefix("capture on port ") {
+                    let _ = capture_tx.send(port.trim().parse::<u16>().unwrap());
                 }
             }
         });
-        let port = match port_rx.recv_timeout(Duration::from_secs(10)) {
-            Ok(port) => port,
+        // The capture port is printed right after the command port.
+        let ports = port_rx
+            .recv_timeout(Duration::from_secs(10))
+            .and_then(|port| Ok((port, capture_rx.recv_timeout(Duration::from_secs(10))?)));
+        let (port, capture_port) = match ports {
+            Ok(ports) => ports,
             Err(_) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                panic!("telescope-sim did not report its port within 10 s");
+                panic!("telescope-sim did not report its ports within 10 s");
             }
         };
         SimProcess {
             command: SocketAddr::from(([127, 0, 0, 1], port)),
+            capture_port,
             child,
             _files: files,
             truth: TruthReader::start(truth),
         }
+    }
+
+    /// The TCP port the simulator's capture channel listens on, as it printed it.
+    #[allow(dead_code)] // Only the camera tests use it.
+    pub fn capture_port(&self) -> u16 {
+        self.capture_port
     }
 
     /// The latest truth datagram, if one has arrived; does not wait.

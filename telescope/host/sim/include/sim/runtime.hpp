@@ -1,6 +1,6 @@
 /// @file
-/// The simulator's execution model: the network loop, the control loop and the OTA channel on
-/// three threads.
+/// The simulator's execution model: the network loop, the control loop, the OTA channel and the
+/// camera on four threads.
 
 #pragma once
 
@@ -13,6 +13,8 @@
 #include "core/log/log_forwarder.hpp"
 #include "core/reject_reason.hpp"
 #include "core/telemetry/telemetry.hpp"
+#include "runtime/camera_runner.hpp"
+#include "runtime/capture_server.hpp"
 #include "runtime/command_server.hpp"
 #include "runtime/control_runner.hpp"
 #include "runtime/log_publisher.hpp"
@@ -72,6 +74,9 @@ struct RuntimePorts_t
   uint16_t telemetry{runtime::TELEMETRY_PORT}; ///< UDP port on the client that gets telemetry.
   uint16_t log{runtime::LOG_PORT};             ///< UDP port that gets log lines; 0 turns them off.
   uint16_t ota{runtime::OTA_PORT};             ///< TCP port of the OTA image channel; 0 picks one.
+  uint16_t capture{runtime::CAPTURE_PORT};     ///< TCP port of the capture channel; 0 picks one.
+  uint16_t liveView{runtime::LIVE_VIEW_PORT};  ///< UDP port on the client that gets live view; 0
+                                               ///< turns it off.
 };
 
 /// The log forwarding pieces the runtime drives; all must outlive the runtime.
@@ -82,8 +87,8 @@ struct LogWiring_t
   core::NetworkEventDetector& networkEvents; ///< Filled by the network thread.
 };
 
-/// Runs the command link, the control loop and the OTA image channel as one thread each: the
-/// host counterpart of `esp32::Runtime`, with the same loops and the same handoffs.
+/// Runs the command link, the control loop, the OTA image channel and the camera as one thread
+/// each: the host counterpart of `esp32::Runtime`, with the same loops and the same handoffs.
 ///
 /// The network thread runs `runtime::NetworkLoop`, then steps the GPS, sends telemetry, and
 /// forwards log lines; the
@@ -97,6 +102,11 @@ struct LogWiring_t
 /// telemetry and the client's reply go out) and raises `SIGUSR1` in the process; whoever waits
 /// for that signal restarts the simulator. Only the OTA thread calls the service's calls that
 /// wait behind flash writes.
+///
+/// The camera thread steps `runtime::CameraRunner` with the supervisor's Updating flag (an
+/// atomic the control thread sets after each tick) and `runtime::CaptureServer` as its link.
+/// Live view goes from a UDP socket of its own to the command client's address, which the
+/// network thread hands to the capture server on every pass.
 class Runtime
 {
 public:
@@ -113,13 +123,15 @@ public:
   /// @param[in] ota the OTA session; ticked by the control thread, fed by the OTA thread, read
   ///            for telemetry by the network thread.
   /// @param[in] logs the log forwarding pieces; used only by the network thread.
+  /// @param[in] camera the camera; stepped by the camera thread, its snapshot read for
+  ///            telemetry by the network thread.
   /// @param[in] ports where to listen and send.
   ///
   /// All references must outlive the runtime.
   Runtime(const Clock& clock, core::ControlLoop& loop, ControlHooks& hooks,
           core::CommandDispatcher& dispatcher, core::Telemetry& telemetry,
           core::ConfigStore& config, core::Gps& gps, runtime::OtaService& ota, LogWiring_t logs,
-          RuntimePorts_t ports);
+          runtime::CameraRunner& camera, RuntimePorts_t ports);
   Runtime(const Runtime&) = delete;
   Runtime& operator=(const Runtime&) = delete;
   Runtime(Runtime&&) = delete;
@@ -127,8 +139,8 @@ public:
   /// Stops the threads if they still run.
   ~Runtime();
 
-  /// Listen for the command and OTA clients, open the UDP socket, tell the dispatcher the OTA
-  /// port, and start the threads. Call once.
+  /// Listen for the command, OTA and capture clients, open the UDP sockets, tell the dispatcher
+  /// the OTA port and the camera the capture port, and start the threads. Call once.
   ///
   /// @return nothing, or the `errno` of the failing socket call; no thread starts then.
   [[nodiscard]] std::expected<void, int> start();
@@ -141,6 +153,9 @@ public:
 
   /// @return the TCP port the OTA channel listens on (0 before `start`).
   [[nodiscard]] uint16_t otaPort() const;
+
+  /// @return the TCP port the capture channel listens on (0 before `start`).
+  [[nodiscard]] uint16_t capturePort() const;
 
 private:
   /// Results waiting for the network thread; one request is in flight at a time.
@@ -157,6 +172,9 @@ private:
 
   /// The OTA thread's loop; returns once `m_stopping` is set or after asking for a reboot.
   void runOta();
+
+  /// The camera thread's loop; returns once `m_stopping` is set.
+  void runCamera();
 
   /// Send a telemetry message if one is due.
   ///
@@ -183,10 +201,15 @@ private:
   runtime::LogPublisher m_logPublisher;    ///< Log stream; network thread only.
   runtime::ControlRunner m_runner;         ///< Feeds intents to the loop; control thread only.
   runtime::OtaServer m_otaServer;          ///< OTA socket shell; OTA thread only.
+  runtime::CameraRunner& m_camera;         ///< The camera; see the class notes.
+  runtime::UdpSender m_liveViewSender;     ///< Live-view socket; camera thread only.
+  runtime::CaptureServer m_captureServer;  ///< Camera socket shell; camera thread, but for
+                                           ///< `setLiveViewAddress` from the network thread.
   BoundedQueue<core::Intent_t, INTENT_QUEUE_DEPTH> m_intents;         ///< To the control thread.
   BoundedQueue<core::IntentResult_t, RESULT_QUEUE_DEPTH> m_results;   ///< To the network thread.
   std::atomic<core::LinkState> m_link{core::LinkState::DISCONNECTED}; ///< Latest link state.
-  std::atomic<bool> m_stopping; ///< Set by `stop`; the threads return when they see it.
+  std::atomic<bool> m_updating{false}; ///< The last tick's mode was Updating; for the camera.
+  std::atomic<bool> m_stopping;        ///< Set by `stop`; the threads return when they see it.
 
   std::mutex m_snapshotLock;                                  ///< Guards `m_published`.
   std::optional<core::ControlSnapshot_t> m_published;         ///< Last tick's snapshot.
@@ -195,6 +218,7 @@ private:
   std::thread m_networkThread; ///< Runs `runNetwork`.
   std::thread m_controlThread; ///< Runs `runControl`.
   std::thread m_otaThread;     ///< Runs `runOta`.
+  std::thread m_cameraThread;  ///< Runs `runCamera`.
 };
 
 } // namespace sim

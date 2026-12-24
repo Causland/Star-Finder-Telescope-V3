@@ -38,6 +38,8 @@ pub struct SimProcess {
     pub telemetry_port: u16,
     /// Where it sends its log lines.
     pub log_port: u16,
+    /// Where it sends live view.
+    pub live_view_port: u16,
     child: Child,
     // Kept open: the simulator reads scenario events and fault commands from it.
     _stdin: Option<ChildStdin>,
@@ -65,12 +67,17 @@ pub fn find_binary() -> Result<PathBuf, SimError> {
     }
 }
 
-/// Two free loopback UDP ports that differ. Both probe sockets are held until both ports
-/// are read, so the kernel cannot hand out one port twice.
-fn two_free_ports() -> std::io::Result<[u16; 2]> {
-    let first = UdpSocket::bind("127.0.0.1:0")?;
-    let second = UdpSocket::bind("127.0.0.1:0")?;
-    Ok([first.local_addr()?.port(), second.local_addr()?.port()])
+/// `N` free loopback UDP ports that differ. Every probe socket is held until every port is
+/// read, so the kernel cannot hand out one port twice.
+fn free_ports<const N: usize>() -> std::io::Result<[u16; N]> {
+    let sockets = (0..N)
+        .map(|_| UdpSocket::bind("127.0.0.1:0"))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    let mut ports = [0; N];
+    for (port, socket) in ports.iter_mut().zip(&sockets) {
+        *port = socket.local_addr()?.port();
+    }
+    Ok(ports)
 }
 
 impl SimProcess {
@@ -82,11 +89,11 @@ impl SimProcess {
             });
         }
         let start = |e: std::io::Error| SimError::Start(e.to_string());
-        // The telemetry and log sockets are released for the app to bind; the truth socket is
-        // kept. All three are held until every port is known, so no two share one.
+        // The telemetry, log and live-view sockets are released for the app to bind; the truth
+        // socket is kept. All four are held until every port is known, so no two share one.
         let truth = UdpSocket::bind("127.0.0.1:0").map_err(start)?;
         let truth_port = truth.local_addr().map_err(start)?.port();
-        let [telemetry_port, log_port] = two_free_ports().map_err(start)?;
+        let [telemetry_port, log_port, live_view_port] = free_ports().map_err(start)?;
         let settings = tempfile::tempdir().map_err(start)?;
         let mut child = Command::new(binary)
             .arg("--port")
@@ -94,6 +101,11 @@ impl SimProcess {
             // An ephemeral OTA port, so parallel simulators do not collide on 8004.
             .arg("--ota-port")
             .arg("0")
+            // Likewise for the capture port and 8006; the capture reply names the one bound.
+            .arg("--capture-port")
+            .arg("0")
+            .arg("--live-view-port")
+            .arg(live_view_port.to_string())
             .arg("--telemetry-port")
             .arg(telemetry_port.to_string())
             .arg("--log-port")
@@ -134,6 +146,7 @@ impl SimProcess {
             telescope: SocketAddr::from(([127, 0, 0, 1], port)),
             telemetry_port,
             log_port,
+            live_view_port,
             child,
             _stdin: stdin,
             _settings: settings,
@@ -151,13 +164,13 @@ impl Drop for SimProcess {
 
 #[cfg(test)]
 mod tests {
-    use super::two_free_ports;
+    use super::free_ports;
 
     #[test]
-    fn the_two_probed_ports_differ() {
+    fn the_probed_ports_differ() {
         for _ in 0..200 {
-            let [a, b] = two_free_ports().unwrap();
-            assert_ne!(a, b);
+            let [a, b, c] = free_ports().unwrap();
+            assert!(a != b && b != c && a != c);
         }
     }
 }

@@ -1,6 +1,6 @@
 /// @file
-/// The simulator's execution model: the network loop, the control loop and the OTA channel on
-/// three threads.
+/// The simulator's execution model: the network loop, the control loop, the OTA channel and the
+/// camera on four threads.
 
 #include "sim/runtime.hpp"
 
@@ -39,17 +39,25 @@ constexpr int OTA_WAIT_MS{10};
 /// telemetry and replies already due go out first.
 constexpr std::chrono::milliseconds REBOOT_DELAY{200};
 
+/// How long the camera thread sleeps between steps while the camera is idle.
+constexpr std::chrono::milliseconds CAMERA_IDLE_PERIOD{10};
+
+/// How long the camera thread sleeps between steps while live view or a photo runs: short, so a
+/// frame's chunks go out well within the live-view period, but never a spin.
+constexpr std::chrono::milliseconds CAMERA_ACTIVE_PERIOD{2};
+
 } // namespace
 
 Runtime::Runtime(const Clock& clock, core::ControlLoop& loop, ControlHooks& hooks,
                  core::CommandDispatcher& dispatcher, core::Telemetry& telemetry,
                  core::ConfigStore& config, core::Gps& gps, runtime::OtaService& ota,
-                 LogWiring_t logs, RuntimePorts_t ports)
+                 LogWiring_t logs, runtime::CameraRunner& camera, RuntimePorts_t ports)
     : m_clock{clock}, m_loop{loop}, m_hooks{hooks}, m_dispatcher{dispatcher}, m_gps{gps},
       m_ota{ota}, m_logs{logs}, m_ports{ports},
       m_network{m_server, dispatcher, config.current().network.linkSilenceTimeoutUs},
       m_publisher{m_server, telemetry, m_sender, config, ports.telemetry},
-      m_logPublisher{m_server, m_sender, ports.log}, m_runner{loop}, m_otaServer{ota}
+      m_logPublisher{m_server, m_sender, ports.log}, m_runner{loop}, m_otaServer{ota},
+      m_camera{camera}, m_captureServer{m_liveViewSender, ports.liveView}
 {
 }
 
@@ -68,14 +76,24 @@ std::expected<void, int> Runtime::start()
   {
     return listening;
   }
+  if (const std::expected<void, int> listening{m_captureServer.listen(m_ports.capture)}; !listening)
+  {
+    return listening;
+  }
   if (const std::expected<void, int> opened{m_sender.open()}; !opened)
   {
     return opened;
   }
+  if (const std::expected<void, int> opened{m_liveViewSender.open()}; !opened)
+  {
+    return opened;
+  }
   m_dispatcher.setOtaPort(m_otaServer.port());
+  m_camera.setCapturePort(m_captureServer.port());
   m_networkThread = std::thread{[this] { runNetwork(); }};
   m_controlThread = std::thread{[this] { runControl(); }};
   m_otaThread = std::thread{[this] { runOta(); }};
+  m_cameraThread = std::thread{[this] { runCamera(); }};
   return {};
 }
 
@@ -94,6 +112,10 @@ void Runtime::stop()
   {
     m_otaThread.join();
   }
+  if (m_cameraThread.joinable())
+  {
+    m_cameraThread.join();
+  }
 }
 
 uint16_t Runtime::commandPort() const
@@ -104,6 +126,11 @@ uint16_t Runtime::commandPort() const
 uint16_t Runtime::otaPort() const
 {
   return m_otaServer.port();
+}
+
+uint16_t Runtime::capturePort() const
+{
+  return m_captureServer.port();
 }
 
 /// @details The same pass as `esp32::Runtime::runNetwork`: while a request is in flight or a
@@ -149,6 +176,9 @@ void Runtime::runNetwork()
       }
     }
     m_link.store(m_network.snapshot().state);
+    // The command server is the network thread's alone, so its client's address is read here
+    // and handed over for the camera thread's live view.
+    m_captureServer.setLiveViewAddress(m_server.clientAddress());
     m_gps.step(now);
     publishTelemetry(now);
     forwardLogs(now);
@@ -166,7 +196,7 @@ void Runtime::publishTelemetry(uint64_t nowUs)
     m_telemetrySnapshot = m_published;
   }
   m_publisher.publish(m_telemetrySnapshot, m_network.snapshot(), m_gps.fix(), FREE_HEAP_BYTES,
-                      m_logs.forwarder.dropped(), m_ota.snapshot(), {});
+                      m_logs.forwarder.dropped(), m_ota.snapshot(), m_camera.snapshot());
 }
 
 /// @details Event lines are formatted here, on the network thread, from the compact records the
@@ -241,6 +271,7 @@ void Runtime::runControl()
       const std::scoped_lock lock{m_snapshotLock};
       m_published = m_loop.snapshot();
     }
+    m_updating.store(m_loop.snapshot().supervisor.mode == core::Mode::UPDATING);
     m_hooks.ticked(m_loop.snapshot(), results);
   }
 }
@@ -262,6 +293,19 @@ void Runtime::runOta()
       }
       return;
     }
+  }
+}
+
+/// @details One bounded step per pass, with the Updating flag of the last tick. The thread sleeps
+/// between steps, briefly while the camera has work and longer while it is idle, so it never
+/// spins; a step never waits on a socket.
+void Runtime::runCamera()
+{
+  while (!m_stopping.load())
+  {
+    m_camera.step(m_clock.nowUs(), m_updating.load(), m_captureServer);
+    const bool idle{m_camera.snapshot().state == core::CameraState::IDLE};
+    std::this_thread::sleep_for(idle ? CAMERA_IDLE_PERIOD : CAMERA_ACTIVE_PERIOD);
   }
 }
 

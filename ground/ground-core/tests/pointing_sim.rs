@@ -284,6 +284,7 @@ impl Rig {
             scenario: Some(scenario(&site.observer)),
             telemetry_port: None,
             log_port: None,
+            live_view_port: None,
             settings: Some(settings()),
         });
         let session = Session::connect(SessionConfig {

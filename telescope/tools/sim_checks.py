@@ -99,7 +99,8 @@ class Sim:
         self.lines = []
         self.lock = threading.Condition()
         args = [str(ctx.sim_path), "--settings", str(ctx.settings), "--port", "0",
-                "--ota-port", "0", "--telemetry-port", str(ctx.telemetry.port),
+                "--ota-port", "0", "--capture-port", "0", "--live-view-port", "0",
+                "--telemetry-port", str(ctx.telemetry.port),
                 "--truth-port", str(ctx.truth.port), "--log-port", "0"]
         if scenario is not None:
             args += ["--scenario", str(scenario)]

@@ -136,7 +136,8 @@ It keeps the saved config in a file (`telescope-sim-settings.bin` in the working
 ```bash
 build/host/sim/telescope-sim [--settings FILE] [--scenario FILE] [--port TCP_PORT] \
                              [--telemetry-port UDP_PORT] [--log-port UDP_PORT] [--truth-port UDP_PORT] \
-                             [--ota-dir DIR] [--ota-port TCP_PORT]
+                             [--ota-dir DIR] [--ota-port TCP_PORT] \
+                             [--capture-port TCP_PORT] [--live-view-port UDP_PORT]
 python3 tools/link_client.py --host 127.0.0.1 --motion --telemetry 5
 ```
 
@@ -148,7 +149,13 @@ listens, `config: SOURCE` for the config it booted with, and `mode NAME` on each
 free one, printed as `ota on port N` after `listening on port N`). The received image goes to
 `slot.bin` under `--ota-dir` (default: the settings file's path plus `.ota`). Activating it
 reboots the simulator: it prints `rebooting`, then runs itself again with the same arguments and
-the same command and OTA ports, and starts again from its scenario.
+the same command, OTA and capture ports, and starts again from its scenario.
+
+**Camera.** A simulated camera serves generated JPEG frames: a bright disk on black, brighter
+with manual exposure × gain, and the frame counter in the top-left corner. Live view goes to the
+command client's address on UDP port 8005 (`--live-view-port`; `0` turns it off). Photos stream
+over the capture channel, which listens on TCP port 8006 (`--capture-port`; `0` picks a free
+one, printed as `capture on port N` after `ota on port N`, and named in each capture reply).
 
 **Scenario file.** `--scenario FILE` changes the simulated hardware from its defaults (without
 it the simulator runs the defaults, `sim::defaultScenario()` in `host/sim/src/scenario.cpp`) and
