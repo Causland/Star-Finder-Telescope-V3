@@ -51,6 +51,7 @@ message Request
     ConfigReset config_reset = 14;
     ClearFault clear_fault = 15;
     OtaBegin ota_begin = 16;
+    CameraConfig camera_config = 17;
   }
 }
 
@@ -185,6 +186,15 @@ message OtaBegin
   bytes sha256 = 2; // exactly 32 bytes
 }
 
+// Sets the sensor's exposure and gain, for live view and for captures. Refused while a
+// capture is in progress. Answered with CameraConfigReply carrying the values applied.
+message CameraConfig
+{
+  bool auto_exposure = 1;
+  uint32 exposure_us = 2; // manual exposure time; ignored when auto_exposure
+  float gain = 3;         // manual gain multiplier, at least 1; ignored when auto_exposure
+}
+
 // ---------------------------------------------------------------------------------------------
 // Responses (telescope → ground station)
 // ---------------------------------------------------------------------------------------------
@@ -204,6 +214,7 @@ message Response
     ConfigGetReply config_get = 6;
     ConfigSetReply config_set = 7;
     OtaBeginReply ota_begin = 8;
+    CameraConfigReply camera_config = 9;
   }
 }
 
@@ -226,6 +237,18 @@ message HelloReply
 message CaptureReply
 {
   uint32 capture_id = 1;
+  uint32 port = 2; // TCP port of the capture channel on the telescope
+}
+
+// The applied camera settings (manual values clamped to the limits) and the sensor's limits.
+message CameraConfigReply
+{
+  bool auto_exposure = 1;
+  uint32 exposure_us = 2;
+  float gain = 3;
+  uint32 exposure_min_us = 4;
+  uint32 exposure_max_us = 5;
+  float gain_max = 6;
 }
 
 message ConfigGetReply

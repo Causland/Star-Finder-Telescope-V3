@@ -26,6 +26,7 @@ message Telemetry
   GpsFix gps = 9; // absent: no valid, fresh fix
   ImuState imu = 10;
   SystemState system = 11;
+  CameraState camera = 12;
 }
 
 enum Mode
@@ -102,6 +103,25 @@ message ImuState
   Vec3 accel_g = 2; // raw accelerometer, g, tube frame
   float tube_elevation_deg = 3; // filtered, relative to the horizon
   bool plausible = 4;
+}
+
+message CameraState
+{
+  enum State
+  {
+    STATE_UNSPECIFIED = 0;
+    STATE_IDLE = 1;
+    STATE_LIVE_VIEW = 2;
+    STATE_CAPTURING = 3;
+  }
+
+  State state = 1;
+  uint32 frames_sent = 2;
+  uint32 frames_dropped = 3; // live-view frames abandoned (send failed or too slow)
+  uint32 photos_failed = 4;
+  bool auto_exposure = 5;
+  uint32 exposure_us = 6;
+  float gain = 7;
 }
 
 enum OtaFailure

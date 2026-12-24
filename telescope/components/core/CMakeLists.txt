@@ -8,6 +8,7 @@
 set(core_include_dirs include)
 set(core_srcs
   src/axis/axis.cpp
+  src/camera/live_view_chunker.cpp
   src/axis/output_map.cpp
   src/axis/pid_controller.cpp
   src/axis/shaft_unwrapper.cpp

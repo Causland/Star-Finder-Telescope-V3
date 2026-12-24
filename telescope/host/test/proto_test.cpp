@@ -133,6 +133,96 @@ TEST(Proto, TelemetryOptionalFieldsKeepPresence)
   EXPECT_FALSE(decoded.has_gps);
 }
 
+TEST(Proto, CameraConfigRoundTrip)
+{
+  starfinder_Request request = starfinder_Request_init_zero;
+  request.which_command = starfinder_Request_camera_config_tag;
+  request.command.camera_config = {.auto_exposure = false, .exposure_us = 20'000, .gain = 4.5F};
+
+  Buffer buffer{};
+  const std::size_t length = encode(starfinder_Request_fields, request, buffer);
+  ASSERT_GT(length, 0U);
+
+  starfinder_Request decoded = starfinder_Request_init_zero;
+  ASSERT_TRUE(decode(starfinder_Request_fields, buffer, length, decoded));
+  ASSERT_EQ(decoded.which_command, starfinder_Request_camera_config_tag);
+  EXPECT_FALSE(decoded.command.camera_config.auto_exposure);
+  EXPECT_EQ(decoded.command.camera_config.exposure_us, 20'000U);
+  EXPECT_FLOAT_EQ(decoded.command.camera_config.gain, 4.5F);
+}
+
+TEST(Proto, CameraConfigReplyRoundTrip)
+{
+  starfinder_Response response = starfinder_Response_init_zero;
+  response.which_result = starfinder_Response_camera_config_tag;
+  response.result.camera_config = {.auto_exposure = true,
+                                   .exposure_us = 1000,
+                                   .gain = 2.0F,
+                                   .exposure_min_us = 100,
+                                   .exposure_max_us = 66'000,
+                                   .gain_max = 32.0F};
+
+  Buffer buffer{};
+  const std::size_t length = encode(starfinder_Response_fields, response, buffer);
+  ASSERT_GT(length, 0U);
+
+  starfinder_Response decoded = starfinder_Response_init_zero;
+  ASSERT_TRUE(decode(starfinder_Response_fields, buffer, length, decoded));
+  ASSERT_EQ(decoded.which_result, starfinder_Response_camera_config_tag);
+  const auto& reply = decoded.result.camera_config;
+  EXPECT_TRUE(reply.auto_exposure);
+  EXPECT_EQ(reply.exposure_us, 1000U);
+  EXPECT_FLOAT_EQ(reply.gain, 2.0F);
+  EXPECT_EQ(reply.exposure_min_us, 100U);
+  EXPECT_EQ(reply.exposure_max_us, 66'000U);
+  EXPECT_FLOAT_EQ(reply.gain_max, 32.0F);
+}
+
+TEST(Proto, CaptureReplyCarriesPort)
+{
+  starfinder_Response response = starfinder_Response_init_zero;
+  response.which_result = starfinder_Response_capture_tag;
+  response.result.capture = {.capture_id = 3, .port = 8006};
+
+  Buffer buffer{};
+  const std::size_t length = encode(starfinder_Response_fields, response, buffer);
+  ASSERT_GT(length, 0U);
+
+  starfinder_Response decoded = starfinder_Response_init_zero;
+  ASSERT_TRUE(decode(starfinder_Response_fields, buffer, length, decoded));
+  ASSERT_EQ(decoded.which_result, starfinder_Response_capture_tag);
+  EXPECT_EQ(decoded.result.capture.capture_id, 3U);
+  EXPECT_EQ(decoded.result.capture.port, 8006U);
+}
+
+TEST(Proto, TelemetryCarriesCameraState)
+{
+  starfinder_Telemetry telemetry = starfinder_Telemetry_init_zero;
+  telemetry.has_camera = true;
+  telemetry.camera = {.state = starfinder_CameraState_State_STATE_LIVE_VIEW,
+                      .frames_sent = 10,
+                      .frames_dropped = 2,
+                      .photos_failed = 1,
+                      .auto_exposure = false,
+                      .exposure_us = 5000,
+                      .gain = 3.0F};
+
+  Buffer buffer{};
+  const std::size_t length = encode(starfinder_Telemetry_fields, telemetry, buffer);
+  ASSERT_GT(length, 0U);
+
+  starfinder_Telemetry decoded = starfinder_Telemetry_init_zero;
+  ASSERT_TRUE(decode(starfinder_Telemetry_fields, buffer, length, decoded));
+  ASSERT_TRUE(decoded.has_camera);
+  EXPECT_EQ(decoded.camera.state, starfinder_CameraState_State_STATE_LIVE_VIEW);
+  EXPECT_EQ(decoded.camera.frames_sent, 10U);
+  EXPECT_EQ(decoded.camera.frames_dropped, 2U);
+  EXPECT_EQ(decoded.camera.photos_failed, 1U);
+  EXPECT_FALSE(decoded.camera.auto_exposure);
+  EXPECT_EQ(decoded.camera.exposure_us, 5000U);
+  EXPECT_FLOAT_EQ(decoded.camera.gain, 3.0F);
+}
+
 TEST(Proto, ProtocolVersionIsSet)
 {
   EXPECT_GT(starfinder_ProtocolVersion_PROTOCOL_VERSION_CURRENT, 0);

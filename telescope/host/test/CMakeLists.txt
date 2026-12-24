@@ -13,6 +13,7 @@ add_executable(core_tests
   axis_test.cpp
   command_dispatcher_test.cpp
   command_server_test.cpp
+  fake_camera_sensor_test.cpp
   config_store_test.cpp
   config_test.cpp
   control_loop_test.cpp
@@ -27,6 +28,7 @@ add_executable(core_tests
   gps_test.cpp
   imu_test.cpp
   link_monitor_test.cpp
+  live_view_chunker_test.cpp
   esp_log_line_test.cpp
   log_forwarder_test.cpp
   log_publisher_test.cpp
