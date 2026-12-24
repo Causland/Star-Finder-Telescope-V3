@@ -3,6 +3,8 @@
 
 #include "runtime/ota_service.hpp"
 
+#include <utility>
+
 namespace runtime
 {
 
@@ -15,7 +17,14 @@ OtaService::OtaService(core::FirmwareUpdateTarget& target) : m_session{target}
 core::RequestResult OtaService::start(uint64_t nowUs, uint32_t sizeBytes,
                                       const core::Sha256_t& sha256)
 {
-  const std::scoped_lock lock{m_mutex};
+  const std::unique_lock lock{m_mutex, std::try_to_lock};
+  if (!lock.owns_lock())
+  {
+    // The OTA task holds the session, maybe for a deferred `abort` or `markValid`: never
+    // wait for it. The supervisor already entered Updating, so the next tick reports this.
+    m_startRefused = true;
+    return std::unexpected{core::RejectReason::OTA_FAILED};
+  }
   const auto result{m_session.start(nowUs, sizeBytes, sha256)};
   refresh();
   return result;
@@ -23,16 +32,18 @@ core::RequestResult OtaService::start(uint64_t nowUs, uint32_t sizeBytes,
 
 bool OtaService::tick(uint64_t nowUs, core::LinkState link)
 {
+  // A refused start and a session failure pending together are one report.
+  const bool startRefused{std::exchange(m_startRefused, false)};
   const std::unique_lock lock{m_mutex, std::try_to_lock};
   if (!lock.owns_lock())
   {
     // The OTA task holds the session, maybe for a flash operation: never wait for it.
-    if (m_failureUnreported.exchange(false))
+    const bool failed{m_failureUnreported.exchange(false)};
+    if (failed)
     {
       m_failureReportedEarly = true;
-      return true;
     }
-    return false;
+    return startRefused || failed;
   }
 
   bool failed{m_session.step(nowUs, link)};
@@ -45,7 +56,7 @@ bool OtaService::tick(uint64_t nowUs, core::LinkState link)
     m_failureReportedEarly = false;
   }
   refresh();
-  return failed;
+  return startRefused || failed;
 }
 
 core::OtaSnapshot_t OtaService::snapshot() const

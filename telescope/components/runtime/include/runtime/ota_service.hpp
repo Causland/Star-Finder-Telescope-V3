@@ -26,12 +26,15 @@ inline constexpr uint16_t OTA_PORT{8004};
 /// The OTA task's calls hold the session lock for their whole duration, flash operations
 /// included. The tick therefore only tries the lock: when the OTA task holds it, `tick`
 /// skips `step` (the next uncontended tick runs it; a skipped step only delays) and
-/// returns at once. `snapshot` reads a copy kept under its own small lock, so telemetry
-/// never waits behind a flash operation either.
+/// returns at once. `start` only tries the lock too: when the OTA task holds it (a
+/// deferred `abort` or `markValid` in `service`), the update is refused. `snapshot` reads a copy
+/// kept under its own small lock, so telemetry never waits behind a flash operation either.
 ///
 /// A failure is reported by `tick` as true exactly once. A failure the OTA task causes is
 /// reported even by a contended tick; the session's own report of it, from the next
-/// `step`, is then dropped.
+/// `step`, is then dropped. A start refused because the lock was held is reported by the
+/// next tick, so the supervisor leaves Updating; it shares a report with any session
+/// failure pending at the same tick.
 class OtaService final : public core::FirmwareUpdateGate
 {
 public:
@@ -45,8 +48,9 @@ public:
   /// Accept or refuse an update; see `core::OtaSession::start`.
   ///
   /// @details
-  /// Takes the lock blocking: the supervisor starts updates only from Hold, when the
-  /// session is idle and the OTA task makes no flash calls.
+  /// Never waits for the OTA task: if it holds the session (a deferred `abort` or
+  /// `markValid` writes flash), the update is refused with `OTA_FAILED` and the next
+  /// `tick` reports a failure.
   [[nodiscard]] core::RequestResult start(uint64_t nowUs, uint32_t sizeBytes,
                                           const core::Sha256_t& sha256) override;
 
@@ -96,6 +100,9 @@ private:
   /// A contended tick reported the session's pending failure, so the next `step`'s report
   /// of it is dropped. Touched only by `tick`, which runs on one thread.
   bool m_failureReportedEarly{false};
+  /// `start` was refused because the OTA task held the session; the next tick reports it.
+  /// Touched only by `start` and `tick`, which run on the tick's thread.
+  bool m_startRefused{false};
 
   mutable std::mutex m_snapshotMutex; ///< Guards `m_snapshot`.
   core::OtaSnapshot_t m_snapshot{};   ///< Copy of the session's state for `snapshot`.

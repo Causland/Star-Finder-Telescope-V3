@@ -66,6 +66,19 @@ protected:
     return result.get();
   }
 
+  /// Call `start` for a 100-byte update on another thread.
+  /// @return its result, or none if it did not return within `PROMPT`.
+  [[nodiscard]] std::optional<core::RequestResult> promptStart()
+  {
+    auto result{std::async(std::launch::async, [this] { return service.start(0, 100, HASH); })};
+    if (result.wait_for(PROMPT) != std::future_status::ready)
+    {
+      release();
+      return std::nullopt;
+    }
+    return result.get();
+  }
+
   /// Call `snapshot` on another thread.
   /// @return true if it returned within `PROMPT`.
   [[nodiscard]] bool promptSnapshot()
@@ -157,6 +170,48 @@ TEST_F(OtaServiceTest, FailureIsReportedOnceWhenTheTickIsContended)
   EXPECT_EQ(service.snapshot().state, OtaState::IDLE);
   // The session is idle again and takes a new update.
   EXPECT_TRUE(service.start(0, 100, HASH).has_value());
+}
+
+TEST_F(OtaServiceTest, StartDoesNotBlockWhileServiceRunsFlash)
+{
+  // A failed update leaves an abort for `service` to run, as an operator retries.
+  ASSERT_TRUE(service.start(0, 100, HASH).has_value());
+  ASSERT_TRUE(service.connected(0));
+  target.writeOk = false;
+  std::array<std::byte, 10> chunk{};
+  service.data(0, chunk);
+  ASSERT_TRUE(service.tick(0, LinkState::CONNECTED));
+  blockOn("abort");
+  std::thread ota{[&] { service.service(); }};
+  waitBlocked();
+
+  EXPECT_EQ(promptStart(),
+            std::optional{core::RequestResult{std::unexpected{core::RejectReason::OTA_FAILED}}});
+
+  release();
+  ota.join();
+  // The supervisor entered Updating before `start`; the next tick makes it leave.
+  EXPECT_TRUE(service.tick(0, LinkState::CONNECTED));
+  EXPECT_FALSE(service.tick(0, LinkState::CONNECTED));
+}
+
+TEST_F(OtaServiceTest, StartRefusedWhileContendedIsReportedByAContendedTick)
+{
+  ASSERT_TRUE(service.start(0, 100, HASH).has_value());
+  ASSERT_TRUE(service.connected(0));
+  blockOn("write");
+  std::array<std::byte, 10> chunk{};
+  std::thread ota{[&] { service.data(0, chunk); }};
+  waitBlocked();
+
+  EXPECT_EQ(promptStart(),
+            std::optional{core::RequestResult{std::unexpected{core::RejectReason::OTA_FAILED}}});
+  EXPECT_EQ(promptTick(), std::optional<bool>{true});
+  EXPECT_EQ(promptTick(), std::optional<bool>{false});
+
+  release();
+  ota.join();
+  EXPECT_FALSE(service.tick(0, LinkState::CONNECTED));
 }
 
 TEST_F(OtaServiceTest, RefusedStartIsReportedOnce)
