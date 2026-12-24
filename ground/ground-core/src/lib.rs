@@ -6,6 +6,7 @@ pub mod config_file;
 pub mod focus;
 pub mod framing;
 mod log_task;
+pub mod ota;
 pub mod pointing;
 pub mod session;
 pub mod telemetry_store;

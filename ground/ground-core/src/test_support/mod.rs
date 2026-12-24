@@ -509,3 +509,18 @@ impl Drop for FakeMount {
         }
     }
 }
+
+/// An ESP app image with valid headers for the OTA client: image magic `0xE9`, the app
+/// descriptor magic at offset 32, `version` at 48 and project name `telescope` at 80.
+/// `len` is the total size (at least 288 bytes); the rest is a repeating byte pattern.
+pub fn synthetic_image(version: &str, len: usize) -> Vec<u8> {
+    assert!(len >= 288, "an app image is at least 288 bytes");
+    let mut bytes: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+    bytes[0] = 0xE9;
+    bytes[32..36].copy_from_slice(&0xABCD_5432u32.to_le_bytes());
+    for (at, text) in [(48, version), (80, "telescope")] {
+        bytes[at..at + 32].fill(0);
+        bytes[at..at + text.len()].copy_from_slice(text.as_bytes());
+    }
+    bytes
+}

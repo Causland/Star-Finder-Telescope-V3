@@ -12,6 +12,7 @@ prost-build = "0.14.6"
 protox = "0.10.0"
 tokio = { version = "1.55", features = ["full"] }
 thiserror = "2.0"
+sha2 = "0.10"
 tempfile = "3.27"
 toml_edit = "0.25"
 eframe = { version = "0.38", features = ["persistence"] }
