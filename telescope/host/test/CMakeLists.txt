@@ -30,6 +30,8 @@ add_executable(core_tests
   esp_log_line_test.cpp
   log_forwarder_test.cpp
   log_publisher_test.cpp
+  ota_server_test.cpp
+  ota_service_test.cpp
   ota_session_test.cpp
   manual_control_test.cpp
   network_loop_test.cpp

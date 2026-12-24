@@ -8,6 +8,8 @@ set(runtime_include_dirs include)
 set(runtime_srcs
   src/command_server.cpp
   src/log_publisher.cpp
+  src/ota_server.cpp
+  src/ota_service.cpp
   src/control_runner.cpp
   src/network_loop.cpp
   src/telemetry_publisher.cpp
