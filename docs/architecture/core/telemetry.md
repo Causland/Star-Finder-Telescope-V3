@@ -53,7 +53,6 @@ by the application core design.
 | Trajectory: ID, points buffered, current index, time to buffer end | `TrajectorySnapshot_t` ([trajectory executor](trajectory-executor.md)) |
 | GPS: lat/lon/alt, UTC, age; absent without a fresh fix | [GPS](gps.md) fix, read on the network task |
 | IMU: raw magnetometer and accelerometer vectors (tube frame), tube elevation, plausible | `ImuSnapshot_t` ([IMU](imu.md)) |
-| Log and OTA fields until their components exist | unset: absent, `UNSPECIFIED`, zero, or false |
 | Firmware version | build constant |
 | Uptime | `ControlSnapshot_t.nowUs`: the clock counts from boot |
 | Free heap | the runtime, passed as a value |
@@ -61,6 +60,7 @@ by the application core design.
 | Config source (stored or defaults), unsaved changes | `ConfigSnapshot_t` from the [config store](config-store.md), read on the network task; every fallback (nothing stored, unreadable, invalid) is `DEFAULTS` |
 | Log lines dropped (*new*) | log forwarder snapshot ([log forwarder](log-forwarder.md)): lines lost while the link is up only |
 | OTA confirmed (*new*) | OTA snapshot ([OTA](ota.md)) |
+| Last OTA failure (*new*) | OTA snapshot's `lastFailure` ([OTA](ota.md)) |
 | Control tick overruns (*new*) | control loop snapshot ([control loop](control-loop.md)) |
 
 ## Invariants
