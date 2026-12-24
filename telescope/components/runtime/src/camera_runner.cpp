@@ -41,14 +41,14 @@ std::expected<uint32_t, core::RejectReason> CameraRunner::capture(uint64_t nowUs
 
 uint16_t CameraRunner::capturePort() const
 {
-  const std::scoped_lock lock{m_mutex};
-  return m_service.capturePort();
+  return m_capturePort;
 }
 
 void CameraRunner::setCapturePort(uint16_t port)
 {
   const std::scoped_lock lock{m_mutex};
   m_service.setCapturePort(port);
+  m_capturePort = port;
 }
 
 void CameraRunner::step(uint64_t nowUs, bool updating, core::CameraLink& link)

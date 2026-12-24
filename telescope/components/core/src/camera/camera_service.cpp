@@ -8,6 +8,8 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <optional>
+#include <span>
 
 namespace core
 {
@@ -306,7 +308,7 @@ void CameraService::stepCapture(uint64_t nowUs, CameraLink& link)
       }
       return;
     }
-    if (!startStream(*size, link))
+    if (!startStream(*size, nowUs))
     {
       endCapture(true, link);
       return;
@@ -315,12 +317,13 @@ void CameraService::stepCapture(uint64_t nowUs, CameraLink& link)
   }
     [[fallthrough]];
   case CapturePhase::STREAM:
-    streamCapture(link);
+    streamCapture(nowUs, link);
     break;
   }
 }
 
-bool CameraService::startStream(std::size_t sizeBytes, CameraLink& link)
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): a size and a time, named so.
+bool CameraService::startStream(std::size_t sizeBytes, uint64_t nowUs)
 {
   if (sizeBytes == 0 || sizeBytes >= m_sensor.fifoLimitBytes() ||
       sizeBytes > std::numeric_limits<uint32_t>::max())
@@ -333,44 +336,87 @@ bool CameraService::startStream(std::size_t sizeBytes, CameraLink& link)
   header.size_bytes = static_cast<uint32_t>(sizeBytes);
   // A one-byte length prefix: the header is at most 12 bytes.
   std::array<uint8_t, starfinder_CaptureHeader_size + 1> frame{};
+  static_assert(frame.size() <= LiveViewChunker::CHUNK_BYTES);
   pb_ostream_t stream = pb_ostream_from_buffer(frame.data(), frame.size());
   if (!pb_encode_ex(&stream, &starfinder_CaptureHeader_msg, &header, PB_ENCODE_DELIMITED))
   {
     return false;
   }
-  if (!link.sendCapture(std::as_bytes(std::span{frame}.first(stream.bytes_written))))
-  {
-    return false;
-  }
+  std::ranges::copy(std::as_bytes(std::span{frame}.first(stream.bytes_written)), m_buffer.begin());
+  m_unsentBegin = 0;
+  m_unsentEnd = stream.bytes_written;
   m_captureRemaining = sizeBytes;
+  m_lastProgressUs = nowUs;
   return true;
 }
 
-void CameraService::streamCapture(CameraLink& link)
+bool CameraService::flushUnsent(uint64_t nowUs, CameraLink& link)
+{
+  const std::optional<std::size_t> taken{link.sendCapture(
+      std::span<const std::byte>{m_buffer}.subspan(m_unsentBegin, m_unsentEnd - m_unsentBegin))};
+  if (!taken)
+  {
+    return false;
+  }
+  if (*taken > 0)
+  {
+    m_unsentBegin += std::min(*taken, m_unsentEnd - m_unsentBegin);
+    m_lastProgressUs = nowUs;
+  }
+  return true;
+}
+
+void CameraService::streamCapture(uint64_t nowUs, CameraLink& link)
 {
   const std::span<std::byte> buffer{m_buffer};
-  std::size_t budget{std::min(m_stepBytes, m_captureRemaining)};
-  while (budget > 0)
+  std::size_t budget{m_stepBytes};
+  for (;;)
   {
-    const std::size_t want{std::min(budget, buffer.size())};
+    if (m_unsentBegin < m_unsentEnd)
+    {
+      if (!flushUnsent(nowUs, link))
+      {
+        endCapture(true, link);
+        return;
+      }
+      if (m_unsentBegin < m_unsentEnd)
+      {
+        // The link takes no more now; try again next step unless it has stalled.
+        if (nowUs >= m_lastProgressUs + CAPTURE_STALL_TIMEOUT_US)
+        {
+          endCapture(true, link);
+        }
+        return;
+      }
+    }
+    if (m_captureRemaining == 0)
+    {
+      endCapture(false, link);
+      return;
+    }
+    if (budget == 0)
+    {
+      return;
+    }
+    const std::size_t want{std::min({budget, buffer.size(), m_captureRemaining})};
     const std::size_t got{std::min(want, m_sensor.read(buffer.first(want)))};
-    if (got == 0 || !link.sendCapture(buffer.first(got)))
+    if (got == 0)
     {
       endCapture(true, link);
       return;
     }
     budget -= got;
     m_captureRemaining -= got;
-  }
-  if (m_captureRemaining == 0)
-  {
-    endCapture(false, link);
+    m_unsentBegin = 0;
+    m_unsentEnd = got;
   }
 }
 
 void CameraService::endCapture(bool failed, CameraLink& link)
 {
   link.closeCapture();
+  m_unsentBegin = 0;
+  m_unsentEnd = 0;
   if (failed)
   {
     ++m_counters.photosFailed;

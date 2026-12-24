@@ -22,6 +22,10 @@ namespace core
 /// longest wait for the photo's size once the capture has started.
 inline constexpr uint64_t CAPTURE_CONNECT_TIMEOUT_US{5'000'000};
 
+/// Longest a photo's stream may make no progress (the ground station takes no bytes) before
+/// the photo fails, in µs.
+inline constexpr uint64_t CAPTURE_STALL_TIMEOUT_US{5'000'000};
+
 /// Default most frame bytes one `CameraService::step` reads from the sensor.
 inline constexpr std::size_t CAMERA_STEP_BYTES{4096};
 
@@ -68,10 +72,12 @@ public:
   /// Whether the ground station has connected to the capture port.
   [[nodiscard]] virtual bool captureConnected() = 0;
 
-  /// Send the next bytes of the capture stream.
+  /// Send the next bytes of the capture stream without waiting.
   ///
-  /// @return false if the connection was lost.
-  [[nodiscard]] virtual bool sendCapture(std::span<const std::byte> bytes) = 0;
+  /// @return how many of `bytes` were taken, from the start: fewer than all (0 included) when
+  ///         the connection cannot take more now; none if the connection was lost.
+  [[nodiscard]] virtual std::optional<std::size_t>
+  sendCapture(std::span<const std::byte> bytes) = 0;
 
   /// Close the capture connection and stop listening.
   virtual void closeCapture() = 0;
@@ -140,8 +146,11 @@ protected:
 /// the incomplete frame) and counts it dropped.
 ///
 /// A photo waits for the ground station to connect, captures at UXGA, then streams the
-/// `CaptureHeader` (length-delimited) and the JPEG `stepBytes` per step, and returns to the
-/// state it was taken from. Any failure closes the connection and counts the photo failed.
+/// `CaptureHeader` (length-delimited) and the JPEG, reading at most `stepBytes` per step, and
+/// returns to the state it was taken from. The link never waits: bytes it does not take stay
+/// buffered (one chunk at most) and are sent first at the next step, before reading more. A
+/// stream that makes no progress for `CAPTURE_STALL_TIMEOUT_US`, and any other failure, closes
+/// the connection and counts the photo failed.
 class CameraService final : public CameraControl
 {
 public:
@@ -204,13 +213,19 @@ private:
   /// Advance the photo in progress.
   void stepCapture(uint64_t nowUs, CameraLink& link);
 
-  /// Send the photo's header once its size is known.
+  /// Queue the photo's header once its size is known.
   ///
   /// @return false if the photo failed.
-  [[nodiscard]] bool startStream(std::size_t sizeBytes, CameraLink& link);
+  [[nodiscard]] bool startStream(std::size_t sizeBytes, uint64_t nowUs);
 
-  /// Read and send up to `m_stepBytes` of the photo; finish it when complete.
-  void streamCapture(CameraLink& link);
+  /// Send the unsent bytes, then read and send up to `m_stepBytes` of the photo; finish it
+  /// when complete, fail it when stalled.
+  void streamCapture(uint64_t nowUs, CameraLink& link);
+
+  /// Offer the unsent bytes to the link.
+  ///
+  /// @return false if the connection was lost.
+  [[nodiscard]] bool flushUnsent(uint64_t nowUs, CameraLink& link);
 
   /// Get the live-view period, in µs.
   [[nodiscard]] uint64_t periodUs() const;
@@ -237,7 +252,10 @@ private:
   CapturePhase m_capturePhase{CapturePhase::ARM}; ///< Where the photo is.
   uint32_t m_captureId{};                         ///< ID of the latest photo.
   uint64_t m_phaseStartUs{};                      ///< When the current wait began.
-  std::size_t m_captureRemaining{};               ///< Photo bytes not yet sent.
+  std::size_t m_captureRemaining{};               ///< Photo bytes not yet read.
+  std::size_t m_unsentBegin{};                    ///< First byte of `m_buffer` not yet sent.
+  std::size_t m_unsentEnd{};                      ///< End of the bytes of `m_buffer` to send.
+  uint64_t m_lastProgressUs{};                    ///< When the link last took photo bytes.
   CameraSnapshot_t m_counters{};                  ///< Telemetry counters.
   std::array<std::byte, LiveViewChunker::CHUNK_BYTES> m_buffer{};  ///< Bytes read, unsent.
   std::array<uint8_t, starfinder_LiveViewChunk_size> m_datagram{}; ///< Encoded chunk.

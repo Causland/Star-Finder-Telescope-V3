@@ -5,12 +5,10 @@
 
 #include <fcntl.h>
 #include <netinet/in.h>
-#include <sys/select.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
 #include <cerrno>
-#include <chrono>
 
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0 // lwIP raises no SIGPIPE
@@ -164,35 +162,28 @@ bool CaptureServer::captureConnected()
   return m_clientFd >= 0;
 }
 
-bool CaptureServer::sendCapture(std::span<const std::byte> bytes)
+std::optional<std::size_t> CaptureServer::sendCapture(std::span<const std::byte> bytes)
 {
   if (m_clientFd < 0)
   {
-    return false;
+    return std::nullopt;
   }
-  using Clock = std::chrono::steady_clock;
-  const auto deadline{Clock::now() + std::chrono::milliseconds{CAPTURE_SEND_TIMEOUT_MS}};
-  while (!bytes.empty())
+  if (bytes.empty())
   {
-    const ssize_t n{send(m_clientFd, bytes.data(), bytes.size(), MSG_NOSIGNAL)};
-    if (n > 0)
-    {
-      bytes = bytes.subspan(static_cast<std::size_t>(n));
-      continue;
-    }
-    if (n < 0 && wouldBlock(errno))
-    {
-      const auto left{
-          std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now())};
-      if (left.count() > 0 && waitWritable(static_cast<int>(left.count())))
-      {
-        continue;
-      }
-    }
-    closeClient(); // hung up, failed, or stalled past the timeout
-    return false;
+    return 0;
   }
-  return true;
+  // The socket is non-blocking: this takes what fits in its buffer and never waits.
+  const ssize_t n{send(m_clientFd, bytes.data(), bytes.size(), MSG_NOSIGNAL)};
+  if (n >= 0)
+  {
+    return static_cast<std::size_t>(n);
+  }
+  if (wouldBlock(errno))
+  {
+    return 0;
+  }
+  closeClient(); // hung up or failed
+  return std::nullopt;
 }
 
 void CaptureServer::closeCapture()
@@ -211,17 +202,6 @@ void CaptureServer::refusePending() const
   {
     close(fd);
   }
-}
-
-bool CaptureServer::waitWritable(int timeoutMs) const
-{
-  fd_set writeSet;
-  FD_ZERO(&writeSet);
-  FD_SET(m_clientFd, &writeSet);
-  timeval timeout{};
-  timeout.tv_sec = timeoutMs / 1000;
-  timeout.tv_usec = static_cast<suseconds_t>(timeoutMs % 1000) * 1000;
-  return select(m_clientFd + 1, nullptr, &writeSet, nullptr, &timeout) > 0;
 }
 
 void CaptureServer::closeClient()

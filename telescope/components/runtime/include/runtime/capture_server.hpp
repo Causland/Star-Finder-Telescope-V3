@@ -22,9 +22,6 @@ inline constexpr uint16_t CAPTURE_PORT{8006};
 /// UDP port on the ground station that receives live view.
 inline constexpr uint16_t LIVE_VIEW_PORT{8005};
 
-/// Longest `CaptureServer::sendCapture` waits for the client to take its bytes, in ms.
-inline constexpr int CAPTURE_SEND_TIMEOUT_MS{1000};
-
 /// The camera service's link: one capture client at a time over TCP, live view over UDP.
 ///
 /// @details
@@ -87,12 +84,11 @@ public:
   /// @return whether a client is held.
   [[nodiscard]] bool captureConnected() override;
 
-  /// Write all of `bytes` to the client, waiting up to `CAPTURE_SEND_TIMEOUT_MS` for it to take
-  /// them.
+  /// Write what the client's socket takes of `bytes` now, without waiting.
   ///
-  /// @return false, with the client closed, if it hung up, failed or stalled, or if no client
-  ///         is held.
-  [[nodiscard]] bool sendCapture(std::span<const std::byte> bytes) override;
+  /// @return the bytes taken (0 when the socket buffer is full); none, with the client closed,
+  ///         if it hung up or failed, or if no client is held.
+  [[nodiscard]] std::optional<std::size_t> sendCapture(std::span<const std::byte> bytes) override;
 
   /// Close the client, disarm, and refuse any pending connection.
   void closeCapture() override;
@@ -100,11 +96,6 @@ public:
 private:
   /// Accept every pending connection and close it.
   void refusePending() const;
-
-  /// Block until the client can take more bytes or `timeoutMs` passes.
-  ///
-  /// @return true if it can.
-  [[nodiscard]] bool waitWritable(int timeoutMs) const;
 
   /// Close the client, if any.
   void closeClient();

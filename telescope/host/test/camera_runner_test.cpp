@@ -123,6 +123,20 @@ TEST_F(CameraRunnerTest, SnapshotDoesNotWaitForAStep)
   EXPECT_EQ(snapshot.get().state, CameraState::LIVE_VIEW);
 }
 
+TEST_F(CameraRunnerTest, CapturePortDoesNotWaitForAStep)
+{
+  runner.setCapturePort(8006);
+  ASSERT_TRUE(runner.liveView(true, 5.0F).has_value());
+  stepOnThread();
+  sensor.entered.wait();
+
+  auto port{std::async(std::launch::async, [this] { return runner.capturePort(); })};
+  const std::future_status status{port.wait_for(FAILURE_BOUND)};
+  sensor.release(); // before `port` is destroyed, which waits for the call to return
+  ASSERT_EQ(status, std::future_status::ready);
+  EXPECT_EQ(port.get(), 8006);
+}
+
 TEST_F(CameraRunnerTest, ControlCallWaitsAtMostOneStep)
 {
   ASSERT_TRUE(runner.liveView(true, 5.0F).has_value());

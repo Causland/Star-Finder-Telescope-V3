@@ -8,6 +8,7 @@
 #include "core/hw/camera_sensor.hpp"
 #include "core/reject_reason.hpp"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -19,10 +20,11 @@ namespace runtime
 /// Serializes the dispatcher's and the camera task's calls to one `core::CameraService`.
 ///
 /// @details
-/// `step` holds the service lock for one bounded step, sensor and link I/O included. The
-/// `CameraControl` calls take the same lock; they do no I/O of their own (they only record the
-/// request), so they wait at most for the step in progress. `snapshot` reads a copy kept under
-/// its own small lock, so telemetry never waits behind a step.
+/// `step` holds the service lock for one bounded step, sensor and link I/O included; the link
+/// never waits, so a step is bounded by its sensor reads. `configure`, `liveView` and `capture`
+/// take the same lock; they do no I/O of their own (they only record the request), so they
+/// wait at most for the step in progress. `capturePort` and `snapshot` read copies and never
+/// wait behind a step.
 class CameraRunner final : public core::CameraControl
 {
 public:
@@ -60,8 +62,9 @@ private:
   /// Copy the service's state for `snapshot`. Call with `m_mutex` held.
   void refresh();
 
-  mutable std::mutex m_mutex;    ///< Serializes calls to `m_service`.
-  core::CameraService m_service; ///< The camera; guarded by `m_mutex`.
+  mutable std::mutex m_mutex;             ///< Serializes calls to `m_service`.
+  core::CameraService m_service;          ///< The camera; guarded by `m_mutex`.
+  std::atomic<uint16_t> m_capturePort{0}; ///< Copy of the service's capture port.
 
   mutable std::mutex m_snapshotMutex;  ///< Guards `m_snapshot`.
   core::CameraSnapshot_t m_snapshot{}; ///< Copy of the service's state for `snapshot`.

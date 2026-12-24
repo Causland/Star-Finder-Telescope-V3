@@ -11,6 +11,7 @@
 #include <sys/time.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -208,7 +209,7 @@ TEST(CaptureServer, LinkCallsFailBeforeListen)
   EXPECT_EQ(server.port(), 0);
   EXPECT_FALSE(server.captureListening(1));
   EXPECT_FALSE(server.captureConnected());
-  EXPECT_FALSE(server.sendCapture(pattern(4)));
+  EXPECT_FALSE(server.sendCapture(pattern(4)).has_value());
   server.closeCapture();
 }
 
@@ -223,17 +224,29 @@ TEST_F(CaptureServerTest, ArmedServerAcceptsOneClientAndStreams)
   EXPECT_TRUE(server.captureConnected());
   EXPECT_TRUE(second.closedByServer());
 
-  // More than the socket buffers hold, so `sendCapture` must wait for the client to read.
+  // More than the socket buffers hold, so `sendCapture` takes part or none of some pieces
+  // and the rest is offered again, as the camera service does across steps.
   const std::vector<std::byte> photo{pattern(4 * 1024 * 1024)};
   std::vector<std::byte> received;
   std::thread reader{[&] { received = client.receive(photo.size()); }};
-  bool sent{true};
-  for (std::size_t offset{0}; offset < photo.size() && sent; offset += 4096)
+  const auto deadline{std::chrono::steady_clock::now() + FAILURE_BOUND};
+  std::size_t offset{0};
+  bool lost{false};
+  while (offset < photo.size() && !lost && std::chrono::steady_clock::now() < deadline)
   {
-    sent = server.sendCapture(std::span{photo}.subspan(offset, 4096));
+    const std::size_t piece{std::min<std::size_t>(4096, photo.size() - offset)};
+    const std::optional<std::size_t> taken{
+        server.sendCapture(std::span{photo}.subspan(offset, piece))};
+    lost = !taken.has_value();
+    offset += taken.value_or(0);
+    if (taken == 0U)
+    {
+      std::this_thread::sleep_for(1ms); // the next camera step
+    }
   }
   reader.join();
-  EXPECT_TRUE(sent);
+  EXPECT_FALSE(lost);
+  EXPECT_EQ(offset, photo.size());
   EXPECT_EQ(received, photo);
 
   server.closeCapture();
@@ -270,7 +283,7 @@ TEST_F(CaptureServerTest, ClientConnectingBeforeArmIsAccepted)
   ASSERT_TRUE(server.captureListening(1));
   ASSERT_TRUE(eventually([this] { return server.captureConnected(); }));
   const std::vector<std::byte> bytes{pattern(100)};
-  ASSERT_TRUE(server.sendCapture(bytes));
+  ASSERT_EQ(server.sendCapture(bytes), bytes.size());
   EXPECT_EQ(client.receive(bytes.size()), bytes);
 }
 
@@ -283,7 +296,28 @@ TEST_F(CaptureServerTest, ClientHangupMakesSendFail)
 
   // The first send after a hang-up may still be buffered; a later one fails.
   const std::vector<std::byte> bytes{pattern(4096)};
-  EXPECT_TRUE(eventually([&] { return !server.sendCapture(bytes); }));
+  EXPECT_TRUE(eventually([&] { return !server.sendCapture(bytes).has_value(); }));
+}
+
+TEST_F(CaptureServerTest, ClientThatStopsReadingNeverBlocksSend)
+{
+  ASSERT_TRUE(server.captureListening(1));
+  const Client client{server.port()}; // never reads
+  ASSERT_TRUE(eventually([this] { return server.captureConnected(); }));
+
+  // Fill the socket buffers; each call returns at once, and finally takes nothing.
+  constexpr auto PROMPT{50ms};
+  const std::vector<std::byte> bytes{pattern(4096)};
+  std::optional<std::size_t> taken{bytes.size()};
+  for (int i{0}; i < 100'000 && taken.has_value() && *taken > 0; ++i)
+  {
+    const auto start{std::chrono::steady_clock::now()};
+    taken = server.sendCapture(bytes);
+    ASSERT_LT(std::chrono::steady_clock::now() - start, PROMPT) << "call " << i;
+  }
+  ASSERT_TRUE(taken.has_value()) << "a full buffer is not a lost connection";
+  EXPECT_EQ(*taken, 0U);
+  EXPECT_TRUE(server.captureConnected());
 }
 
 TEST_F(CaptureServerTest, LiveViewGoesToTheCommandClientAddress)

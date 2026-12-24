@@ -417,6 +417,95 @@ TEST_F(CameraServiceTest, CaptureStreamIsHeaderThenExactBytes)
   EXPECT_TRUE(std::ranges::all_of(stream->body, [](std::byte b) { return b == std::byte{0xAB}; }));
 }
 
+TEST_F(CameraServiceTest, CapturePartialSendsResumeAcrossSteps)
+{
+  m_sensor.uxgaBytes = 50000;
+  m_link.maxTakePerCall = 1000; // a slow client: less than one step's bytes per call
+  core::CameraService service{m_sensor};
+  const auto id = service.capture(0);
+  ASSERT_TRUE(id.has_value());
+  service.step(0, false, m_link);
+  EXPECT_EQ(service.snapshot().state, CameraState::CAPTURING);
+  EXPECT_LE(m_sensor.bytesRead, core::CAMERA_STEP_BYTES) << "each step reads one budget at most";
+
+  m_link.maxTakePerCall = 0; // the client's buffer is full: nothing is read meanwhile
+  const std::size_t readBefore = m_sensor.bytesRead;
+  const std::size_t sentBefore = m_link.captureBytes.size();
+  service.step(1, false, m_link);
+  EXPECT_EQ(m_sensor.bytesRead, readBefore) << "the unsent bytes are sent before reading more";
+  EXPECT_EQ(m_link.captureBytes.size(), sentBefore);
+
+  m_link.maxTakePerCall = 777; // an odd size, to split chunks and the header
+  uint64_t now = 2;
+  for (int i = 0; i < 1000 && service.snapshot().state == CameraState::CAPTURING; ++i)
+  {
+    service.step(now++, false, m_link);
+  }
+  EXPECT_EQ(service.snapshot().state, CameraState::IDLE);
+  EXPECT_EQ(service.snapshot().photosFailed, 0U);
+  const auto stream = parseCapture(m_link.captureBytes);
+  ASSERT_TRUE(stream.has_value());
+  EXPECT_EQ(stream->header.capture_id, *id);
+  EXPECT_EQ(stream->header.size_bytes, 50000U);
+  ASSERT_EQ(stream->body.size(), 50000U);
+  EXPECT_TRUE(std::ranges::all_of(stream->body, [](std::byte b) { return b == std::byte{0xAB}; }));
+}
+
+TEST_F(CameraServiceTest, CaptureHeaderBlockedWaitsThenStreams)
+{
+  m_link.maxTakePerCall = 0;
+  core::CameraService service{m_sensor};
+  ASSERT_TRUE(service.capture(0).has_value());
+  service.step(0, false, m_link);
+  EXPECT_TRUE(m_link.captureBytes.empty());
+  EXPECT_EQ(m_sensor.bytesRead, 0U) << "nothing is read until the header is sent";
+
+  m_link.maxTakePerCall.reset();
+  stepUntilCaptureEnds(service, 1);
+  EXPECT_EQ(service.snapshot().photosFailed, 0U);
+  const auto stream = parseCapture(m_link.captureBytes);
+  ASSERT_TRUE(stream.has_value());
+  EXPECT_EQ(stream->body.size(), m_sensor.uxgaBytes);
+}
+
+TEST_F(CameraServiceTest, CaptureStalledClientFails)
+{
+  core::CameraService service{m_sensor};
+  ASSERT_TRUE(service.liveView(true, 5.0F));
+  ASSERT_TRUE(service.capture(0).has_value());
+  service.step(0, false, m_link); // header and the first budget sent
+  m_link.maxTakePerCall = 0;      // the client stops reading
+  service.step(1, false, m_link); // a chunk is read, none of it taken
+  service.step(core::CAPTURE_STALL_TIMEOUT_US - 1, false, m_link);
+  EXPECT_EQ(service.snapshot().state, CameraState::CAPTURING);
+  service.step(core::CAPTURE_STALL_TIMEOUT_US, false, m_link);
+  EXPECT_EQ(service.snapshot().state, CameraState::LIVE_VIEW);
+  EXPECT_EQ(service.snapshot().photosFailed, 1U);
+  EXPECT_EQ(m_link.closeCalls, 1);
+}
+
+TEST_F(CameraServiceTest, CaptureProgressResetsTheStallClock)
+{
+  core::CameraService service{m_sensor};
+  ASSERT_TRUE(service.capture(0).has_value());
+  service.step(0, false, m_link);
+  m_link.maxTakePerCall = 0;
+  service.step(core::CAPTURE_STALL_TIMEOUT_US - 1, false, m_link);
+  m_link.maxTakePerCall = 1; // one byte of progress
+  service.step(core::CAPTURE_STALL_TIMEOUT_US - 1, false, m_link);
+  m_link.maxTakePerCall = 0;
+  service.step(2 * core::CAPTURE_STALL_TIMEOUT_US - 2, false, m_link);
+  EXPECT_EQ(service.snapshot().state, CameraState::CAPTURING);
+  service.step(2 * core::CAPTURE_STALL_TIMEOUT_US - 1, false, m_link);
+  EXPECT_EQ(service.snapshot().state, CameraState::IDLE);
+  EXPECT_EQ(service.snapshot().photosFailed, 1U);
+}
+
+TEST_F(CameraServiceTest, CaptureStallTimeoutIsFiveSeconds)
+{
+  EXPECT_EQ(core::CAPTURE_STALL_TIMEOUT_US, 5'000'000U);
+}
+
 // ----- Updating -------------------------------------------------------------------------------
 
 TEST_F(CameraServiceTest, UpdatingStopsLiveViewAndRefusesCommands)
