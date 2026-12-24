@@ -34,6 +34,10 @@ enum class RejectReason : uint8_t
 
   // OTA session
   OTA_FAILED, ///< The update cannot start: not idle, or the image size does not fit the slot.
+
+  // Camera service
+  CAMERA_BUSY,  ///< A photo is in progress.
+  OUT_OF_RANGE, ///< A value is outside its accepted range.
 };
 
 /// The decision on one request: accepted (has a value) or refused with a reason.

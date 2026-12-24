@@ -37,7 +37,7 @@ std::size_t LiveViewChunker::chunkBytes(uint32_t index) const
 bool LiveViewChunker::encode(std::span<const std::byte> chunkData, uint32_t chunkIndex,
                              std::span<uint8_t> out, std::size_t& written) const
 {
-  if (chunkIndex >= chunkCount() || chunkData.size() > CHUNK_BYTES)
+  if (chunkIndex >= chunkCount() || chunkData.size() != chunkBytes(chunkIndex))
   {
     return false;
   }

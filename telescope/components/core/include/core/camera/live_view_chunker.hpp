@@ -32,7 +32,7 @@ public:
 
   /// Encode one chunk as a `LiveViewChunk` datagram.
   ///
-  /// @param chunkData the chunk's bytes; at most `CHUNK_BYTES`.
+  /// @param chunkData the chunk's bytes; exactly `chunkBytes(chunkIndex)` of them.
   /// @param chunkIndex position of the chunk, below `chunkCount()`.
   /// @param out        buffer for the datagram.
   /// @param written    set to the datagram's length on success.

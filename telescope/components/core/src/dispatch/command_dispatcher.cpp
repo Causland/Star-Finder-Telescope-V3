@@ -86,6 +86,10 @@ starfinder_RejectReason toWire(RejectReason reason)
     return starfinder_RejectReason_REJECT_REASON_BUSY;
   case RejectReason::OTA_FAILED:
     return starfinder_RejectReason_REJECT_REASON_OTA_FAILED;
+  case RejectReason::CAMERA_BUSY:
+    return starfinder_RejectReason_REJECT_REASON_CAMERA_BUSY;
+  case RejectReason::OUT_OF_RANGE:
+    return starfinder_RejectReason_REJECT_REASON_OUT_OF_RANGE;
   }
   return starfinder_RejectReason_REJECT_REASON_UNSPECIFIED; // unreachable: every value handled
 }

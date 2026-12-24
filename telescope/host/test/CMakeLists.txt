@@ -12,6 +12,7 @@ add_executable(core_tests
   axis_map_test.cpp
   axis_test.cpp
   command_dispatcher_test.cpp
+  camera_service_test.cpp
   command_server_test.cpp
   fake_camera_sensor_test.cpp
   config_store_test.cpp

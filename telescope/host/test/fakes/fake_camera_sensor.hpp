@@ -35,7 +35,7 @@ public:
     lastResolution = resolution;
     ++startCalls;
     m_readSoFar = 0;
-    return true;
+    return !failStart;
   }
 
   [[nodiscard]] std::optional<std::size_t> frameSize() override
@@ -57,6 +57,7 @@ public:
     const std::size_t count = std::min(out.size(), available);
     std::fill_n(out.begin(), count, fillByte);
     m_readSoFar += count;
+    bytesRead += count;
     return count;
   }
 
@@ -65,6 +66,7 @@ public:
   std::size_t vgaBytes{2000};                ///< Frame size for `VGA_640x480`.
   std::size_t uxgaBytes{50000};              ///< Frame size for `UXGA_1600x1200`.
   bool failConfigure{false};                 ///< `configure()` returns false.
+  bool failStart{false};                     ///< `startCapture()` returns false.
   bool neverFinish{false};                   ///< `frameSize()` stays `nullopt`.
   std::optional<std::size_t> failAfterBytes; ///< `read()` returns 0 after this many bytes.
   std::byte fillByte{0xAB};                  ///< Value of every frame byte.
@@ -77,6 +79,7 @@ public:
   std::optional<core::Resolution> lastResolution; ///< Resolution of the last `startCapture()`.
   int configureCalls{0};                          ///< Number of `configure()` calls.
   int startCalls{0};                              ///< Number of `startCapture()` calls.
+  std::size_t bytesRead{0};                       ///< Frame bytes handed out by `read()`, ever.
 
 private:
   [[nodiscard]] std::size_t currentFrameBytes() const

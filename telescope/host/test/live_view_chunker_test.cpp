@@ -58,7 +58,7 @@ TEST(LiveViewChunker, LastChunkCarriesRemainder)
 
 TEST(LiveViewChunker, EncodedChunkFitsOneDatagram)
 {
-  const core::LiveViewChunker chunker{4'000'000'000U, 3000};
+  const core::LiveViewChunker chunker{4'000'000'000U, 3 * CHUNK_BYTES};
   const std::vector<std::byte> data(CHUNK_BYTES, std::byte{0xFF});
   Datagram out{};
   const std::size_t length = encodeChunk(chunker, data, 2, out);
@@ -98,4 +98,15 @@ TEST(LiveViewChunker, RejectsBadIndexOrOversizedData)
   Datagram out{};
   EXPECT_EQ(encodeChunk(chunker, big, 0, out), 0U);
   EXPECT_EQ(encodeChunk(chunker, std::span<const std::byte>{big}.first(10), 3, out), 0U);
+}
+
+TEST(LiveViewChunker, RejectsDataNotTheChunksSize)
+{
+  const core::LiveViewChunker chunker{1, 3000};
+  const std::vector<std::byte> data(CHUNK_BYTES);
+  Datagram out{};
+  EXPECT_EQ(encodeChunk(chunker, std::span<const std::byte>{data}.first(199), 2, out), 0U);
+  EXPECT_EQ(encodeChunk(chunker, std::span<const std::byte>{data}.first(201), 2, out), 0U);
+  EXPECT_EQ(encodeChunk(chunker, std::span<const std::byte>{data}.first(1399), 0, out), 0U);
+  EXPECT_GT(encodeChunk(chunker, std::span<const std::byte>{data}.first(200), 2, out), 0U);
 }

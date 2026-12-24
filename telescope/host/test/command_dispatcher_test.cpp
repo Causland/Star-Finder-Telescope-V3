@@ -262,7 +262,7 @@ uint64_t timeOf(const std::optional<starfinder_Response>& response)
 
 TEST_F(CommandDispatcherTest, EveryCoreReasonMapsToTheWireReasonOfTheSameName)
 {
-  const std::array<std::pair<RejectReason, starfinder_RejectReason>, 12> cases{{
+  const std::array<std::pair<RejectReason, starfinder_RejectReason>, 14> cases{{
       {RejectReason::WRONG_MODE, starfinder_RejectReason_REJECT_REASON_WRONG_MODE},
       {RejectReason::TRAJECTORY_EMPTY, starfinder_RejectReason_REJECT_REASON_TRAJECTORY_EMPTY},
       {RejectReason::ABORT_TRAJECTORY_FIRST,
@@ -276,6 +276,8 @@ TEST_F(CommandDispatcherTest, EveryCoreReasonMapsToTheWireReasonOfTheSameName)
       {RejectReason::OUT_OF_ORDER, starfinder_RejectReason_REJECT_REASON_OUT_OF_ORDER},
       {RejectReason::BUFFER_FULL, starfinder_RejectReason_REJECT_REASON_BUFFER_FULL},
       {RejectReason::ID_MISMATCH, starfinder_RejectReason_REJECT_REASON_ID_MISMATCH},
+      {RejectReason::CAMERA_BUSY, starfinder_RejectReason_REJECT_REASON_CAMERA_BUSY},
+      {RejectReason::OUT_OF_RANGE, starfinder_RejectReason_REJECT_REASON_OUT_OF_RANGE},
   }};
   for (const auto& [core, wire] : cases)
   {
