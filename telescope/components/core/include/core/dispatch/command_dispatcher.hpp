@@ -93,6 +93,11 @@ public:
   /// @return `rejected{hello_first}`.
   [[nodiscard]] starfinder_Response helloFirst(uint64_t nowUs);
 
+  /// Set the TCP port an accepted `OtaBegin` reply names.
+  ///
+  /// @param[in] port the OTA channel's port.
+  void setOtaPort(uint16_t port);
+
   /// Whether a request is waiting for its intent's result.
   ///
   /// @return true while in flight.
@@ -110,6 +115,7 @@ private:
     PLAIN,        ///< Nothing: the result is the response.
     APPLY_CONFIG, ///< Commit or discard the staged config.
     SAVE_CONFIG,  ///< Write the config if the supervisor allowed it.
+    OTA_BEGIN,    ///< Reply with the OTA port if the update started.
   };
 
   /// The in-flight request.
@@ -165,6 +171,7 @@ private:
   Telemetry& m_telemetry;                                      ///< Owner of the telemetry rate.
   ConfigStore& m_config;                                       ///< The configuration.
   std::array<char, FIRMWARE_VERSION_SIZE> m_firmwareVersion{}; ///< Terminated version string.
+  uint16_t m_otaPort{};                                        ///< Port named in `OtaBeginReply`.
   uint32_t m_nextTag{1};                                       ///< Tag of the next queued request.
   std::optional<InFlight_t> m_inFlight;                        ///< In flight, or none.
   DispatcherSnapshot_t m_snapshot;                             ///< Counters.

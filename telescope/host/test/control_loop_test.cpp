@@ -5,6 +5,7 @@
 #include "core/axis_id.hpp"
 #include "core/control/control_loop.hpp"
 #include "core/link_state.hpp"
+#include "core/ota/ota_session.hpp"
 #include "core/reject_reason.hpp"
 #include "core/setpoint/focus_control.hpp"
 #include "core/setpoint/manual_control.hpp"
@@ -88,6 +89,36 @@ core::TrajectoryPoint_t pt(uint64_t tUs, double azDeg, double elDeg = 0.0)
 {
   return {.tUs = tUs, .azDeg = azDeg, .elDeg = elDeg};
 }
+
+/// A firmware update gate that records its calls and returns a scripted result.
+class FakeGate final : public core::FirmwareUpdateGate
+{
+public:
+  /// One recorded `start` call.
+  struct Call_t
+  {
+    uint64_t nowUs{};        ///< The time passed.
+    uint32_t sizeBytes{};    ///< The size passed.
+    core::Sha256_t sha256{}; ///< The digest passed.
+  };
+
+  [[nodiscard]] core::RequestResult start(uint64_t nowUs, uint32_t sizeBytes,
+                                          const core::Sha256_t& sha256) override
+  {
+    m_calls.push_back({.nowUs = nowUs, .sizeBytes = sizeBytes, .sha256 = sha256});
+    return m_result;
+  }
+
+  /// The recorded calls.
+  [[nodiscard]] const std::vector<Call_t>& calls() const { return m_calls; }
+
+  /// Script the result of later calls.
+  void setResult(const core::RequestResult& result) { m_result = result; }
+
+private:
+  std::vector<Call_t> m_calls;    ///< Calls so far.
+  core::RequestResult m_result{}; ///< Result to return.
+};
 
 /// A control loop over fakes, with an ideal plant: each tick, an axis's feedback reads
 /// its previous shaped position, as if the servo followed it exactly.
@@ -211,6 +242,7 @@ protected:
   test::FakeDigitalInput m_focusLow;                               ///< Focus low switch.
   test::FakeDigitalInput m_focusHigh;                              ///< Focus high switch.
   test::FakeImuSensor m_imu;                                       ///< Tube IMU.
+  FakeGate m_gate;                                                 ///< Firmware update gate.
   core::ControlLoop m_loop{CONFIG,
                            {.az = {.capture = m_captures.at(AZ), .pwm = m_pwms.at(AZ)},
                             .el = {.capture = m_captures.at(EL), .pwm = m_pwms.at(EL)},
@@ -219,7 +251,8 @@ protected:
                             .elHigh = m_elHigh,
                             .focusLow = m_focusLow,
                             .focusHigh = m_focusHigh,
-                            .imu = m_imu}};            ///< The control loop under test.
+                            .imu = m_imu,
+                            .ota = &m_gate}};          ///< The control loop under test.
   std::optional<double> m_tubeElevationDeg{45.0};      ///< Next IMU sample, in degrees, or none.
   core::TickInputs_t m_inputs{INPUTS};                 ///< Inputs for the next tick.
   std::array<double, core::AXIS_COUNT> m_plantDeg{};   ///< Plant shaft angle per axis.
@@ -603,6 +636,68 @@ TEST_F(ControlLoopTest, SaveConfigIsGatedBySupervisor)
   ASSERT_EQ(mode(), Mode::HOLD);
   submit(core::SaveConfigIntent_t{});
   EXPECT_EQ(tickOne(), std::nullopt);
+}
+
+// --- OTA ---
+
+namespace
+{
+constexpr core::Sha256_t OTA_HASH{1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15, 16,
+                                  17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32};
+} // namespace
+
+TEST_F(ControlLoopTest, BeginUpdateWithoutGateIsRefused)
+{
+  std::array<test::FakePwmOutput, core::AXIS_COUNT> pwms;
+  core::ControlLoop loop{CONFIG,
+                         {.az = {.capture = m_captures.at(AZ), .pwm = pwms.at(AZ)},
+                          .el = {.capture = m_captures.at(EL), .pwm = pwms.at(EL)},
+                          .focus = {.capture = m_captures.at(FOCUS), .pwm = pwms.at(FOCUS)},
+                          .elLow = m_elLow,
+                          .elHigh = m_elHigh,
+                          .focusLow = m_focusLow,
+                          .focusHigh = m_focusHigh,
+                          .imu = m_imu}};
+  ASSERT_TRUE(loop.submit({.tag = 5, .body = core::BeginUpdateIntent_t{.sizeBytes = 10}}));
+  const std::span<const core::IntentResult_t> results{loop.tick(m_nowUs, m_inputs)};
+  ASSERT_EQ(results.size(), 1U);
+  EXPECT_EQ(results.front().result, std::unexpected{RejectReason::OTA_FAILED});
+  // The loop here has no feedback samples, so it faults; it must not enter Updating.
+  EXPECT_NE(loop.snapshot().supervisor.mode, Mode::UPDATING);
+}
+
+TEST_F(ControlLoopTest, BeginUpdateAcceptedStartsGate)
+{
+  ticks(1);
+  const uint64_t expectedUs{m_nowUs};
+  submit(core::BeginUpdateIntent_t{.sizeBytes = 1234, .sha256 = OTA_HASH});
+  EXPECT_EQ(tickOne(), std::nullopt);
+  ASSERT_EQ(m_gate.calls().size(), 1U);
+  EXPECT_EQ(m_gate.calls().front().nowUs, expectedUs);
+  EXPECT_EQ(m_gate.calls().front().sizeBytes, 1234U);
+  EXPECT_EQ(m_gate.calls().front().sha256, OTA_HASH);
+  EXPECT_EQ(mode(), Mode::UPDATING);
+}
+
+TEST_F(ControlLoopTest, BeginUpdateGateRefusalIsReported)
+{
+  m_gate.setResult(std::unexpected{RejectReason::OTA_FAILED});
+  submit(core::BeginUpdateIntent_t{.sizeBytes = 1234, .sha256 = OTA_HASH});
+  EXPECT_EQ(tickOne(), RejectReason::OTA_FAILED);
+  m_inputs.otaFailed = true;
+  ticks(1);
+  EXPECT_EQ(mode(), Mode::HOLD);
+}
+
+TEST_F(ControlLoopTest, BeginUpdateInTrajectoryNeverReachesGate)
+{
+  append({pt(5'000'000, 1.0)});
+  submit(core::StartTrajectoryIntent_t{});
+  ticks(1);
+  ASSERT_EQ(mode(), Mode::TRAJECTORY);
+  submit(core::BeginUpdateIntent_t{.sizeBytes = 1234, .sha256 = OTA_HASH});
+  EXPECT_EQ(tickOne(), RejectReason::STOP_MOTION_FIRST);
+  EXPECT_TRUE(m_gate.calls().empty());
 }
 
 TEST_F(ControlLoopTest, ApplyConfigKeepsTheModeAndPosition)

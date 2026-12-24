@@ -104,6 +104,18 @@ message ImuState
   bool plausible = 4;
 }
 
+enum OtaFailure
+{
+  OTA_FAILURE_NONE = 0;
+  OTA_FAILURE_BEGIN = 1;     // refused, or the slot could not be opened
+  OTA_FAILURE_TOO_LONG = 2;  // more bytes than announced
+  OTA_FAILURE_WRITE = 3;
+  OTA_FAILURE_FINISH = 4;
+  OTA_FAILURE_HASH = 5;      // image digest differs from the announced one
+  OTA_FAILURE_TIMEOUT = 6;   // no data within the inactivity timeout
+  OTA_FAILURE_LINK = 7;      // the command link dropped
+}
+
 message SystemState
 {
   enum ConfigSource
@@ -121,6 +133,7 @@ message SystemState
   uint32 log_lines_dropped = 6;
   bool ota_confirmed = 7;  // running image marked valid
   uint32 tick_overruns = 8;
+  OtaFailure last_ota_failure = 9; // why the last update failed
 }
 
 message LinkStats

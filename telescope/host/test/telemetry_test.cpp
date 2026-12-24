@@ -6,6 +6,7 @@
 #include "core/control/control_loop.hpp"
 #include "core/gps/gps.hpp"
 #include "core/link/link_snapshot.hpp"
+#include "core/ota/ota_session.hpp"
 #include "core/supervisor/safety_supervisor.hpp"
 #include "core/telemetry/telemetry.hpp"
 #include "core/vec3.hpp"
@@ -38,7 +39,7 @@ protected:
   [[nodiscard]] starfinder_Telemetry assemble() const
   {
     return m_telemetry.assemble(m_control, m_link, m_config, m_gps, m_freeHeapBytes,
-                                m_logLinesDropped);
+                                m_logLinesDropped, m_ota);
   }
 
   core::Telemetry m_telemetry{"v1", 10.0F}; ///< Under test.
@@ -52,6 +53,8 @@ protected:
   uint32_t m_freeHeapBytes{}; ///< Free heap, in bytes.
   // cppcheck-suppress unusedStructMember ; false positive: `assemble` reads it.
   uint32_t m_logLinesDropped{}; ///< Lines the log forwarder lost.
+  // cppcheck-suppress unusedStructMember ; false positive: `assemble` reads it.
+  core::OtaSnapshot_t m_ota; ///< The OTA session's snapshot.
 };
 
 /// Expects every field of a wire axis to match a snapshot that has a setpoint and an output.
@@ -69,6 +72,14 @@ void expectAxis(const starfinder_AxisState& wire, const core::AxisSnapshot_t& ax
   EXPECT_EQ(wire.feedback_ok, axis.feedbackOk);
   EXPECT_EQ(wire.limit_low, axis.limitLow);
   EXPECT_EQ(wire.limit_high, axis.limitHigh);
+}
+
+TEST_F(TelemetryTest, OtaFieldsFromSnapshot)
+{
+  m_ota = {.confirmed = false, .lastFailure = core::OtaFailure::HASH};
+  const starfinder_Telemetry message{assemble()};
+  EXPECT_FALSE(message.system.ota_confirmed);
+  EXPECT_EQ(message.system.last_ota_failure, starfinder_OtaFailure_OTA_FAILURE_HASH);
 }
 
 TEST_F(TelemetryTest, StampsTheTicksTime)
@@ -315,7 +326,7 @@ TEST_F(TelemetryTest, LongVersionIsTruncated)
 
   const starfinder_Telemetry message{
       // cppcheck-suppress ignoredReturnValue ; false positive: it initializes `message`.
-      telemetry.assemble(m_control, m_link, m_config, m_gps, m_freeHeapBytes, 0)};
+      telemetry.assemble(m_control, m_link, m_config, m_gps, m_freeHeapBytes, 0, {})};
 
   EXPECT_EQ(std::string_view{message.system.firmware_version}, std::string(47, 'x'));
 }

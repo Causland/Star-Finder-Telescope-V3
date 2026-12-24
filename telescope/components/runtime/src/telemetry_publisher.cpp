@@ -29,7 +29,7 @@ bool TelemetryPublisher::due(uint64_t nowUs)
 void TelemetryPublisher::publish(const std::optional<core::ControlSnapshot_t>& control,
                                  core::LinkSnapshot_t link,
                                  const std::optional<core::GpsFix_t>& gps, uint32_t freeHeapBytes,
-                                 uint32_t logLinesDropped)
+                                 uint32_t logLinesDropped, const core::OtaSnapshot_t& ota)
 {
   const std::optional<uint32_t> address{m_server.clientAddress()};
   if (!control || !address)
@@ -40,7 +40,7 @@ void TelemetryPublisher::publish(const std::optional<core::ControlSnapshot_t>& c
   link.udpDrops = m_sender.drops();
   const std::span<const std::byte> bytes{
       core::encodeTelemetry(m_telemetry.assemble(*control, link, m_config.snapshot(), gps,
-                                                 freeHeapBytes, logLinesDropped),
+                                                 freeHeapBytes, logLinesDropped, ota),
                             m_datagram)};
   if (!bytes.empty())
   {

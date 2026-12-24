@@ -69,6 +69,22 @@ TEST(Proto, TrajectoryAppendRequestRoundTrips)
   EXPECT_FLOAT_EQ(points[1].el_deg, 45.5F);
 }
 
+TEST(Proto, OtaBeginReplyRoundTrips)
+{
+  starfinder_Response response = starfinder_Response_init_zero;
+  response.which_result = starfinder_Response_ota_begin_tag;
+  response.result.ota_begin.port = 8004;
+
+  Buffer buffer{};
+  const std::size_t length = encode(starfinder_Response_fields, response, buffer);
+  ASSERT_GT(length, 0U);
+
+  starfinder_Response decoded = starfinder_Response_init_zero;
+  ASSERT_TRUE(decode(starfinder_Response_fields, buffer, length, decoded));
+  ASSERT_EQ(decoded.which_result, starfinder_Response_ota_begin_tag);
+  EXPECT_EQ(decoded.result.ota_begin.port, 8004U);
+}
+
 TEST(Proto, RejectedResponseRoundTrips)
 {
   starfinder_Response response = starfinder_Response_init_zero;

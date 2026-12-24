@@ -7,6 +7,7 @@
 #include "core/control/control_loop.hpp"
 #include "core/gps/gps.hpp"
 #include "core/link/link_snapshot.hpp"
+#include "core/ota/ota_session.hpp"
 #include "core/telemetry/telemetry.hpp"
 #include "proto/telemetry.pb.h"
 #include "runtime/command_server.hpp"
@@ -57,9 +58,10 @@ public:
   /// @param[in] gps the GPS fix, or none.
   /// @param[in] freeHeapBytes free heap, in bytes.
   /// @param[in] logLinesDropped log lines the forwarder lost so far.
+  /// @param[in] ota the OTA session's snapshot.
   void publish(const std::optional<core::ControlSnapshot_t>& control, core::LinkSnapshot_t link,
                const std::optional<core::GpsFix_t>& gps, uint32_t freeHeapBytes,
-               uint32_t logLinesDropped);
+               uint32_t logLinesDropped, const core::OtaSnapshot_t& ota);
 
 private:
   const CommandServer& m_server;     ///< Knows the client's address.

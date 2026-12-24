@@ -372,10 +372,9 @@ TEST_F(CommandDispatcherTest, EmptyCommandIsInvalid)
 
 TEST_F(CommandDispatcherTest, UnsupportedRequestsAreRefusedByName)
 {
-  const std::array<std::pair<pb_size_t, std::string_view>, 3> cases{{
+  const std::array<std::pair<pb_size_t, std::string_view>, 2> cases{{
       {starfinder_Request_live_view_tag, "live_view"},
       {starfinder_Request_capture_tag, "capture"},
-      {starfinder_Request_ota_begin_tag, "ota_begin"},
   }};
   for (const auto& [which, name] : cases)
   {
@@ -886,3 +885,61 @@ TEST_F(CommandDispatcherTest, FailedSaveKeepsUnsaved)
 }
 
 } // namespace
+
+// ----- OTA ---------------------------------------------------------------------------------
+
+namespace
+{
+/// An `OtaBegin` request.
+///
+/// @param[in] sizeBytes the announced size.
+///
+/// @return the request, with a hash of bytes 1..32.
+starfinder_Request otaBegin(uint32_t sizeBytes)
+{
+  starfinder_Request req{request(starfinder_Request_ota_begin_tag)};
+  req.command.ota_begin.size_bytes = sizeBytes;
+  for (std::size_t i{}; i < sizeof(req.command.ota_begin.sha256); ++i)
+  {
+    req.command.ota_begin.sha256[i] = static_cast<uint8_t>(i + 1);
+  }
+  return req;
+}
+} // namespace
+
+TEST_F(CommandDispatcherTest, OtaBeginQueuesIntent)
+{
+  const auto intent{as<core::BeginUpdateIntent_t>(bodyOf(queued(700, otaBegin(4096))))};
+  ASSERT_TRUE(intent);
+  const core::BeginUpdateIntent_t body{intent.value_or(core::BeginUpdateIntent_t{})};
+  EXPECT_EQ(body.sizeBytes, 4096U);
+  for (std::size_t i{}; i < body.sha256.size(); ++i)
+  {
+    EXPECT_EQ(body.sha256.at(i), i + 1) << i;
+  }
+  EXPECT_TRUE(m_dispatcher.inFlight());
+}
+
+TEST_F(CommandDispatcherTest, OtaBeginZeroSizeIsInvalid)
+{
+  const auto rejection{rejectionOf(immediate(700, otaBegin(0)))};
+  EXPECT_EQ(rejection, (std::pair<starfinder_RejectReason, std::string_view>{
+                           starfinder_RejectReason_REJECT_REASON_INVALID, "size_bytes"}));
+  EXPECT_FALSE(m_dispatcher.inFlight());
+}
+
+TEST_F(CommandDispatcherTest, OtaBeginAcceptedRepliesWithPort)
+{
+  m_dispatcher.setOtaPort(8004);
+  const auto response{roundTrip(otaBegin(4096), {}, 1000)};
+  ASSERT_TRUE(response);
+  EXPECT_EQ(resultOf(response), starfinder_Response_ota_begin_tag);
+  EXPECT_EQ(response->result.ota_begin.port, 8004U);
+  EXPECT_EQ(timeOf(response), 1000U);
+}
+
+TEST_F(CommandDispatcherTest, OtaBeginRefusedMapsReason)
+{
+  EXPECT_EQ(reasonOf(roundTrip(otaBegin(4096), std::unexpected{RejectReason::OTA_FAILED}, 1000)),
+            starfinder_RejectReason_REJECT_REASON_OTA_FAILED);
+}

@@ -7,6 +7,7 @@
 #include "core/control/control_loop.hpp"
 #include "core/gps/gps.hpp"
 #include "core/link/link_snapshot.hpp"
+#include "core/ota/ota_session.hpp"
 #include "proto/telemetry.pb.h"
 
 #include <array>
@@ -61,7 +62,7 @@ public:
   /// @copydoc m_rateHz
   [[nodiscard]] float rateHz() const;
 
-  /// Build one message. Fields whose owner does not exist yet (OTA) stay unset.
+  /// Build one message.
   ///
   /// @param[in] control the control loop's snapshot; its tick's time stamps the message.
   /// @param[in] link the link's snapshot.
@@ -69,12 +70,13 @@ public:
   /// @param[in] gps the GPS fix, or none, which leaves the message without one.
   /// @param[in] freeHeapBytes free heap, in bytes.
   /// @param[in] logLinesDropped log lines the forwarder lost, from `LogForwarder::dropped()`.
+  /// @param[in] ota the OTA session's snapshot.
   ///
   /// @return the message.
   [[nodiscard]] starfinder_Telemetry
   assemble(const ControlSnapshot_t& control, const LinkSnapshot_t& link,
            const ConfigSnapshot_t& config, const std::optional<GpsFix_t>& gps,
-           uint32_t freeHeapBytes, uint32_t logLinesDropped) const;
+           uint32_t freeHeapBytes, uint32_t logLinesDropped, const OtaSnapshot_t& ota) const;
 
 private:
   /// Terminated version string.

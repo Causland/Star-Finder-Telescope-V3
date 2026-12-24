@@ -63,6 +63,10 @@ std::optional<SupervisorRequest> requestFor(const IntentBody& body)
         {
           return SupervisorRequest::CONFIG_SAVE;
         }
+        else if constexpr (std::is_same_v<Intent, BeginUpdateIntent_t>)
+        {
+          return SupervisorRequest::BEGIN_UPDATE;
+        }
         else
         {
           // A new intent type must be added above, or listed here if it has a single owner.
@@ -95,7 +99,7 @@ ControlLoop::ControlLoop(const ControlLoopConfig_t& config, const ControlLoopHar
              Axis{config.axes.at(EL), hardware.el.capture, hardware.el.pwm},
              Axis{config.axes.at(FOCUS), hardware.focus.capture, hardware.focus.pwm}},
       m_elLow{hardware.elLow}, m_elHigh{hardware.elHigh}, m_focusLow{hardware.focusLow},
-      m_focusHigh{hardware.focusHigh}, m_imuSensor{hardware.imu}
+      m_focusHigh{hardware.focusHigh}, m_imuSensor{hardware.imu}, m_ota{hardware.ota}
 {
 }
 
@@ -153,7 +157,7 @@ std::span<const IntentResult_t> ControlLoop::tick(uint64_t nowUs, const TickInpu
   const SupervisorOutputs_t out{m_supervisor.step(nowUs, supervisorInputs)};
 
   // 4. Apply decisions.
-  applyDecisions(out);
+  applyDecisions(nowUs, out);
 
   // 5. Select setpoint sources.
   const std::optional<AzEl_t> azEl{azElTarget(nowUs, out.mode)};
@@ -207,7 +211,8 @@ const ControlSnapshot_t& ControlLoop::snapshot() const
 /// @details
 /// `TrajectoryAppend` and `ApplyConfig` are answered here, before the supervisor step, so an
 /// append and a `StartTrajectory` in the same burst see a non-empty buffer, and a new config
-/// governs this whole tick.
+/// governs this whole tick. A `BeginUpdate` without an update gate is refused here too, so the
+/// supervisor never enters Updating with nothing to run the update.
 std::span<const SupervisorRequest> ControlLoop::drainIntents(uint64_t nowUs)
 {
   m_requestCount = 0;
@@ -223,6 +228,10 @@ std::span<const SupervisorRequest> ControlLoop::drainIntents(uint64_t nowUs)
     else if (const auto* apply{std::get_if<ApplyConfigIntent_t>(&intent.body)})
     {
       applyConfig(apply->config);
+    }
+    else if (m_ota == nullptr && std::holds_alternative<BeginUpdateIntent_t>(intent.body))
+    {
+      m_results.at(i).result = std::unexpected{RejectReason::OTA_FAILED};
     }
     else if (const std::optional<SupervisorRequest> request{requestFor(intent.body)})
     {
@@ -252,9 +261,11 @@ void ControlLoop::applyConfig(const ControlLoopConfig_t& config)
 /// @details
 /// Second owners are called in queue order, only for accepted requests: `ManualMove` →
 /// manual `set`, `StopManual` → manual `clear`, `Focus` → focus `set` (a jog against this
-/// tick's measured focus angle). Manual control is also cleared whenever the mode is not
+/// tick's measured focus angle), `BeginUpdate` → the update gate's `start`, whose refusal
+/// replaces the supervisor's acceptance (the session then fails and the next tick leaves
+/// Updating). Manual control is also cleared whenever the mode is not
 /// Manual, so a manual move never survives leaving Manual. Then the clear flags.
-void ControlLoop::applyDecisions(const SupervisorOutputs_t& out)
+void ControlLoop::applyDecisions(uint64_t nowUs, const SupervisorOutputs_t& out)
 {
   for (std::size_t k{}; k < m_requestCount; ++k)
   {
@@ -277,6 +288,11 @@ void ControlLoop::applyDecisions(const SupervisorOutputs_t& out)
     else if (const auto* focus{std::get_if<FocusIntent_t>(&body)})
     {
       m_focus.set(focus->move, m_measured.at(FOCUS).angleDeg);
+    }
+    else if (const auto* update{std::get_if<BeginUpdateIntent_t>(&body)})
+    {
+      // `drainIntents` refused the request without a gate, so one exists here.
+      m_results.at(i).result = m_ota->start(nowUs, update->sizeBytes, update->sha256);
     }
   }
   if (out.mode != Mode::MANUAL)

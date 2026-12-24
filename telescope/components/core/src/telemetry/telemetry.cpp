@@ -6,6 +6,7 @@
 #include "core/axis_id.hpp"
 #include "core/config/config_store.hpp"
 #include "core/gps/gps.hpp"
+#include "core/ota/ota_session.hpp"
 #include "core/supervisor/safety_supervisor.hpp"
 #include "core/text.hpp"
 #include "core/vec3.hpp"
@@ -46,6 +47,35 @@ starfinder_Mode toWire(Mode mode)
     return starfinder_Mode_MODE_UPDATING;
   }
   return starfinder_Mode_MODE_UNSPECIFIED; // unreachable: every value handled
+}
+
+/// The wire OTA failure with the same name as a core one.
+///
+/// @param[in] failure the core failure.
+///
+/// @return the wire failure.
+starfinder_OtaFailure toWire(OtaFailure failure)
+{
+  switch (failure)
+  {
+  case OtaFailure::NONE:
+    return starfinder_OtaFailure_OTA_FAILURE_NONE;
+  case OtaFailure::BEGIN:
+    return starfinder_OtaFailure_OTA_FAILURE_BEGIN;
+  case OtaFailure::TOO_LONG:
+    return starfinder_OtaFailure_OTA_FAILURE_TOO_LONG;
+  case OtaFailure::WRITE:
+    return starfinder_OtaFailure_OTA_FAILURE_WRITE;
+  case OtaFailure::FINISH:
+    return starfinder_OtaFailure_OTA_FAILURE_FINISH;
+  case OtaFailure::HASH:
+    return starfinder_OtaFailure_OTA_FAILURE_HASH;
+  case OtaFailure::TIMEOUT:
+    return starfinder_OtaFailure_OTA_FAILURE_TIMEOUT;
+  case OtaFailure::LINK:
+    return starfinder_OtaFailure_OTA_FAILURE_LINK;
+  }
+  return starfinder_OtaFailure_OTA_FAILURE_NONE; // unreachable: every value handled
 }
 
 /// The wire fault kind with the same name as a core one.
@@ -162,7 +192,8 @@ float Telemetry::rateHz() const
 starfinder_Telemetry Telemetry::assemble(
     const ControlSnapshot_t& control, const LinkSnapshot_t& link, const ConfigSnapshot_t& config,
     // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): two counts; the names say which.
-    const std::optional<GpsFix_t>& gps, uint32_t freeHeapBytes, uint32_t logLinesDropped) const
+    const std::optional<GpsFix_t>& gps, uint32_t freeHeapBytes, uint32_t logLinesDropped,
+    const OtaSnapshot_t& ota) const
 {
   starfinder_Telemetry message = starfinder_Telemetry_init_zero;
   message.telescope_time_us = control.nowUs;
@@ -223,6 +254,8 @@ starfinder_Telemetry Telemetry::assemble(
   message.system.link.udp_drops = link.udpDrops;
   message.system.log_lines_dropped = logLinesDropped;
   message.system.tick_overruns = control.overruns;
+  message.system.ota_confirmed = ota.confirmed;
+  message.system.last_ota_failure = toWire(ota.lastFailure);
   // Every fallback boots on the defaults; the boot log says why.
   message.system.config_source = config.source == ConfigSource::STORED
                                      ? starfinder_SystemState_ConfigSource_CONFIG_SOURCE_STORED

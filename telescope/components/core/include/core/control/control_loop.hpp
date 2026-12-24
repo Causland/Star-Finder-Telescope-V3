@@ -6,11 +6,13 @@
 #include "core/axis/axis.hpp"
 #include "core/axis_id.hpp"
 #include "core/hw/digital_input.hpp"
+#include "core/hw/firmware_update_target.hpp"
 #include "core/hw/imu_sensor.hpp"
 #include "core/hw/pulse_capture.hpp"
 #include "core/hw/pwm_output.hpp"
 #include "core/imu/imu.hpp"
 #include "core/link_state.hpp"
+#include "core/ota/ota_session.hpp"
 #include "core/reject_reason.hpp"
 #include "core/setpoint/focus_control.hpp"
 #include "core/setpoint/manual_control.hpp"
@@ -94,11 +96,18 @@ struct SaveConfigIntent_t
 {
 };
 
+/// Hold → Updating; the update gate starts the session when the supervisor accepts.
+struct BeginUpdateIntent_t
+{
+  uint32_t sizeBytes{}; ///< Announced image size.
+  Sha256_t sha256{};    ///< Announced image digest.
+};
+
 /// A command for an owner in the tick.
 using IntentBody =
     std::variant<TrajectoryAppendIntent_t, StartTrajectoryIntent_t, AbortTrajectoryIntent_t,
                  ManualMoveIntent_t, StopManualIntent_t, FocusIntent_t, ClearFaultIntent_t,
-                 ApplyConfigIntent_t, SaveConfigIntent_t>;
+                 ApplyConfigIntent_t, SaveConfigIntent_t, BeginUpdateIntent_t>;
 
 /// A queued intent and the tag its result is returned under.
 struct Intent_t
@@ -158,6 +167,8 @@ struct ControlLoopHardware
   DigitalInput& focusLow;  ///< Focus low limit switch.
   DigitalInput& focusHigh; ///< Focus high limit switch.
   ImuSensor& imu;          ///< Tube accelerometer and magnetometer.
+  /// Starts firmware updates; none refuses every `BeginUpdateIntent_t`.
+  FirmwareUpdateGate* ota{};
 };
 
 /// Runs one control tick in a fixed order (docs/architecture/core/control-loop.md).
@@ -215,8 +226,9 @@ private:
 
   /// Step 4: call the second owner of each accepted request, then apply the clear flags.
   ///
+  /// @param[in] nowUs the current telescope time, in µs.
   /// @param[in] out the supervisor's decisions.
-  void applyDecisions(const SupervisorOutputs_t& out);
+  void applyDecisions(uint64_t nowUs, const SupervisorOutputs_t& out);
 
   /// Step 5: the az/el target for the mode.
   ///
@@ -238,6 +250,7 @@ private:
   DigitalInput& m_focusLow;                 ///< Focus low limit switch.
   DigitalInput& m_focusHigh;                ///< Focus high limit switch.
   ImuSensor& m_imuSensor;                   ///< Tube accelerometer and magnetometer.
+  FirmwareUpdateGate* m_ota;                ///< Starts firmware updates, or none.
 
   std::array<Intent_t, INTENT_QUEUE_CAPACITY> m_queue;               ///< Intents for the next tick.
   std::size_t m_queued{};                                            ///< Number of queued intents.

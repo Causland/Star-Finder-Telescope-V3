@@ -203,11 +203,18 @@ message Response
     CaptureReply capture = 5;
     ConfigGetReply config_get = 6;
     ConfigSetReply config_set = 7;
+    OtaBeginReply ota_begin = 8;
   }
 }
 
 message Accepted
 {
+}
+
+// The accepted `OtaBegin`: where to stream the image.
+message OtaBeginReply
+{
+  uint32 port = 1; // TCP port of the OTA channel on the telescope
 }
 
 message HelloReply

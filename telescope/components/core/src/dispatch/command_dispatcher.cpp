@@ -16,6 +16,7 @@
 #include <optional>
 #include <span>
 #include <string_view>
+#include <tuple>
 
 namespace core
 {
@@ -228,6 +229,27 @@ IntentOrField toIntent(const starfinder_ClearFault& /*clear*/)
 {
   return ClearFaultIntent_t{};
 }
+
+/// The intent for an `OtaBegin`: the size must be positive.
+///
+/// @details
+/// The slot's capacity is the session's check (state), not shape. The hash is fixed at 32
+/// bytes by the wire type.
+///
+/// @param[in] begin the request.
+///
+/// @return the intent, or the invalid field.
+IntentOrField toIntent(const starfinder_OtaBegin& begin)
+{
+  if (begin.size_bytes == 0)
+  {
+    return std::unexpected{"size_bytes"};
+  }
+  static_assert(sizeof(begin.sha256) == std::tuple_size_v<Sha256_t>);
+  BeginUpdateIntent_t intent{.sizeBytes = begin.size_bytes, .sha256 = {}};
+  std::ranges::copy(begin.sha256, intent.sha256.begin());
+  return intent;
+}
 } // namespace
 
 /// @details
@@ -333,7 +355,14 @@ DispatchOutcome CommandDispatcher::handle(uint64_t nowUs, const starfinder_Reque
   case starfinder_Request_config_save_tag:
     return putInFlight(SaveConfigIntent_t{}, InFlightKind::SAVE_CONFIG);
   case starfinder_Request_ota_begin_tag:
-    return unsupported("ota_begin");
+  {
+    const IntentOrField body{toIntent(request.command.ota_begin)};
+    if (!body)
+    {
+      return reject(nowUs, starfinder_RejectReason_REJECT_REASON_INVALID, body.error());
+    }
+    return putInFlight(*body, InFlightKind::OTA_BEGIN);
+  }
   default:
     return unsupported({});
   }
@@ -352,7 +381,14 @@ std::optional<starfinder_Response> CommandDispatcher::complete(const IntentResul
   }
   const InFlightKind kind{m_inFlight->kind};
   m_inFlight.reset();
-  if (kind != InFlightKind::PLAIN)
+  if (kind == InFlightKind::OTA_BEGIN && result.result)
+  {
+    starfinder_Response response{stamped(result.nowUs)};
+    response.which_result = starfinder_Response_ota_begin_tag;
+    response.result.ota_begin.port = m_otaPort;
+    return response;
+  }
+  if (kind == InFlightKind::APPLY_CONFIG || kind == InFlightKind::SAVE_CONFIG)
   {
     return completeConfig(kind, result);
   }
@@ -403,6 +439,11 @@ starfinder_Response CommandDispatcher::helloFirst(uint64_t nowUs)
 {
   ++m_snapshot.requests;
   return reject(nowUs, starfinder_RejectReason_REJECT_REASON_HELLO_FIRST);
+}
+
+void CommandDispatcher::setOtaPort(uint16_t port)
+{
+  m_otaPort = port;
 }
 
 bool CommandDispatcher::inFlight() const
