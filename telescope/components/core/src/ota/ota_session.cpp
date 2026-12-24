@@ -7,7 +7,8 @@ namespace core
 {
 
 OtaSession::OtaSession(FirmwareUpdateTarget& target)
-    : m_target(target), m_confirmed(!target.pendingVerify())
+    : m_target(target), m_bootedPendingVerify(target.pendingVerify()),
+      m_confirmed(!m_bootedPendingVerify)
 {
 }
 
@@ -167,6 +168,7 @@ OtaSnapshot_t OtaSession::snapshot() const
   return {.state = m_state,
           .bytesReceived = m_received,
           .confirmed = m_confirmed,
+          .bootedPendingVerify = m_bootedPendingVerify,
           .lastFailure = m_lastFailure};
 }
 

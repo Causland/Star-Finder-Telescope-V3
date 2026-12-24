@@ -46,6 +46,7 @@ struct OtaSnapshot_t
   OtaState state{OtaState::IDLE};           ///< Where the update is.
   uint32_t bytesReceived{};                 ///< Image bytes written so far.
   bool confirmed{};                         ///< The running image is confirmed valid.
+  bool bootedPendingVerify{};               ///< The running image was pending verification at boot.
   OtaFailure lastFailure{OtaFailure::NONE}; ///< Why the last update failed.
 };
 
@@ -157,6 +158,7 @@ private:
   bool m_abortPending{false};     ///< `service` must abort the slot.
   bool m_markValidPending{false}; ///< `service` must confirm the running image.
   LinkState m_lastLink{LinkState::DISCONNECTED}; ///< The link state at the last `step`.
+  bool m_bootedPendingVerify;                    ///< The target's `pendingVerify` at construction.
   bool m_confirmed;                              ///< The running image is confirmed valid.
   bool m_rebootRequested{false};                 ///< A verified image was activated.
 };

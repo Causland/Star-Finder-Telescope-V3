@@ -134,6 +134,7 @@ message SystemState
   bool ota_confirmed = 7;  // running image marked valid
   uint32 tick_overruns = 8;
   OtaFailure last_ota_failure = 9; // why the last update failed
+  bool booted_pending_verify = 10; // running image booted from an update, awaiting confirmation
 }
 
 message LinkStats

@@ -264,6 +264,9 @@ TEST_F(OtaSessionTest, ConfirmsOnceAfterPendingBoot)
 
   EXPECT_THAT(target.calls, ElementsAre("markValid"));
   EXPECT_TRUE(pendingSession.snapshot().confirmed);
+  // Still reported after confirmation: the ground station tells a booted update from a
+  // rollback by it.
+  EXPECT_TRUE(pendingSession.snapshot().bootedPendingVerify);
 }
 
 TEST_F(OtaSessionTest, FailedConfirmationIsRetried)
@@ -293,6 +296,7 @@ TEST_F(OtaSessionTest, FailedConfirmationIsRetried)
 TEST_F(OtaSessionTest, NotPendingIsConfirmedAtBoot)
 {
   EXPECT_TRUE(session.snapshot().confirmed);
+  EXPECT_FALSE(session.snapshot().bootedPendingVerify);
   EXPECT_FALSE(session.step(0, LinkState::CONNECTED));
   session.service();
   EXPECT_THAT(target.calls, IsEmpty());

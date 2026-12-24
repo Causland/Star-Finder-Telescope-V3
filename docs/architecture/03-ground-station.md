@@ -196,8 +196,9 @@ snapshot and page state in, intents out.
   SHA-256 and shows both), then **Update**, enabled only with an image loaded, a connected
   link and the telescope in Hold. `ground_core::ota::update` sends `OtaBegin`, streams the
   image to the port in `OtaBeginReply` and shows progress (sending, rebooting, done). It
-  ends `Done` when the telescope reconnects after its reboot confirmed and running the
-  image's version; `RolledBack` when it confirmed another version; or the failure the
+  ends `Done` when the telescope reconnects after its reboot confirmed, booted pending
+  verification (`booted_pending_verify`) and running the image's version; `RolledBack`
+  when it confirmed an image that was not pending or another version; or the failure the
   telescope reports (`last_ota_failure`, e.g. hash mismatch) once back in Hold. The page
   shows what is running and whether it is confirmed. The path is remembered between runs.
 - **Config**: the page edits every telescope parameter. The field table

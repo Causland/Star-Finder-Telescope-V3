@@ -68,10 +68,12 @@ calls the target.
 | `failed` (in the OTA snapshot) | supervisor (Updating → Hold), read in tick step 2 |
 | Reboot request | composition root |
 
-**Snapshot:** state, bytes received, `confirmed`, `lastFailure`. Telemetry carries
-`ota_confirmed` and `last_ota_failure` (`OtaFailure`: none, begin, too_long, write,
-finish, hash, timeout, link), so the ground station learns why an update failed after
-the session is back in `Idle`.
+**Snapshot:** state, bytes received, `confirmed`, `bootedPendingVerify`, `lastFailure`.
+Telemetry carries `ota_confirmed`, `booted_pending_verify` (the running image was pending
+verification at boot, i.e. it is a new update rather than a rollback; it stays true after
+confirmation) and `last_ota_failure` (`OtaFailure`: none, begin, too_long, write, finish,
+hash, timeout, link), so the ground station learns why an update failed after the session
+is back in `Idle`.
 
 ## Invariants
 
@@ -136,10 +138,12 @@ the session is back in `Idle`.
   it. Passing the image size instead erases that much up front and can block for seconds.
 - **Ground side.** `ground_core::ota::update` checks Hold, sends `OtaBegin`, connects to the
   telescope's address on the port in `OtaBeginReply`, streams the image, and waits.
-  Success is a reboot that reconnects confirmed. The ground reports `RolledBack` when the
-  version after the reboot differs from the image's (a rollback looks like a confirmed
-  old image), and `Telescope(reason)` when telemetry in Hold shows a `last_ota_failure`
-  newer than the accept.
+  Success is a reboot that reconnects confirmed, with `booted_pending_verify` set and the
+  image's version running. The ground reports `RolledBack` when the reboot comes back
+  confirmed but not `booted_pending_verify` (the old, already valid image booted; with
+  bench builds the versions can match) or running another version, and
+  `Telescope(reason)` when telemetry in Hold shows a `last_ota_failure` newer than the
+  accept.
 
 ## Testing
 

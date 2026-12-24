@@ -128,11 +128,16 @@ pub enum OtaError {
     Session(SessionError),
 }
 
-/// The outcome of a reboot that came back confirmed. A confirmed old image after a rollback
-/// looks the same as a confirmed new one, so the running version decides. Flashing the same
-/// version again cannot be told from a rollback and counts as success.
-fn outcome_after_reboot(running: &str, image: &FirmwareImage) -> Result<String, OtaError> {
-    if running == image.version {
+/// The outcome of a reboot that came back confirmed. The new image boots pending
+/// verification; a rollback boots the old image, already valid, so `booted_pending_verify`
+/// tells them apart even when both carry the same version (a bench build). A pending image
+/// of another version than `image` is a rollback too.
+fn outcome_after_reboot(
+    running: &str,
+    booted_pending_verify: bool,
+    image: &FirmwareImage,
+) -> Result<String, OtaError> {
+    if booted_pending_verify && running == image.version {
         Ok(running.to_string())
     } else {
         Err(OtaError::RolledBack {
@@ -174,9 +179,10 @@ impl From<SessionError> for OtaError {
 /// Updates the telescope's firmware and returns the version it runs afterwards.
 ///
 /// `telescope` is the session's command address: the OTA connection goes to its IP and the
-/// port from the `OtaBegin` reply. A reboot that comes back confirmed but running another
-/// version than `image` is `RolledBack`; a same-version reflash counts as success. Progress is published on `progress`; the final state
-/// (`Done` or `Failed`) is published before returning.
+/// port from the `OtaBegin` reply. Success is a reboot that comes back confirmed, booted
+/// pending verification and running `image`'s version; a confirmed reboot into an image
+/// that was not pending, or into another version, is `RolledBack`. Progress is published
+/// on `progress`; the final state (`Done` or `Failed`) is published before returning.
 pub async fn update(
     session: &Session,
     telescope: SocketAddr,
@@ -281,9 +287,10 @@ async fn run(
     .await
 }
 
-/// Waits for a reboot that comes back confirmed, or a failure shown by telemetry in Hold
-/// without a reconnect. Telemetry stamped before the telescope took `OtaBegin` is ignored
-/// on the failure path, so an earlier update's failure does not count.
+/// Waits for a reboot that comes back confirmed (judged by [`outcome_after_reboot`]), or a
+/// failure shown by telemetry in Hold without a reconnect. Telemetry stamped before the
+/// telescope took `OtaBegin` is ignored on the failure path, so an earlier update's
+/// failure does not count.
 async fn wait_outcome(
     session: &Session,
     image: &FirmwareImage,
@@ -299,9 +306,13 @@ async fn wait_outcome(
                 let system = telemetry.system.as_ref();
                 if state.reconnects > reconnects {
                     if state.last_reconnect.is_some_and(|r| r.rebooted)
-                        && system.is_some_and(|s| s.ota_confirmed)
+                        && let Some(system) = system.filter(|s| s.ota_confirmed)
                     {
-                        return outcome_after_reboot(&state.hello.firmware_version, image);
+                        return outcome_after_reboot(
+                            &state.hello.firmware_version,
+                            system.booted_pending_verify,
+                            image,
+                        );
                     }
                 } else if telemetry.mode() == Mode::Hold
                     && telemetry.telescope_time_us >= accepted_at_us
@@ -327,8 +338,12 @@ async fn wait_outcome(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{connected, send_telemetry, synthetic_image, wait_state};
-    use starfinder_proto::{SystemState, Telemetry};
+    use crate::test_support::{
+        FIRMWARE, Fake, accept_fake, accept_fake_at, connected, send_telemetry, synthetic_image,
+        test_config, wait_state,
+    };
+    use starfinder_proto::{ClearFault, SystemState, Telemetry};
+    use tokio::net::TcpListener;
 
     fn parse(bytes: Vec<u8>) -> Result<FirmwareImage, ImageError> {
         FirmwareImage::parse(PathBuf::from("t.bin"), bytes)
@@ -368,10 +383,141 @@ mod tests {
     #[test]
     fn reboot_outcome_detects_a_rollback() {
         let image = parse(synthetic_image("v2", 4096)).unwrap();
-        assert_eq!(outcome_after_reboot("v2", &image).unwrap(), "v2");
-        let error = outcome_after_reboot("v1", &image).unwrap_err();
+        assert_eq!(outcome_after_reboot("v2", true, &image).unwrap(), "v2");
+        let error = outcome_after_reboot("v1", true, &image).unwrap_err();
         assert!(
             matches!(&error, OtaError::RolledBack { running } if running == "v1"),
+            "{error:?}"
+        );
+        let error = outcome_after_reboot("v2", false, &image).unwrap_err();
+        assert!(
+            matches!(&error, OtaError::RolledBack { running } if running == "v2"),
+            "{error:?}"
+        );
+    }
+
+    /// A session connected to a fake telescope, and the listener its redial reaches.
+    async fn connected_with_listener() -> (Session, Fake, TcpListener) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config = test_config(listener.local_addr().unwrap());
+        let (session, (fake, _)) =
+            tokio::join!(Session::connect(config), accept_fake(&listener, 1));
+        (session.unwrap(), fake, listener)
+    }
+
+    /// Runs `wait_outcome` for `image` on its own task, as `run` does after the last byte,
+    /// with the update accepted at `accepted_at_us` and no reconnect before it.
+    fn spawn_wait(
+        session: &Session,
+        image: FirmwareImage,
+        accepted_at_us: u64,
+        within: Duration,
+    ) -> tokio::task::JoinHandle<Result<String, OtaError>> {
+        let session = session.clone();
+        tokio::spawn(async move {
+            wait_outcome(&session, &image, 0, accepted_at_us, Instant::now() + within).await
+        })
+    }
+
+    fn hold_with(time_us: u64, system: SystemState) -> Telemetry {
+        Telemetry {
+            telescope_time_us: time_us,
+            mode: Mode::Hold as i32,
+            system: Some(system),
+            ..Default::default()
+        }
+    }
+
+    fn failed(reason: OtaFailure) -> SystemState {
+        let mut system = SystemState::default();
+        system.set_last_ota_failure(reason);
+        system
+    }
+
+    /// Drops the fake telescope and answers the redial as a telescope that rebooted (its
+    /// clock restarted below the old one's), then sends the new boot's telemetry.
+    async fn reboot_into(
+        session: &Session,
+        mut fake: Fake,
+        listener: &TcpListener,
+        system: SystemState,
+    ) -> Fake {
+        // Move the old boot's clock well past a fresh boot's, so the redial reads as a reboot.
+        fake.clock_us = 100_000_000 - 1;
+        let telescope = async {
+            fake.next_command().await;
+            fake.accept().await;
+        };
+        let (result, ()) = tokio::join!(
+            session.request(request::Command::ClearFault(ClearFault {})),
+            telescope
+        );
+        result.unwrap();
+        drop(fake);
+        let (fake, _) = timeout(
+            Duration::from_secs(2),
+            accept_fake_at(listener, 1, 1_000_000),
+        )
+        .await
+        .expect("no redial");
+        let state = wait_state(session, Duration::from_secs(2), |s| s.reconnects == 1).await;
+        assert!(state.last_reconnect.unwrap().rebooted);
+        send_telemetry(session, hold_with(1_100_000, system)).await;
+        fake
+    }
+
+    #[tokio::test]
+    async fn a_failure_stamped_before_the_accept_is_ignored() {
+        let (session, _fake) = connected().await;
+        let image = parse(synthetic_image(FIRMWARE, 4096)).unwrap();
+        let wait = spawn_wait(&session, image, 5_000_000, Duration::from_millis(300));
+        send_telemetry(&session, hold_with(4_000_000, failed(OtaFailure::Hash))).await;
+        let error = wait.await.unwrap().unwrap_err();
+        assert!(matches!(error, OtaError::Timeout), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn a_failure_in_hold_after_the_accept_is_the_telescopes_reason() {
+        let (session, _fake) = connected().await;
+        let image = parse(synthetic_image(FIRMWARE, 4096)).unwrap();
+        let wait = spawn_wait(&session, image, 5_000_000, Duration::from_secs(2));
+        send_telemetry(&session, hold_with(6_000_000, failed(OtaFailure::Hash))).await;
+        let error = wait.await.unwrap().unwrap_err();
+        assert!(
+            matches!(error, OtaError::Telescope(OtaFailure::Hash)),
+            "{error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reboot_into_the_pending_image_confirmed_is_done() {
+        let (session, fake, listener) = connected_with_listener().await;
+        let image = parse(synthetic_image(FIRMWARE, 4096)).unwrap();
+        let wait = spawn_wait(&session, image, 0, Duration::from_secs(5));
+        let system = SystemState {
+            ota_confirmed: true,
+            booted_pending_verify: true,
+            ..Default::default()
+        };
+        let _fake = reboot_into(&session, fake, &listener, system).await;
+        assert_eq!(wait.await.unwrap().unwrap(), FIRMWARE);
+    }
+
+    #[tokio::test]
+    async fn a_reboot_into_an_image_that_was_not_pending_is_a_rollback() {
+        // A rollback boots the old, already valid image; with the same version (a bench
+        // build) only `booted_pending_verify` tells it from the new one.
+        let (session, fake, listener) = connected_with_listener().await;
+        let image = parse(synthetic_image(FIRMWARE, 4096)).unwrap();
+        let wait = spawn_wait(&session, image, 0, Duration::from_secs(5));
+        let system = SystemState {
+            ota_confirmed: true,
+            ..Default::default()
+        };
+        let _fake = reboot_into(&session, fake, &listener, system).await;
+        let error = wait.await.unwrap().unwrap_err();
+        assert!(
+            matches!(&error, OtaError::RolledBack { running } if running == FIRMWARE),
             "{error:?}"
         );
     }

@@ -80,6 +80,12 @@ TEST_F(TelemetryTest, OtaFieldsFromSnapshot)
   const starfinder_Telemetry message{assemble()};
   EXPECT_FALSE(message.system.ota_confirmed);
   EXPECT_EQ(message.system.last_ota_failure, starfinder_OtaFailure_OTA_FAILURE_HASH);
+  EXPECT_FALSE(message.system.booted_pending_verify);
+
+  m_ota = {.confirmed = true, .bootedPendingVerify = true};
+  const starfinder_Telemetry booted{assemble()};
+  EXPECT_TRUE(booted.system.ota_confirmed);
+  EXPECT_TRUE(booted.system.booted_pending_verify);
 }
 
 TEST_F(TelemetryTest, StampsTheTicksTime)

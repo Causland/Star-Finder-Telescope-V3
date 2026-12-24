@@ -255,6 +255,7 @@ starfinder_Telemetry Telemetry::assemble(
   message.system.log_lines_dropped = logLinesDropped;
   message.system.tick_overruns = control.overruns;
   message.system.ota_confirmed = ota.confirmed;
+  message.system.booted_pending_verify = ota.bootedPendingVerify;
   message.system.last_ota_failure = toWire(ota.lastFailure);
   // Every fallback boots on the defaults; the boot log says why.
   message.system.config_source = config.source == ConfigSource::STORED
