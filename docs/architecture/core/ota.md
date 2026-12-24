@@ -35,8 +35,9 @@ calls the target.
   (Hold → Updating). Accepts when the session is `Idle` with no deferred cleanup pending
   and `0 < size ≤ slot size`; otherwise `OTA_FAILED`. It does not open the slot. Its
   result is the `OtaBegin` response; an accept carries `OtaBeginReply` with the OTA port.
-- `step(now, LinkState) → bool`: checks the inactivity timeout and that the link is `Connected`. Returns true
-  on the one tick that reports a failure, and the session then returns to `Idle`.
+- `step(now, LinkState) → bool`: checks the inactivity timeout and that the link is
+  `Connected`. Returns true on the one tick that reports a failure, and the session then
+  returns to `Idle`.
 
 **OTA task side** (call the target):
 
@@ -93,8 +94,8 @@ the session is back in `Idle`.
 - **Confirmation:** at boot, if `pendingVerify()` is true, `confirmed` is false.
   The first time `LinkState` becomes `Connected`, `markValid()` is called and
   `confirmed` becomes true if it succeeded; a failed `markValid()` is retried the next
-  time the link becomes `Connected`, not on every pass. If the image never gets that far, the next reboot rolls
-  back to the previous image.
+  time the link becomes `Connected`, not on every pass. If the image never gets that far,
+  the next reboot rolls back to the previous image.
 - Flash writes happen only in Updating, where all outputs are off.
 
 ## Variation points
@@ -111,15 +112,17 @@ the session is back in `Idle`.
   it. `tick` skips `step` when the lock is held (the next uncontended tick runs it).
   `start` under contention is refused with `OTA_FAILED`, and the next tick reports that
   failure once, so the supervisor leaves Updating; so is any `start` the session refuses
-  (e.g. one still `Failed` after a contended tick already reported that failure). A failure the OTA task causes is
-  reported once too, even by a contended tick. `snapshot` reads a copy kept under its
-  own small lock, so telemetry never waits behind flash either.
+  (e.g. one still `Failed` after a contended tick already reported that failure). A
+  failure the OTA task causes is reported once too, even by a contended tick. `snapshot`
+  reads a copy kept under its own small lock, so telemetry never waits behind flash
+  either.
 - **OTA channel shell.** `runtime::OtaServer` listens on TCP port 8004 (`OTA_PORT`; 0
   picks a free port, which `OtaBeginReply` reports). It accepts one client while the
   session is `accepting`, calls `connected` on that accept, and passes bytes to `data`;
   any other connection is closed at once. When the client hangs up the session times
   out; a new connection before then fails the update with `link` rather than reopening
-  the slot, since the bytes already written cannot be resumed. It runs `service` after each pass. Sockets are non-blocking and close-on-exec.
+  the slot, since the bytes already written cannot be resumed. It runs `service` after
+  each pass. Sockets are non-blocking and close-on-exec.
 - **`begin()` runs at connect, on the OTA task,** not in `start`: opening the slot is a
   flash operation, which the tick must not do. The cost is that the slot is opened only
   when the ground station connects; until then the session is `Receiving` with nothing
