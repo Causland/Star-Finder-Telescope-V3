@@ -199,6 +199,15 @@ TEST_F(OtaSessionTest, LinkLossFails)
   EXPECT_EQ(session.snapshot().lastFailure, OtaFailure::LINK);
 }
 
+TEST_F(OtaSessionTest, SilentLinkFails)
+{
+  // The supervisor leaves Updating on any link state but connected; so must the session.
+  startAndConnect(10);
+  EXPECT_TRUE(session.step(1, LinkState::SILENT));
+  EXPECT_EQ(session.snapshot().lastFailure, OtaFailure::LINK);
+  EXPECT_EQ(session.snapshot().state, OtaState::IDLE);
+}
+
 TEST_F(OtaSessionTest, RetryAfterFailureStartsClean)
 {
   target.finishHash = OTHER_HASH;

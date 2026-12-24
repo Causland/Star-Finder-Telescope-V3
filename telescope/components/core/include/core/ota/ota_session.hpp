@@ -34,7 +34,7 @@ enum class OtaFailure : uint8_t
   FINISH,   ///< Closing or activating the slot failed.
   HASH,     ///< The image's SHA-256 differs from the announced one.
   TIMEOUT,  ///< No data arrived within `OTA_INACTIVITY_TIMEOUT_US`.
-  LINK,     ///< The command link dropped during the update.
+  LINK,     ///< The command link went silent or dropped during the update.
 };
 
 /// Longest time without image data before an update fails, in µs.

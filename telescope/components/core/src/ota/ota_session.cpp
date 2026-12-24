@@ -48,7 +48,7 @@ bool OtaSession::step(uint64_t nowUs, LinkState link)
     {
       fail(OtaFailure::TIMEOUT);
     }
-    else if (link == LinkState::DISCONNECTED)
+    else if (link != LinkState::CONNECTED)
     {
       fail(OtaFailure::LINK);
     }

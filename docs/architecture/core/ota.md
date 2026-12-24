@@ -35,7 +35,7 @@ calls the target.
   (Hold → Updating). Accepts when the session is `Idle` with no deferred cleanup pending
   and `0 < size ≤ slot size`; otherwise `OTA_FAILED`. It does not open the slot. Its
   result is the `OtaBegin` response; an accept carries `OtaBeginReply` with the OTA port.
-- `step(now, LinkState) → bool`: checks the inactivity timeout and link loss. Returns true
+- `step(now, LinkState) → bool`: checks the inactivity timeout and that the link is `Connected`. Returns true
   on the one tick that reports a failure, and the session then returns to `Idle`.
 
 **OTA task side** (call the target):
@@ -81,7 +81,7 @@ the session is back in `Idle`.
   - a hash mismatch;
   - no data for longer than `OTA_INACTIVITY_TIMEOUT_US`, counted from the accept and then
     from each `data`;
-  - link loss.
+  - the link not `Connected` (silent or disconnected), as the supervisor judges it.
 
   Failed → the supervisor leaves Updating for Hold, and the session returns to `Idle`
   once the failure is reported.
