@@ -22,9 +22,12 @@ add_library(platform_sim STATIC
   src/scenario.cpp
   src/scenario_runner.cpp
   src/sha256.cpp
+  src/sim_camera.cpp
   src/sim_command.cpp
   src/truth_publisher.cpp)
 target_include_directories(platform_sim PUBLIC include)
+# Vendored single-header libraries: SYSTEM, so neither warnings nor clang-tidy apply to them.
+target_include_directories(platform_sim SYSTEM PRIVATE third_party)
 target_compile_options(platform_sim PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(platform_sim PUBLIC core runtime Threads::Threads)
 

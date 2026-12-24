@@ -13,6 +13,7 @@ add_executable(sim_tests
   scenario_runner_test.cpp
   scenario_test.cpp
   sha256_test.cpp
+  sim_camera_test.cpp
   sim_command_test.cpp
   truth_publisher_test.cpp)
 target_link_libraries(sim_tests PRIVATE platform_sim GTest::gmock_main)

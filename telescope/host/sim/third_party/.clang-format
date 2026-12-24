@@ -1,0 +1,2 @@
+# Vendored upstream code: never reformat it.
+DisableFormat: true
