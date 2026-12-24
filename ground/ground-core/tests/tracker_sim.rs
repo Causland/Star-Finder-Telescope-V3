@@ -603,7 +603,7 @@ async fn long_drop_restarts_from_hold() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn stop_during_drop_wins() {
-    let (_sim, _port, relay, session) = start_relayed().await;
+    let (sim, _port, relay, session) = start_relayed().await;
     let start = current_angles(&session).await;
     let tracker = session
         .track(Arc::new(sweep(start, 2.0, None)), config())
@@ -650,13 +650,16 @@ async fn stop_during_drop_wins() {
         seen.iter().rev().take(20).all(|m| *m == Mode::Hold),
         "{seen:?}"
     );
-    // The axes come to rest.
+    // The axes come to rest. Judged on the simulator's true axis angles: the measured
+    // angle steps by a feedback count (about 0.35°) and dithers by one at rest.
     let mut moved = f64::INFINITY;
     for _ in 0..10 {
-        let before = current_angles(&session).await;
+        let before = sim.truth().expect("truth datagrams");
         tokio::time::sleep(Duration::from_secs(1)).await;
-        let after = current_angles(&session).await;
-        moved = (after.az_deg - before.az_deg).abs();
+        let after = sim.truth().expect("truth datagrams");
+        moved = (after.az_axis_deg - before.az_axis_deg)
+            .abs()
+            .max((after.el_axis_deg - before.el_axis_deg).abs());
         if moved < 0.1 {
             break;
         }
