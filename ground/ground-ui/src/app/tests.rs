@@ -1262,13 +1262,18 @@ fn header_shows_reconnecting_with_seconds() {
         },
         ..Snapshot::default()
     };
+    let started = std::time::Instant::now();
     let mut harness = header_harness(snapshot);
     harness.run();
-    // Seconds since the link was lost, counted by the clock.
-    let shown = ["Reconnecting… (7 s)", "Reconnecting… (8 s)"]
-        .iter()
-        .any(|text| harness.query_by_label(text).is_some());
-    assert!(shown);
+    // Seconds since the link was lost, counted by the clock. The first frame can take
+    // seconds on a loaded machine, so any count from 7 s to 7 s plus that time is right.
+    let longest = 7 + started.elapsed().as_secs() + 1;
+    let shown = (7..=longest).any(|secs| {
+        harness
+            .query_by_label(&format!("Reconnecting… ({secs} s)"))
+            .is_some()
+    });
+    assert!(shown, "no count from 7 s to {longest} s");
     // Stop stays usable, and the link can be given up.
     harness.get_by_label("Disconnect").click();
     harness.run();

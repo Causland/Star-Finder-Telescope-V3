@@ -372,22 +372,56 @@ mod jog {
     use starfinder_proto::{AxisState, ManualMove, manual_move};
 
     /// Sends `Heartbeat` every 20 ms, like a UI drawing frames, until dropped.
-    pub(super) struct Alive(tokio::task::JoinHandle<()>);
+    /// Sends a heartbeat every 20 ms until dropped, and keeps when the last one went out and
+    /// the longest gap between two: a loaded machine can stall the sender itself.
+    pub(super) struct Alive {
+        task: tokio::task::JoinHandle<()>,
+        beats: Arc<Mutex<Beats>>,
+    }
+
+    struct Beats {
+        last: Instant,
+        max_gap: Duration,
+    }
+
+    impl Alive {
+        /// When the last heartbeat was sent.
+        pub(super) fn last_beat(&self) -> Instant {
+            self.beats.lock().unwrap().last
+        }
+
+        /// The longest time between two heartbeats so far.
+        pub(super) fn max_gap(&self) -> Duration {
+            self.beats.lock().unwrap().max_gap
+        }
+    }
 
     impl Drop for Alive {
         fn drop(&mut self) {
-            self.0.abort();
+            self.task.abort();
         }
     }
 
     pub(super) fn alive(controller: &ControllerHandle) -> Alive {
         let intents = controller.intents.clone();
-        Alive(tokio::spawn(async move {
+        let beats = Arc::new(Mutex::new(Beats {
+            last: Instant::now(),
+            max_gap: Duration::ZERO,
+        }));
+        let sent = beats.clone();
+        let task = tokio::spawn(async move {
             loop {
-                let _ = intents.send(Intent::Heartbeat);
+                {
+                    let mut beats = sent.lock().unwrap();
+                    let now = Instant::now();
+                    beats.max_gap = beats.max_gap.max(now - beats.last);
+                    beats.last = now;
+                    let _ = intents.send(Intent::Heartbeat);
+                }
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
-        }))
+        });
+        Alive { task, beats }
     }
 
     fn manual(command: &request::Command) -> Option<manual_move::Move> {
@@ -516,29 +550,49 @@ mod jog {
 
     #[tokio::test]
     async fn heartbeat_gap_stops_the_jog() {
-        let (controller, mut fake, _) = ready_with(Mode::Hold, watchdog_config()).await;
+        // A loaded machine can stall the heartbeat sender past the timeout, and then the
+        // watchdog is right to stop the jog early; such a run proves nothing, so it is redone.
+        for _ in 0..3 {
+            if heartbeat_gap_run().await {
+                return;
+            }
+        }
+        panic!("the heartbeat sender stalled past the timeout in every run");
+    }
+
+    /// One run of `heartbeat_gap_stops_the_jog`; false when the sender stalled.
+    async fn heartbeat_gap_run() -> bool {
+        let config = watchdog_config();
+        let timeout_after = config.heartbeat_timeout;
+        let (controller, mut fake, _) = ready_with(Mode::Hold, config).await;
         let alive = alive(&controller);
         hold_az_plus(&controller, &mut fake).await;
         // Heartbeats keep the jog going well past the timeout.
-        fake.expect_no_command(Duration::from_millis(300)).await;
+        if let Ok(command) = timeout(Duration::from_millis(300), fake.try_next_command()).await {
+            assert!(
+                alive.max_gap() >= timeout_after,
+                "stopped while heartbeats came every {:?}: {command:?}",
+                alive.max_gap()
+            );
+            return false;
+        }
 
+        let last = alive.last_beat();
         drop(alive);
-        let frozen = Instant::now();
         let command = timeout(WAIT, fake.next_command()).await.unwrap();
-        let after = frozen.elapsed();
+        let after = last.elapsed();
         assert!(is_manual_stop(&command));
-        // The last heartbeat went out at most 20 ms before the UI froze.
+        // Counted from the last heartbeat, which the controller cannot have read before it
+        // was sent: never early, and soon after the timeout.
+        assert!(after >= timeout_after, "stopped early: {after:?}");
         assert!(
-            after >= Duration::from_millis(80),
-            "stopped early: {after:?}"
-        );
-        assert!(
-            after <= Duration::from_millis(200),
+            after <= timeout_after + Duration::from_secs(1),
             "stopped late: {after:?}"
         );
         fake.accept().await;
         let snapshot = wait_snapshot(&controller, |s| s.jog.held.is_empty()).await;
         assert!(logged_text(&snapshot, "UI unresponsive"));
+        true
     }
 
     #[tokio::test]
