@@ -3857,6 +3857,50 @@ mod firmware {
     }
 
     #[tokio::test]
+    async fn firmware_update_sends_the_file_as_it_is_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_image(&dir, "fw.bin", &synthetic_image("v1", 4096));
+        let (controller, mut fake, port) = connected().await;
+        send(&controller, port, hold(1_000_000)).await;
+        controller.send(Intent::FirmwareLoad(path.clone()));
+        wait_snapshot(&controller, |s| s.firmware.image.is_some()).await;
+
+        // A rebuild replaces the file after it was loaded.
+        let rebuilt = synthetic_image("v2", 8192);
+        std::fs::write(&path, &rebuilt).unwrap();
+        controller.send(Intent::FirmwareUpdate);
+        let request::Command::OtaBegin(begin) = next(&mut fake).await else {
+            panic!("not an OtaBegin");
+        };
+        assert_eq!(begin.size_bytes, 8192);
+        let expected = ground_core::ota::FirmwareImage::parse(path.clone(), rebuilt).unwrap();
+        assert_eq!(begin.sha256, expected.sha256.to_vec());
+        fake.reject(RejectReason::WrongMode).await;
+        let snapshot = wait_snapshot(&controller, |s| {
+            matches!(s.firmware.progress, Some(OtaProgress::Failed(_)))
+        })
+        .await;
+        assert_eq!(snapshot.firmware.image.as_ref().unwrap().version, "v2");
+    }
+
+    #[tokio::test]
+    async fn firmware_update_refuses_a_file_that_no_longer_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_image(&dir, "fw.bin", &synthetic_image("v1", 4096));
+        let (controller, mut fake, port) = connected().await;
+        send(&controller, port, hold(1_000_000)).await;
+        controller.send(Intent::FirmwareLoad(path.clone()));
+        wait_snapshot(&controller, |s| s.firmware.image.is_some()).await;
+
+        std::fs::write(&path, [0xE9; 10]).unwrap();
+        controller.send(Intent::FirmwareUpdate);
+        let snapshot = wait_snapshot(&controller, |s| s.firmware.load_error.is_some()).await;
+        assert!(snapshot.firmware.image.is_none());
+        assert!(snapshot.firmware.progress.is_none());
+        fake.expect_no_command(Duration::from_millis(200)).await;
+    }
+
+    #[tokio::test]
     async fn firmware_update_without_a_session_does_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let path = write_image(&dir, "fw.bin", &synthetic_image("v9", 4096));

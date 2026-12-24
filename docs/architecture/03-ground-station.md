@@ -194,9 +194,10 @@ snapshot and page state in, intents out.
   log port (`--log-port`) that its session binds.
 - **Firmware**: pick an image file (`telescope.bin`; the page reads its version and
   SHA-256 and shows both), then **Update**, enabled only with an image loaded, a connected
-  link and the telescope in Hold. `ground_core::ota::update` sends `OtaBegin`, streams the
-  image to the port in `OtaBeginReply` and shows progress (sending, rebooting, done). It
-  ends `Done` when the telescope reconnects after its reboot confirmed, booted pending
+  link and the telescope in Hold. **Update** reads the file again, so a rebuild since the
+  load is what gets sent (a file that no longer loads refuses the update and shows why).
+  `ground_core::ota::update` sends `OtaBegin`, streams the image to the port in
+  `OtaBeginReply` and shows progress (sending, rebooting, done). It ends `Done` when the telescope reconnects after its reboot confirmed, booted pending
   verification (`booted_pending_verify`) and running the image's version; `RolledBack`
   when it confirmed an image that was not pending or another version; or the failure the
   telescope reports (`last_ota_failure`, e.g. hash mismatch) once back in Hold. The page

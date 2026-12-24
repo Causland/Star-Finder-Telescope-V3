@@ -111,15 +111,20 @@ impl Controller {
     }
 
     pub(super) fn firmware_update(&mut self) {
-        let Some(session) = self.session.clone() else {
+        let (Some(session), Some(telescope)) = (self.session.clone(), self.telescope) else {
             return self.firmware_refused("not connected");
-        };
-        let (Some(telescope), Some(image)) = (self.telescope, self.firmware.image.clone()) else {
-            return self.firmware_refused("no image loaded");
         };
         if self.firmware.progress.is_some() && self.firmware_running() {
             return self.firmware_refused("an update is already running");
         }
+        let Some(path) = self.firmware.image.as_ref().map(|image| image.path.clone()) else {
+            return self.firmware_refused("no image loaded");
+        };
+        // Send the file as it is now, not as it was loaded: a rebuild may have replaced it.
+        self.firmware_load(&path);
+        let Some(image) = self.firmware.image.clone() else {
+            return self.firmware_refused("the image no longer loads");
+        };
         self.log(
             LogKind::Command,
             format!("firmware: updating to {}", image.version),
