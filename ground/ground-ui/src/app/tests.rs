@@ -1,6 +1,7 @@
 //! Smoke tests of the pages: each render function is driven with a hand-built snapshot and
 //! the intents it returns are collected.
 
+use super::camera::{self, CameraPage};
 use super::config::ConfigState;
 use super::firmware::{self, FirmwareState};
 use super::log::LogState;
@@ -9,14 +10,15 @@ use super::{
     overview, pointing, stop_wins, telemetry,
 };
 use crate::controller::{
-    ConnectionView, ControllerHandle, Counters, Dir, FocusDir, FocusView, ImageSummary, Intent,
-    JogMode, LogEntry, LogKind, OrientationView, PointingView, Snapshot, StepSize, TargetRow,
-    TelescopeLevel,
+    CameraLimits, ConnectionView, ControllerHandle, Counters, DecodedImage, Dir, FocusDir,
+    FocusView, ImageSummary, Intent, JogMode, LogEntry, LogKind, OrientationView, PhotoStatus,
+    PointingView, Snapshot, StepSize, TargetRow, TelescopeLevel,
 };
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use ephemeris::{Body, Target};
+use ground_core::camera::CameraSettings;
 use ground_core::config_fields::{Kind, Value, fields, partial_config};
 use ground_core::ota::{OtaError, OtaProgress};
 use starfinder_proto::{
@@ -244,7 +246,7 @@ fn escape_stops_while_typing_and_space_does_not() {
     assert_eq!(stops(&harness), 1, "{:?}", harness.state().intents);
 }
 
-fn disabled(harness: &Harness<'_, Collected<MotionState>>, label: &str) -> bool {
+fn disabled<S>(harness: &Harness<'_, Collected<S>>, label: &str) -> bool {
     harness.get_by_label(label).accesskit_node().is_disabled()
 }
 
@@ -1942,4 +1944,158 @@ fn firmware_page_shows_a_load_error() {
     snapshot.firmware.load_error = Some("not an ESP32 app image".into());
     let harness = firmware_harness(snapshot);
     harness.get_by_label_contains("not an ESP32 app image");
+}
+
+fn camera_harness(
+    snapshot: Snapshot,
+    settings: CameraSettings,
+) -> Harness<'static, Collected<CameraPage>> {
+    let page = CameraPage {
+        settings,
+        ..CameraPage::default()
+    };
+    Harness::builder()
+        .with_size([1000.0, 1200.0])
+        .build_ui_state(
+            move |ui, collected: &mut Collected<CameraPage>| {
+                let intents = camera::show(ui, &snapshot, &mut collected.state);
+                collected.intents.extend(intents);
+            },
+            Collected::new(page),
+        )
+}
+
+const MANUAL: CameraSettings = CameraSettings {
+    auto_exposure: false,
+    exposure_us: 2_000,
+    gain: 2.0,
+};
+
+/// Connected in Hold with the sensor's limits known and a folder chosen.
+fn camera_snapshot() -> Snapshot {
+    let mut snapshot = connected(Some(full_telemetry()));
+    snapshot.telemetry.as_mut().unwrap().set_mode(Mode::Hold);
+    snapshot.camera.dir = Some("/photos".into());
+    snapshot.camera.limits = Some(CameraLimits {
+        exposure_min_us: 81,
+        exposure_max_us: 33_270,
+        gain_max: 31.0,
+    });
+    snapshot
+}
+
+#[test]
+fn camera_page_controls_emit_intents() {
+    let mut harness = camera_harness(camera_snapshot(), MANUAL);
+    for label in ["Live view", "Auto exposure", "Take photo"] {
+        harness.get_by_label(label).click();
+        harness.run();
+    }
+    let intents = &harness.state().intents;
+    let auto = CameraSettings {
+        auto_exposure: true,
+        ..MANUAL
+    };
+    assert!(
+        matches!(
+            intents.as_slice(),
+            [
+                Intent::CameraLiveView(true),
+                Intent::CameraSettings(settings),
+                Intent::CameraTakePhoto,
+            ] if *settings == auto
+        ),
+        "{intents:?}"
+    );
+
+    harness.get_by_label("Save to").focus();
+    harness.run();
+    harness.get_by_label("Save to").type_text("/tmp/astro");
+    harness.run();
+    assert!(
+        matches!(harness.state().intents.last(), Some(Intent::CameraDir(dir))
+            if dir == std::path::Path::new("/tmp/astro")),
+        "{:?}",
+        harness.state().intents
+    );
+}
+
+#[test]
+fn take_photo_disabled_rules() {
+    let photo_disabled = |snapshot| disabled(&camera_harness(snapshot, MANUAL), "Take photo");
+    assert!(!photo_disabled(camera_snapshot()));
+
+    let mut snapshot = camera_snapshot();
+    snapshot.connection = ConnectionView::Disconnected;
+    assert!(photo_disabled(snapshot), "not connected");
+    let mut snapshot = camera_snapshot();
+    snapshot
+        .telemetry
+        .as_mut()
+        .unwrap()
+        .set_mode(Mode::Updating);
+    assert!(photo_disabled(snapshot), "updating");
+    let mut snapshot = camera_snapshot();
+    snapshot.camera.photo = PhotoStatus::Taking;
+    assert!(photo_disabled(snapshot), "one in progress");
+    let mut snapshot = camera_snapshot();
+    snapshot.camera.dir = None;
+    assert!(photo_disabled(snapshot), "no folder");
+}
+
+#[test]
+fn sliders_disabled_in_auto() {
+    let sliders_disabled = |settings| {
+        let harness = camera_harness(camera_snapshot(), settings);
+        ["Exposure", "Gain"].map(|label| {
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::Slider, label)
+                .accesskit_node()
+                .is_disabled()
+        })
+    };
+    assert_eq!(sliders_disabled(CameraSettings::default()), [true, true]);
+    assert_eq!(sliders_disabled(MANUAL), [false, false]);
+}
+
+#[test]
+fn camera_page_shows_pictures_and_outcomes() {
+    let picture = |side: usize| {
+        Some(Arc::new(DecodedImage {
+            size: [side, side],
+            rgb: vec![200; side * side * 3],
+        }))
+    };
+    let mut snapshot = camera_snapshot();
+    snapshot.camera.live_view_on = true;
+    snapshot.camera.latest_frame = picture(64);
+    snapshot.camera.last_photo = picture(128);
+    snapshot.camera.photo = PhotoStatus::Failed("disk full".into());
+    snapshot.camera.error = Some("live view: refused".into());
+    let mut harness = camera_harness(snapshot, MANUAL);
+    harness.run();
+    harness.get_by_label_contains("disk full");
+    harness.get_by_label("live view: refused");
+    assert!(
+        harness.state().intents.is_empty(),
+        "drawing changes nothing"
+    );
+    let mut snapshot = camera_snapshot();
+    snapshot.camera.photo = PhotoStatus::Saved("/photos/a_Moon.jpg".into());
+    camera_harness(snapshot, MANUAL).get_by_label_contains("/photos/a_Moon.jpg");
+}
+
+#[test]
+fn camera_settings_are_remembered() {
+    let page = CameraPage {
+        settings: MANUAL,
+        ..CameraPage::default()
+    };
+    let restored = CameraPage::restore(Some("/photos".into()), Some(page.settings_text()));
+    assert_eq!(restored.settings, MANUAL);
+    assert_eq!(restored.dir, "/photos");
+    for bad in ["", "manual", "manual x 1", "manual 5 NaN", "manual 5 0"] {
+        let restored = CameraPage::restore(None, Some(bad.into()));
+        assert_eq!(restored.settings, CameraSettings::default(), "{bad:?}");
+    }
 }

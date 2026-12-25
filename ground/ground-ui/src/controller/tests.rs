@@ -12,6 +12,7 @@ const WAIT: Duration = Duration::from_secs(2);
 fn config() -> ControllerConfig {
     ControllerConfig {
         telescope_log_addr: ([127, 0, 0, 1], 0).into(),
+        live_view_addr: ([127, 0, 0, 1], 0).into(),
         heartbeat_timeout: Duration::from_millis(300),
         stop_retry_backoff: Duration::from_millis(20),
         ..ControllerConfig::default()
@@ -3958,5 +3959,276 @@ mod firmware {
         })
         .await;
         assert!(snapshot.firmware.progress.is_none());
+    }
+}
+
+mod camera {
+    use super::reconnect::rig;
+    use super::*;
+    use starfinder_proto::{
+        AxisState, CameraConfig, CameraConfigReply, CameraState, CaptureHeader, CaptureReply,
+        LiveView, LiveViewChunk, Message, camera_state, response,
+    };
+    use tokio::io::AsyncWriteExt;
+
+    const MANUAL: CameraSettings = CameraSettings {
+        auto_exposure: false,
+        exposure_us: 1_500,
+        gain: 2.0,
+    };
+
+    /// A 16 × 8 grey JPEG.
+    const JPEG: &[u8] = include_bytes!("testdata/grey_16x8.jpg");
+
+    fn is_config(command: &request::Command, settings: CameraSettings) -> bool {
+        let expected = CameraConfig {
+            auto_exposure: settings.auto_exposure,
+            exposure_us: settings.exposure_us,
+            gain: settings.gain,
+        };
+        *command == request::Command::CameraConfig(expected)
+    }
+
+    fn is_live_view(command: &request::Command, on: bool) -> bool {
+        matches!(command, request::Command::LiveView(LiveView { enabled, .. }) if *enabled == on)
+    }
+
+    /// Takes the next command as `settings` and applies them.
+    async fn apply_settings(fake: &mut Fake, settings: CameraSettings) {
+        let command = next(fake).await;
+        assert!(is_config(&command, settings), "{command:?}");
+        fake.reply(response::Result::CameraConfig(CameraConfigReply {
+            auto_exposure: settings.auto_exposure,
+            exposure_us: settings.exposure_us,
+            gain: settings.gain,
+            exposure_min_us: 81,
+            exposure_max_us: 33_270,
+            gain_max: 31.0,
+        }))
+        .await;
+    }
+
+    async fn accept_live_view(fake: &mut Fake, on: bool) {
+        let command = next(fake).await;
+        assert!(is_live_view(&command, on), "{command:?}");
+        fake.accept().await;
+    }
+
+    #[tokio::test]
+    async fn camera_settings_resent_on_reconnect() {
+        let mut rig = rig().await;
+        rig.controller.send(Intent::CameraSettings(MANUAL));
+        apply_settings(&mut rig.fake, MANUAL).await;
+        let snapshot = wait_snapshot(&rig.controller, |s| s.camera.limits.is_some()).await;
+        assert_eq!(snapshot.camera.limits.unwrap().exposure_max_us, 33_270);
+        rig.controller.send(Intent::CameraLiveView(true));
+        accept_live_view(&mut rig.fake, true).await;
+
+        rig.cut();
+        rig.wait_reconnecting().await;
+        // The telescope rebooted: it is back on auto exposure with live view off.
+        let mut fake = rig.restore(1_000).await;
+        apply_settings(&mut fake, MANUAL).await;
+        accept_live_view(&mut fake, true).await;
+    }
+
+    #[tokio::test]
+    async fn settings_changed_quickly_send_only_the_latest() {
+        let (controller, mut fake, _) = connected().await;
+        let with = |exposure_us| CameraSettings {
+            exposure_us,
+            ..MANUAL
+        };
+        for exposure_us in [100, 200, 300, 400] {
+            controller.send(Intent::CameraSettings(with(exposure_us)));
+        }
+        // The rest waits until the first is answered, by when all have been taken.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        apply_settings(&mut fake, with(100)).await;
+        apply_settings(&mut fake, with(400)).await;
+        fake.expect_no_command(Duration::from_millis(100)).await;
+    }
+
+    #[tokio::test]
+    async fn live_view_refused_while_updating_is_sent_again_after() {
+        let (controller, mut fake, port) = connected().await;
+        let updating = Telemetry {
+            mode: Mode::Updating as i32,
+            ..hold(1_000_000)
+        };
+        send_telemetry_to(port, updating).await;
+        wait_snapshot(&controller, |s| s.telemetry.is_some()).await;
+        controller.send(Intent::CameraLiveView(true));
+        assert!(is_live_view(&next(&mut fake).await, true));
+        fake.reject(RejectReason::WrongMode).await;
+        wait_snapshot(&controller, |s| s.camera.error.is_some()).await;
+        fake.expect_no_command(Duration::from_millis(100)).await;
+
+        send_telemetry_to(port, hold(1_100_000)).await;
+        accept_live_view(&mut fake, true).await;
+        wait_snapshot(&controller, |s| s.camera.error.is_none()).await;
+    }
+
+    #[tokio::test]
+    async fn live_view_left_on_by_an_earlier_session_is_turned_off() {
+        let (_controller, mut fake, port) = connected().await;
+        let mut telemetry = hold(1_000_000);
+        let mut camera = CameraState::default();
+        camera.set_state(camera_state::State::LiveView);
+        telemetry.camera = Some(camera);
+        send_telemetry_to(port, telemetry).await;
+        accept_live_view(&mut fake, false).await;
+    }
+
+    #[tokio::test]
+    async fn live_view_frames_are_decoded_for_the_page() {
+        let live_view_port = free_udp_port();
+        let (controller, mut fake, _) = connected_with(ControllerConfig {
+            live_view_addr: local(live_view_port),
+            ..config()
+        })
+        .await;
+        controller.send(Intent::CameraLiveView(true));
+        accept_live_view(&mut fake, true).await;
+        let chunk = LiveViewChunk {
+            frame_id: 1,
+            chunk_index: 0,
+            chunk_count: 1,
+            data: JPEG.to_vec(),
+        };
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket
+            .send_to(&chunk.encode_to_vec(), local(live_view_port))
+            .unwrap();
+        let snapshot = wait_snapshot(&controller, |s| s.camera.latest_frame.is_some()).await;
+        let frame = snapshot.camera.latest_frame.clone().unwrap();
+        assert_eq!(frame.size, [16, 8]);
+        assert_eq!(frame.rgb.len(), 16 * 8 * 3);
+        assert_eq!(snapshot.camera.stats.shown, 1);
+
+        controller.send(Intent::CameraLiveView(false));
+        wait_snapshot(&controller, |s| s.camera.latest_frame.is_none()).await;
+    }
+
+    /// Answers the next command, a `Capture`, and sends `jpeg` as photo 7.
+    async fn serve_photo(fake: &mut Fake, jpeg: &[u8]) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let command = next(fake).await;
+        assert!(
+            matches!(command, request::Command::Capture(_)),
+            "{command:?}"
+        );
+        fake.reply(response::Result::Capture(CaptureReply {
+            capture_id: 7,
+            port: listener.local_addr().unwrap().port().into(),
+        }))
+        .await;
+        let (mut stream, _) = timeout(WAIT, listener.accept()).await.unwrap().unwrap();
+        let mut bytes = CaptureHeader {
+            capture_id: 7,
+            size_bytes: jpeg.len() as u32,
+        }
+        .encode_length_delimited_to_vec();
+        bytes.extend_from_slice(jpeg);
+        stream.write_all(&bytes).await.unwrap();
+    }
+
+    fn files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn take_photo_saves_with_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let (controller, mut fake, port) = connected().await;
+        let axis = |angle_deg| {
+            Some(AxisState {
+                angle_deg,
+                ..Default::default()
+            })
+        };
+        let telemetry = Telemetry {
+            az: axis(10.0),
+            el: axis(20.0),
+            focus: axis(30.0),
+            ..hold(1_000_000)
+        };
+        send_telemetry_to(port, telemetry).await;
+        wait_snapshot(&controller, |s| s.telemetry.is_some()).await;
+        controller.send(Intent::CameraDir(dir.path().into()));
+        // Pressed right after a change of settings: the photo waits for them.
+        controller.send(Intent::CameraSettings(MANUAL));
+        controller.send(Intent::CameraTakePhoto);
+        apply_settings(&mut fake, MANUAL).await;
+        serve_photo(&mut fake, JPEG).await;
+
+        let snapshot = wait_snapshot(&controller, |s| {
+            matches!(s.camera.photo, PhotoStatus::Saved(_))
+        })
+        .await;
+        let PhotoStatus::Saved(path) = &snapshot.camera.photo else {
+            unreachable!()
+        };
+        assert!(path.to_str().unwrap().ends_with("_untracked.jpg"));
+        assert_eq!(std::fs::read(path).unwrap(), JPEG);
+        assert_eq!(snapshot.camera.last_photo.as_ref().unwrap().size, [16, 8]);
+        let sidecar = std::fs::read_to_string(path.with_extension("json")).unwrap();
+        for line in [
+            "\"az_axis_deg\": 10.0",
+            "\"el_axis_deg\": 20.0",
+            "\"focus_deg\": 30.0",
+            "\"auto_exposure\": false",
+            "\"exposure_us\": 1500",
+            "\"gain\": 2.0",
+            "\"capture_id\": 7",
+            "\"firmware_version\": \"test-fw\"",
+        ] {
+            assert!(sidecar.contains(line), "{line} not in {sidecar}");
+        }
+    }
+
+    async fn photo_failure(controller: &ControllerHandle) -> String {
+        let snapshot = wait_snapshot(controller, |s| {
+            matches!(s.camera.photo, PhotoStatus::Failed(_))
+        })
+        .await;
+        let PhotoStatus::Failed(error) = &snapshot.camera.photo else {
+            unreachable!()
+        };
+        assert!(logged(&snapshot, LogKind::Warning));
+        error.clone()
+    }
+
+    #[tokio::test]
+    async fn take_photo_without_folder_refused() {
+        let (controller, mut fake, _) = connected().await;
+        controller.send(Intent::CameraTakePhoto);
+        assert!(photo_failure(&controller).await.contains("folder"));
+        fake.expect_no_command(Duration::from_millis(100)).await;
+    }
+
+    #[tokio::test]
+    async fn a_corrupt_photo_is_not_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let (controller, mut fake, _) = connected().await;
+        controller.send(Intent::CameraDir(dir.path().into()));
+        controller.send(Intent::CameraTakePhoto);
+        serve_photo(&mut fake, &[0; 500]).await;
+        assert!(photo_failure(&controller).await.contains("corrupt"));
+        assert_eq!(files(dir.path()), Vec::<std::path::PathBuf>::new());
+    }
+
+    #[tokio::test]
+    async fn a_photo_the_telescope_refuses_fails_with_the_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let (controller, mut fake, _) = connected().await;
+        controller.send(Intent::CameraDir(dir.path().into()));
+        controller.send(Intent::CameraTakePhoto);
+        next(&mut fake).await;
+        fake.reject(RejectReason::CameraBusy).await;
+        assert!(photo_failure(&controller).await.contains("CameraBusy"));
     }
 }

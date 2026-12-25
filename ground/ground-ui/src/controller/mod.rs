@@ -2,6 +2,7 @@
 //! `Intent`s from the UI and publishes an `Arc<Snapshot>` after every change. The UI only
 //! renders snapshots and sends intents.
 
+mod camera;
 mod config;
 mod connection;
 mod firmware;
@@ -15,6 +16,8 @@ mod series;
 mod tests;
 mod track;
 
+use self::camera::{CameraEvent, CameraState, next_frame};
+pub use self::camera::{CameraLimits, CameraView, DecodedImage, PhotoStatus};
 use self::config::{ConfigEvent, ConfigState};
 pub use self::config::{ConfigFile, ConfigOp, ConfigView};
 use self::connection::StopEvent;
@@ -35,6 +38,7 @@ pub use self::series::{AxisSeries, PlotSeries};
 use self::track::{Track, TrackEvent, TrackerSlot};
 use crate::sim::SimProcess;
 use ephemeris::Target;
+use ground_core::camera::CameraSettings;
 use ground_core::config_fields::Value;
 use ground_core::pointing::OrientConfig;
 #[cfg(test)]
@@ -74,6 +78,8 @@ pub struct ControllerConfig {
     pub config_dir: Option<std::path::PathBuf>,
     /// Where the session receives the telescope's log lines.
     pub telescope_log_addr: SocketAddr,
+    /// Where the session receives live view.
+    pub live_view_addr: SocketAddr,
     /// The simulator `StartSim` runs; `None` looks for it (`sim::find_binary`).
     pub sim_binary: Option<std::path::PathBuf>,
     /// How Orient runs.
@@ -96,6 +102,7 @@ impl Default for ControllerConfig {
             log_dir: log_dir(),
             config_dir: config_dir(),
             telescope_log_addr: SocketAddr::from(([0, 0, 0, 0], 8002)),
+            live_view_addr: SocketAddr::from(([0, 0, 0, 0], 8005)),
             sim_binary: None,
             orient: OrientConfig::default(),
             sync_overshoot_deg: 0.2,
@@ -184,6 +191,14 @@ pub enum Intent {
     FirmwareLoad(std::path::PathBuf),
     /// Send the loaded image to the telescope.
     FirmwareUpdate,
+    /// Turn live view on or off.
+    CameraLiveView(bool),
+    /// Use this exposure and gain, now and on every later connect.
+    CameraSettings(CameraSettings),
+    /// Save photos in this folder; an empty path means none.
+    CameraDir(std::path::PathBuf),
+    /// Take a photo and save it.
+    CameraTakePhoto,
     /// For tests: take this orientation, limits and sync as if Orient had run.
     #[cfg(test)]
     TestPointing {
@@ -228,6 +243,7 @@ pub struct Snapshot {
     pub config: ConfigView,
     pub focus: FocusView,
     pub firmware: FirmwareView,
+    pub camera: CameraView,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -428,6 +444,11 @@ struct Controller {
 
     /// The firmware image and the update in progress.
     firmware: FirmwareState,
+
+    /// Live view, exposure and gain, and the photo in progress.
+    camera: CameraState,
+    camera_events: mpsc::UnboundedSender<CameraEvent>,
+    camera_events_rx: mpsc::UnboundedReceiver<CameraEvent>,
 }
 
 impl Controller {
@@ -439,6 +460,7 @@ impl Controller {
         let (events, events_rx) = mpsc::unbounded_channel();
         let (config_events, config_events_rx) = mpsc::unbounded_channel();
         let (focus_events, focus_events_rx) = mpsc::unbounded_channel();
+        let (camera_events, camera_events_rx) = mpsc::unbounded_channel();
         Controller {
             store: TelemetryStore::new(config.history_window),
             config,
@@ -485,6 +507,9 @@ impl Controller {
             focus_events,
             focus_events_rx,
             firmware: FirmwareState::default(),
+            camera: CameraState::default(),
+            camera_events,
+            camera_events_rx,
         }
     }
 
@@ -542,6 +567,10 @@ impl Controller {
                 }
                 progress = next_progress(&mut self.firmware.updates), if self.firmware.updates.is_some() => {
                     self.firmware_progress(progress);
+                }
+                Some(event) = self.camera_events_rx.recv() => self.camera_event(event),
+                frame = next_frame(&mut self.camera.frames), if self.camera.wants_frame() => {
+                    self.camera_frame(frame);
                 }
                 _ = targets.tick() => self.refresh_targets(),
                 alive = track::status_changed(&mut self.track), if self.track_started() => {
@@ -603,6 +632,10 @@ impl Controller {
             Intent::FocusStep(step) => self.focus_step(step),
             Intent::FirmwareLoad(path) => self.firmware_load(&path),
             Intent::FirmwareUpdate => self.firmware_update(),
+            Intent::CameraLiveView(on) => self.camera_live_view(on),
+            Intent::CameraSettings(settings) => self.camera_settings(settings),
+            Intent::CameraDir(dir) => self.camera_dir(dir),
+            Intent::CameraTakePhoto => self.camera_take_photo(),
             #[cfg(test)]
             Intent::TestPointing {
                 oriented,
@@ -629,6 +662,7 @@ impl Controller {
             config: self.telescope_config.view(),
             focus: self.focus_view(),
             firmware: self.firmware_view(),
+            camera: self.camera_view(),
         };
         self.snapshot.send_replace(Arc::new(snapshot));
         let repaint = self.repaint.lock().unwrap().clone();

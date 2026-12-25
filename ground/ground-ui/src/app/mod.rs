@@ -2,6 +2,7 @@
 //! snapshot and return the intents the user asked for; `GroundApp` sends them, all from
 //! the egui thread.
 
+pub mod camera;
 pub mod config;
 pub mod firmware;
 pub mod header;
@@ -14,6 +15,7 @@ pub mod telemetry;
 #[cfg(test)]
 mod tests;
 
+pub use self::camera::CameraPage;
 pub use self::config::ConfigState;
 pub use self::firmware::FirmwareState;
 pub use self::header::HeaderState;
@@ -32,6 +34,8 @@ use tokio::sync::{oneshot, watch};
 const TELESCOPE_KEY: &str = "telescope_addr";
 const TELEMETRY_KEY: &str = "telemetry_addr";
 const FIRMWARE_KEY: &str = "firmware_image";
+const CAMERA_DIR_KEY: &str = "camera_dir";
+const CAMERA_SETTINGS_KEY: &str = "camera_settings";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Page {
@@ -39,6 +43,7 @@ pub enum Page {
     Overview,
     Pointing,
     Motion,
+    Camera,
     Telemetry,
     Config,
     Firmware,
@@ -47,10 +52,11 @@ pub enum Page {
 
 impl Page {
     /// The pages in the tab bar.
-    const TABS: [Page; 7] = [
+    const TABS: [Page; 8] = [
         Page::Overview,
         Page::Pointing,
         Page::Motion,
+        Page::Camera,
         Page::Telemetry,
         Page::Config,
         Page::Firmware,
@@ -62,6 +68,7 @@ impl Page {
             Page::Overview => "Overview",
             Page::Pointing => "Pointing",
             Page::Motion => "Motion",
+            Page::Camera => "Camera",
             Page::Telemetry => "Telemetry",
             Page::Config => "Config",
             Page::Firmware => "Firmware",
@@ -89,6 +96,7 @@ pub struct GroundApp {
     log: LogState,
     config: ConfigState,
     firmware: FirmwareState,
+    camera: CameraPage,
     /// The Targets panel's star name filter.
     star_filter: String,
     focused: bool,
@@ -124,6 +132,10 @@ impl GroundApp {
             handle.send(Intent::FirmwareLoad(path.trim().into()));
             firmware.path = path;
         }
+        let stored = |key| cc.storage.and_then(|s| s.get_string(key));
+        let camera = CameraPage::restore(stored(CAMERA_DIR_KEY), stored(CAMERA_SETTINGS_KEY));
+        handle.send(Intent::CameraSettings(camera.settings));
+        handle.send(Intent::CameraDir(camera.dir.trim().into()));
         GroundApp {
             snapshot: handle.snapshot(),
             handle,
@@ -133,6 +145,7 @@ impl GroundApp {
             log: LogState::default(),
             config: ConfigState::default(),
             firmware,
+            camera,
             star_filter: String::new(),
             focused: true,
             exit_stop_wait,
@@ -208,6 +221,7 @@ impl eframe::App for GroundApp {
             Page::Overview => intents.extend(overview::show(ui, &snapshot)),
             Page::Pointing => intents.extend(pointing::show(ui, &snapshot, &mut self.star_filter)),
             Page::Motion => intents.extend(motion::show(ui, &snapshot, &mut self.motion)),
+            Page::Camera => intents.extend(camera::show(ui, &snapshot, &mut self.camera)),
             Page::Telemetry => telemetry::show(ui, &snapshot),
             Page::Config => intents.extend(config::show(ui, &snapshot, &mut self.config)),
             Page::Firmware => intents.extend(firmware::show(ui, &snapshot, &mut self.firmware)),
@@ -234,6 +248,8 @@ impl eframe::App for GroundApp {
         storage.set_string(TELESCOPE_KEY, self.header.telescope.clone());
         storage.set_string(TELEMETRY_KEY, self.header.telemetry.clone());
         storage.set_string(FIRMWARE_KEY, self.firmware.path.clone());
+        storage.set_string(CAMERA_DIR_KEY, self.camera.dir.clone());
+        storage.set_string(CAMERA_SETTINGS_KEY, self.camera.settings_text());
     }
 }
 

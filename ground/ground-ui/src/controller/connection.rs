@@ -5,8 +5,8 @@ use super::track::{rejected, take};
 use super::{Arrived, ConnectResult, ConnectionView, Controller, Counters, LogKind};
 use crate::sim::{SimProcess, find_binary};
 use ground_core::session::{
-    LinkState, LogBind, Reconnect, Session, SessionConfig, SessionError, SessionState,
-    TelemetryBind,
+    LinkState, LiveViewBind, LogBind, Reconnect, Session, SessionConfig, SessionError,
+    SessionState, TelemetryBind,
 };
 use ground_core::tracker::{TrackError, Tracker};
 use starfinder_proto::{Mode, RejectReason, TrajectoryAbort, request, response};
@@ -166,7 +166,8 @@ impl Controller {
     pub(super) async fn connect(&mut self, telescope: SocketAddr, telemetry: SocketAddr) {
         self.close_session().await;
         self.sim = None;
-        self.connect_to(telescope, telemetry, self.config.telescope_log_addr);
+        let (logs, live_view) = (self.config.telescope_log_addr, self.config.live_view_addr);
+        self.connect_to(telescope, telemetry, logs, live_view);
     }
 
     /// Starts the simulator and connects to it; any session and simulator before end first.
@@ -190,8 +191,9 @@ impl Controller {
                 let telescope = sim.telescope;
                 let telemetry = SocketAddr::from(([127, 0, 0, 1], sim.telemetry_port));
                 let logs = SocketAddr::from(([127, 0, 0, 1], sim.log_port));
+                let live_view = SocketAddr::from(([127, 0, 0, 1], sim.live_view_port));
                 self.sim = Some(sim);
-                self.connect_to(telescope, telemetry, logs);
+                self.connect_to(telescope, telemetry, logs, live_view);
             }
             Ok(Err(error)) => self.sim_failed(error.to_string()),
             Err(error) => self.sim_failed(format!("the simulator start task stopped: {error}")),
@@ -203,13 +205,20 @@ impl Controller {
         self.connection = ConnectionView::Failed { error };
     }
 
-    fn connect_to(&mut self, telescope: SocketAddr, telemetry: SocketAddr, logs: SocketAddr) {
+    fn connect_to(
+        &mut self,
+        telescope: SocketAddr,
+        telemetry: SocketAddr,
+        logs: SocketAddr,
+        live_view: SocketAddr,
+    ) {
         self.connection = ConnectionView::Connecting;
         self.log(LogKind::Info, format!("connecting to {telescope}"));
         let config = SessionConfig {
             telescope,
             telemetry: TelemetryBind::Addr(telemetry),
             logs: LogBind::Addr(logs),
+            live_view: LiveViewBind::Addr(live_view),
             ..SessionConfig::default()
         };
         self.connecting = Some(tokio::spawn(async move {
@@ -229,6 +238,10 @@ impl Controller {
                 if let Some(reason) = log_bind_error {
                     self.log(LogKind::Warning, format!("telescope logs off: {reason}"));
                 }
+                let live_view_bind_error = session.state().borrow().live_view_bind_error.clone();
+                if let Some(reason) = live_view_bind_error {
+                    self.log(LogKind::Warning, format!("live view off: {reason}"));
+                }
                 self.connection = ConnectionView::Connected { telescope };
                 self.telescope = Some(telescope);
                 self.reconnects_seen = 0;
@@ -246,8 +259,10 @@ impl Controller {
                 self.samples = Some(session.telemetry_samples());
                 self.logs = Some(session.log_lines());
                 self.focus_new_session(&session);
+                self.camera_new_session(&session);
                 self.session = Some(session);
                 self.config_new_session();
+                self.camera_send();
                 self.session_changed(true);
             }
             Some((telescope, Err(error))) => {
@@ -315,6 +330,7 @@ impl Controller {
         self.session = None;
         self.focus_session_closed();
         self.firmware_session_closed();
+        self.camera_session_closed();
         self.track_link_closed();
     }
 
@@ -377,6 +393,7 @@ impl Controller {
             self.focus_rebooted();
         }
         self.config_reconnected(rebooted);
+        self.camera_reconnected();
         let Some(last) = last else {
             return;
         };
@@ -417,6 +434,7 @@ impl Controller {
             self.telemetry = Some(sample);
             self.focus_telemetry();
             self.pointing_telemetry();
+            self.camera_telemetry();
             self.confirm_queued_stop(received.received);
         }
         self.series_dirty = true;
@@ -549,6 +567,7 @@ impl Controller {
         // Before the motion task goes: Stop's focus stop would take its end as a later move.
         self.focus_session_closed();
         self.firmware_session_closed();
+        self.camera_session_closed();
         self.cancel_motion();
         self.session_state = None;
         self.samples = None;

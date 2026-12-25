@@ -13,6 +13,7 @@ ground-core = { path = "../ground-core" }
 starfinder-proto = { path = "../proto" }
 tempfile.workspace = true
 tokio.workspace = true
+zune-jpeg.workspace = true
 
 [dev-dependencies]
 egui_kittest = { workspace = true, features = ["eframe"] }
