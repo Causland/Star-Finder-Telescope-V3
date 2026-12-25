@@ -4,7 +4,9 @@
 pub mod geometry;
 pub mod relay;
 
-use crate::session::{LogBind, Session, SessionConfig, SessionError, SessionState, TelemetryBind};
+use crate::session::{
+    LiveViewBind, LogBind, Session, SessionConfig, SessionError, SessionState, TelemetryBind,
+};
 use starfinder_proto::{
     Accepted, Axis, AxisState, Config, ConfigGetReply, FaultReason, GpsFix, HelloReply, ImuState,
     LogLine, ManualMove, Message, Mode, RejectReason, Rejected, Request, Response, Telemetry,
@@ -38,6 +40,7 @@ pub fn test_config(telescope: SocketAddr) -> SessionConfig {
         telescope,
         telemetry: TelemetryBind::Addr("127.0.0.1:0".parse().unwrap()),
         logs: local_logs(),
+        live_view: local_live_view(),
         idle_ping: Duration::from_millis(100),
         request_timeout: Duration::from_millis(300),
         reconnect_period: Duration::from_millis(50),
@@ -47,6 +50,11 @@ pub fn test_config(telescope: SocketAddr) -> SessionConfig {
 /// A log socket of its own on loopback, for tests that do not look at logs.
 pub fn local_logs() -> LogBind {
     LogBind::Addr("127.0.0.1:0".parse().unwrap())
+}
+
+/// A live-view socket of its own on loopback, for tests that do not look at live view.
+pub fn local_live_view() -> LiveViewBind {
+    LiveViewBind::Addr("127.0.0.1:0".parse().unwrap())
 }
 
 /// The fake telescope's side of one connection.

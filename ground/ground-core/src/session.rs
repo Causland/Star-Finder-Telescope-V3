@@ -1,6 +1,7 @@
 //! The session with the telescope: one command link over TCP, idle pings, time sync and
 //! telemetry and log lines, published as `SessionState` on a `watch` channel.
 
+use crate::camera::live_view::{self, LiveViewFrame, LiveViewStats};
 use crate::command_task::{CommandTask, Envelope};
 use crate::framing::FrameError;
 use crate::time_sync::TimeSyncEstimate;
@@ -34,11 +35,21 @@ pub enum LogBind {
     Socket(std::net::UdpSocket),
 }
 
+/// Where live-view frames are received.
+#[derive(Debug)]
+pub enum LiveViewBind {
+    /// Bind a new socket here (the real telescope sends to port 8005).
+    Addr(SocketAddr),
+    /// Use a socket that is already bound (tests pass its port to the simulator).
+    Socket(std::net::UdpSocket),
+}
+
 #[derive(Debug)]
 pub struct SessionConfig {
     pub telescope: SocketAddr,
     pub telemetry: TelemetryBind,
     pub logs: LogBind,
+    pub live_view: LiveViewBind,
     /// Ping after this long without an exchange; well under the telescope's 3 s timeout.
     pub idle_ping: Duration,
     /// A response not arriving within this counts as a lost link: the request fails and
@@ -54,6 +65,7 @@ impl Default for SessionConfig {
             telescope: SocketAddr::from(([192, 168, 4, 1], 8000)),
             telemetry: TelemetryBind::Addr(SocketAddr::from(([0, 0, 0, 0], 8001))),
             logs: LogBind::Addr(SocketAddr::from(([0, 0, 0, 0], 8002))),
+            live_view: LiveViewBind::Addr(SocketAddr::from(([0, 0, 0, 0], 8005))),
             idle_ping: Duration::from_secs(1),
             request_timeout: Duration::from_secs(2),
             reconnect_period: Duration::from_secs(1),
@@ -131,6 +143,12 @@ pub struct SessionState {
     pub log_decode_errors: u64,
     /// Why the log socket could not be bound: the session runs without log lines.
     pub log_bind_error: Option<String>,
+    /// Live-view frames completed and lost.
+    pub live_view: LiveViewStats,
+    /// Live-view datagrams that did not decode.
+    pub live_view_decode_errors: u64,
+    /// Why the live-view socket could not be bound: the session runs without live view.
+    pub live_view_bind_error: Option<String>,
     /// Times the link was lost and recovered.
     pub reconnects: u32,
     pub last_reconnect: Option<Reconnect>,
@@ -151,6 +169,9 @@ impl SessionState {
             telemetry_out_of_order: 0,
             log_decode_errors: 0,
             log_bind_error: None,
+            live_view: LiveViewStats::default(),
+            live_view_decode_errors: 0,
+            live_view_bind_error: None,
             reconnects: 0,
             last_reconnect: None,
         }
@@ -219,6 +240,8 @@ pub struct Session {
     logs: broadcast::Sender<ReceivedLogLine>,
     telemetry_addr: SocketAddr,
     log_addr: SocketAddr,
+    live_view: watch::Receiver<Option<LiveViewFrame>>,
+    live_view_addr: SocketAddr,
     shared: Arc<Shared>,
 }
 
@@ -232,6 +255,8 @@ pub(crate) struct WeakSession {
     logs: broadcast::Sender<ReceivedLogLine>,
     telemetry_addr: SocketAddr,
     log_addr: SocketAddr,
+    live_view: watch::Receiver<Option<LiveViewFrame>>,
+    live_view_addr: SocketAddr,
     shared: Weak<Shared>,
 }
 
@@ -244,6 +269,8 @@ impl WeakSession {
             logs: self.logs.clone(),
             telemetry_addr: self.telemetry_addr,
             log_addr: self.log_addr,
+            live_view: self.live_view.clone(),
+            live_view_addr: self.live_view_addr,
             shared: self.shared.upgrade()?,
         })
     }
@@ -263,7 +290,8 @@ pub const LOG_LINES_CAPACITY: usize = 1024;
 impl Session {
     /// Binds telemetry and logs, connects, and exchanges Hello. A telemetry bind failure
     /// makes no TCP connection. A log bind failure on `LogBind::Addr` does not: the session
-    /// runs without log lines and `SessionState::log_bind_error` says why.
+    /// runs without log lines and `SessionState::log_bind_error` says why. The live-view
+    /// socket is treated the same (`SessionState::live_view_bind_error`).
     pub async fn connect(config: SessionConfig) -> Result<Session, SessionError> {
         let telemetry_socket = match config.telemetry {
             TelemetryBind::Addr(addr) => UdpSocket::bind(addr).await.map_err(|error| {
@@ -280,23 +308,12 @@ impl Session {
         // A busy log port must not make the telescope uncommandable: the session runs
         // without log lines and says why. A socket the caller passed in stays strict.
         let (log_socket, log_addr, log_bind_error) = match config.logs {
-            LogBind::Addr(addr) => match UdpSocket::bind(addr).await {
-                Ok(socket) => {
-                    let bound = socket.local_addr()?;
-                    (Some(socket), bound, None)
-                }
-                Err(error) => (
-                    None,
-                    addr,
-                    Some(format!("cannot bind the log socket {addr}: {error}")),
-                ),
-            },
-            LogBind::Socket(socket) => {
-                socket.set_nonblocking(true)?;
-                let socket = UdpSocket::from_std(socket)?;
-                let bound = socket.local_addr()?;
-                (Some(socket), bound, None)
-            }
+            LogBind::Addr(addr) => bind_or_explain(addr, "log").await?,
+            LogBind::Socket(socket) => use_bound(socket)?,
+        };
+        let (live_view_socket, live_view_addr, live_view_bind_error) = match config.live_view {
+            LiveViewBind::Addr(addr) => bind_or_explain(addr, "live-view").await?,
+            LiveViewBind::Socket(socket) => use_bound(socket)?,
         };
         let stream =
             tokio::time::timeout(config.request_timeout, TcpStream::connect(config.telescope))
@@ -346,8 +363,16 @@ impl Session {
             );
             task.stop_on_close(log);
         }
-        task.state()
-            .send_modify(|state| state.log_bind_error = log_bind_error);
+        let (frames, live_view) = watch::channel(None);
+        if let Some(socket) = live_view_socket {
+            let receiver =
+                live_view::spawn(socket, config.telescope.ip(), task.state().clone(), frames);
+            task.stop_on_close(receiver);
+        }
+        task.state().send_modify(|state| {
+            state.log_bind_error = log_bind_error;
+            state.live_view_bind_error = live_view_bind_error;
+        });
 
         let (commands, receiver) = mpsc::channel(COMMAND_QUEUE);
         let shutdown = Arc::new(Notify::new());
@@ -360,6 +385,8 @@ impl Session {
             logs,
             telemetry_addr,
             log_addr,
+            live_view,
+            live_view_addr,
             shared: Arc::new(Shared {
                 shutdown,
                 finished,
@@ -512,8 +539,18 @@ impl Session {
         self.log_addr
     }
 
+    /// The latest complete live-view frame, none before the first; kept across reconnects.
+    pub fn live_view_frames(&self) -> watch::Receiver<Option<LiveViewFrame>> {
+        self.live_view.clone()
+    }
+
+    /// Where live-view frames are received.
+    pub fn live_view_addr(&self) -> SocketAddr {
+        self.live_view_addr
+    }
+
     /// Closes the link for every clone and waits for the command task to finish; the
-    /// telemetry and log sockets are free when this returns. Dropping the last clone also
+    /// telemetry, log and live-view sockets are free when this returns. Dropping the last clone also
     /// closes the session, but without waiting: to reconnect on the same telemetry or log
     /// port, `close()` first. A running track holds a clone (see `Session::track`), so dropping every
     /// other handle does not close the session while it runs; `close()` does, at once,
@@ -533,6 +570,8 @@ impl Session {
             logs: self.logs.clone(),
             telemetry_addr: self.telemetry_addr,
             log_addr: self.log_addr,
+            live_view: self.live_view.clone(),
+            live_view_addr: self.live_view_addr,
             shared: Arc::downgrade(&self.shared),
         }
     }
@@ -558,6 +597,31 @@ impl Session {
             reason: "command task ended".into(),
         })
     }
+}
+
+/// A UDP socket, the address it is (or was to be) bound to, and why it is missing.
+type OptionalSocket = (Option<UdpSocket>, SocketAddr, Option<String>);
+
+/// Binds a socket the session can run without; a failure to bind is explained, not an error.
+async fn bind_or_explain(addr: SocketAddr, what: &str) -> std::io::Result<OptionalSocket> {
+    match UdpSocket::bind(addr).await {
+        Ok(socket) => {
+            let bound = socket.local_addr()?;
+            Ok((Some(socket), bound, None))
+        }
+        Err(error) => {
+            let reason = format!("cannot bind the {what} socket {addr}: {error}");
+            Ok((None, addr, Some(reason)))
+        }
+    }
+}
+
+/// Takes over a socket the caller bound; any failure is an error.
+fn use_bound(socket: std::net::UdpSocket) -> std::io::Result<OptionalSocket> {
+    socket.set_nonblocking(true)?;
+    let socket = UdpSocket::from_std(socket)?;
+    let bound = socket.local_addr()?;
+    Ok((Some(socket), bound, None))
 }
 
 pub(crate) fn check_rejected(response: Response) -> Result<Response, SessionError> {

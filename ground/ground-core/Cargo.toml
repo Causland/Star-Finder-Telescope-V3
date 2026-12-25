@@ -13,6 +13,8 @@ tokio.workspace = true
 thiserror.workspace = true
 sha2.workspace = true
 toml_edit.workspace = true
+chrono.workspace = true
+serde_json.workspace = true
 
 [features]
 test-support = []
@@ -21,6 +23,7 @@ test-support = []
 tempfile.workspace = true
 protox.workspace = true
 prost-types = "0.14"
+zune-jpeg.workspace = true
 
 [lints]
 workspace = true

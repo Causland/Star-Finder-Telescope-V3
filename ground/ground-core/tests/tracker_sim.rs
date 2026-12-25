@@ -6,8 +6,8 @@ use common::{SimOptions, SimProcess, wait_for};
 use ground_core::session::{
     LinkState, Session, SessionConfig, SessionError, SessionState, TelemetryBind,
 };
-use ground_core::test_support::local_logs;
 use ground_core::test_support::relay::Relay;
+use ground_core::test_support::{local_live_view, local_logs};
 use ground_core::time_sync::TimeSyncEstimate;
 use ground_core::tracker::path::{AxisTarget, Path, Point, Sweep};
 use ground_core::tracker::plan::TrackerConfig;
@@ -51,6 +51,7 @@ async fn connect(sim: &SimProcess, telemetry: TelemetryBind) -> Session {
         telescope: sim.command,
         telemetry,
         logs: local_logs(),
+        live_view: local_live_view(),
         ..SessionConfig::default()
     })
     .await
@@ -483,6 +484,7 @@ async fn start_relayed() -> (SimProcess, u16, Relay, Session) {
         telescope: relay.addr(),
         telemetry: TelemetryBind::Socket(telemetry),
         logs: local_logs(),
+        live_view: local_live_view(),
         ..SessionConfig::default()
     })
     .await

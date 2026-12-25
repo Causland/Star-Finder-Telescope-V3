@@ -19,7 +19,7 @@ use ground_core::pointing::{
     sync_offset,
 };
 use ground_core::session::{Session, SessionConfig, TelemetryBind};
-use ground_core::test_support::local_logs;
+use ground_core::test_support::{local_live_view, local_logs};
 use ground_core::tracker::path::{AxisTarget, Path};
 use ground_core::tracker::plan::TrackerConfig;
 use ground_core::tracker::{TrackEnd, Tracker};
@@ -291,6 +291,7 @@ impl Rig {
             telescope: sim.command,
             telemetry: TelemetryBind::Socket(telemetry),
             logs: local_logs(),
+            live_view: local_live_view(),
             ..SessionConfig::default()
         })
         .await

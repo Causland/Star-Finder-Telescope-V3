@@ -8,8 +8,8 @@ use ground_core::focus::{FocusError, FocusLimit, Focuser};
 use ground_core::session::{
     LinkState, LogBind, Session, SessionConfig, SessionError, SessionState, TelemetryBind,
 };
-use ground_core::test_support::local_logs;
 use ground_core::test_support::relay::Relay;
+use ground_core::test_support::{local_live_view, local_logs};
 use starfinder_proto::{
     ClearFault, Config, ConfigGet, ConfigReset, ConfigSave, ConfigSet, ConfigSetReply, Mode, Ping,
     RejectReason, Response, SetTelemetryRate, Telemetry, request, response,
@@ -23,6 +23,7 @@ async fn start() -> (SimProcess, Session) {
         telescope: sim.command,
         telemetry: TelemetryBind::Socket(telemetry),
         logs: local_logs(),
+        live_view: local_live_view(),
         ..SessionConfig::default()
     })
     .await
@@ -216,6 +217,7 @@ async fn severed_link_reconnects_and_telemetry_continues() {
         telescope: relay.addr(),
         telemetry: TelemetryBind::Socket(telemetry),
         logs: local_logs(),
+        live_view: local_live_view(),
         ..SessionConfig::default()
     })
     .await
@@ -254,6 +256,7 @@ async fn restarted_sim_is_detected_as_rebooted() {
         telescope: relay.addr(),
         telemetry: TelemetryBind::Socket(telemetry),
         logs: local_logs(),
+        live_view: local_live_view(),
         ..SessionConfig::default()
     })
     .await
@@ -333,6 +336,7 @@ async fn telescope_log_line_arrives() {
         telescope: sim.command,
         telemetry: TelemetryBind::Socket(telemetry),
         logs: LogBind::Socket(log),
+        live_view: local_live_view(),
         ..SessionConfig::default()
     })
     .await
@@ -386,6 +390,7 @@ async fn config_set_and_save_survive_a_restart() {
         telescope: relay.addr(),
         telemetry: TelemetryBind::Socket(telemetry),
         logs: local_logs(),
+        live_view: local_live_view(),
         ..SessionConfig::default()
     })
     .await
