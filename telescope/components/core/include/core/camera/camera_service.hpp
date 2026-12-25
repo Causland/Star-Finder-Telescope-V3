@@ -26,6 +26,10 @@ inline constexpr uint64_t CAPTURE_CONNECT_TIMEOUT_US{5'000'000};
 /// the photo fails, in µs.
 inline constexpr uint64_t CAPTURE_STALL_TIMEOUT_US{5'000'000};
 
+/// Longest a live-view frame may take to report its size before it is abandoned, in µs, so
+/// that a capture the sensor lost does not end live view for good.
+inline constexpr uint64_t LIVE_VIEW_SIZE_TIMEOUT_US{2'000'000};
+
 /// Default most frame bytes one `CameraService::step` reads from the sensor.
 inline constexpr std::size_t CAMERA_STEP_BYTES{4096};
 
@@ -143,7 +147,8 @@ protected:
 /// step and sends each `LiveViewChunk` as soon as its bytes are read, so no frame is
 /// buffered. A period that arrives while a frame is in progress is skipped and counted
 /// dropped; a sensor failure abandons the rest of the frame (the ground station discards
-/// the incomplete frame) and counts it dropped.
+/// the incomplete frame) and counts it dropped. So does a frame whose size is not known
+/// within `LIVE_VIEW_SIZE_TIMEOUT_US`; the next period starts a new capture.
 ///
 /// A photo waits for the ground station to connect, captures at UXGA, then streams the
 /// `CaptureHeader` (length-delimited) and the JPEG, reading at most `stepBytes` per step, and
@@ -245,6 +250,7 @@ private:
   float m_rateHz{5.0F};                           ///< Live-view rate.
   std::optional<uint64_t> m_nextFrameUs;          ///< Next live-view period; none: at once.
   FramePhase m_framePhase{FramePhase::NONE};      ///< Live-view frame in progress.
+  uint64_t m_frameStartUs{};                      ///< When that frame's capture started.
   uint32_t m_nextFrameId{};                       ///< ID of the next live-view frame.
   LiveViewChunker m_chunker{0, 0};                ///< Chunks of the frame in progress.
   uint32_t m_chunkIndex{};                        ///< Chunk being filled.

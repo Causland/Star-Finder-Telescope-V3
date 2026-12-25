@@ -159,6 +159,22 @@ TEST_F(CameraServiceTest, SkippedPeriodCountsDropped)
   EXPECT_EQ(service.snapshot().framesDropped, 2U);
 }
 
+TEST_F(CameraServiceTest, LiveViewRestartsAfterAFrameThatNeverFinishes)
+{
+  m_sensor.neverFinish = true;
+  core::CameraService service{m_sensor};
+  ASSERT_TRUE(service.liveView(true, 5.0F));
+  service.step(0, false, m_link);
+  service.step(core::LIVE_VIEW_SIZE_TIMEOUT_US - 1, false, m_link);
+  EXPECT_EQ(m_sensor.startCalls, 1) << "a slow frame is waited for";
+
+  service.step(core::LIVE_VIEW_SIZE_TIMEOUT_US, false, m_link);
+  m_sensor.neverFinish = false;
+  service.step(core::LIVE_VIEW_SIZE_TIMEOUT_US + PERIOD_5HZ_US, false, m_link);
+  EXPECT_EQ(m_sensor.startCalls, 2);
+  EXPECT_EQ(service.snapshot().framesSent, 1U);
+}
+
 TEST_F(CameraServiceTest, StepReadsAtMostStepBytes)
 {
   m_sensor.vgaBytes = 3000;

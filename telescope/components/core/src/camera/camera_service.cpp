@@ -188,6 +188,7 @@ void CameraService::stepLiveView(uint64_t nowUs, CameraLink& link)
     if (m_framePhase == FramePhase::NONE && m_sensor.startCapture(Resolution::VGA_640x480))
     {
       m_framePhase = FramePhase::WAIT_SIZE;
+      m_frameStartUs = nowUs;
     }
     else
     {
@@ -201,6 +202,10 @@ void CameraService::stepLiveView(uint64_t nowUs, CameraLink& link)
     const std::optional<std::size_t> size{m_sensor.frameSize()};
     if (!size)
     {
+      if (nowUs >= m_frameStartUs + LIVE_VIEW_SIZE_TIMEOUT_US)
+      {
+        dropFrame();
+      }
       return;
     }
     if (*size == 0 || *size >= m_sensor.fifoLimitBytes())
