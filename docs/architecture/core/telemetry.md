@@ -19,7 +19,7 @@ for live state.
 **Operations:**
 
 - `due(now) → bool`: true once per period.
-- `assemble(control, link, config, gps, free heap) → Telemetry`: pure; one message from one consistent
+- `assemble(control, link, config, gps, free heap, camera) → Telemetry`: pure; one message from one consistent
   snapshot set. It takes no `now`: the message carries the time of the tick it describes.
 - `setRate(rate) → nothing | bad field` for `SetTelemetryRate` (immediate path, called by
   the [dispatcher](command-dispatcher.md)). Outside the bounds it answers `rate_hz`, which
@@ -62,6 +62,7 @@ by the application core design.
 | OTA confirmed (*new*) | OTA snapshot ([OTA](ota.md)) |
 | Booted pending verify (*new*) | OTA snapshot's `bootedPendingVerify` ([OTA](ota.md)) |
 | Last OTA failure (*new*) | OTA snapshot's `lastFailure` ([OTA](ota.md)) |
+| Camera: state, live-view frames sent and dropped, photos failed, applied exposure and gain (*new*) | `CameraSnapshot_t` ([camera service](camera-service.md)), read on the network task |
 | Control tick overruns (*new*) | control loop snapshot ([control loop](control-loop.md)) |
 
 ## Invariants
@@ -81,7 +82,7 @@ by the application core design.
 ## Methodology
 
 - Snapshots are read from the control loop's published set plus the latest snapshots
-  of components outside the tick (GPS, link, config, log forwarder, OTA).
+  of components outside the tick (GPS, link, config, log forwarder, OTA, camera).
 - Proto field bounds are fixed in nanopb `.options`, so the message has a fixed
   maximum size.
 

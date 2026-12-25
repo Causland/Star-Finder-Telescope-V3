@@ -35,8 +35,8 @@ Simulated hardware:
 - **GPS**: scripted NMEA stream (location, fix acquisition delay, no-fix case).
 - **IMU**: readings derived from the simulated true mount orientation, plus bias and
   noise.
-- **Camera**: generated JPEG frames (test pattern first; a rendered star field from
-  the true pointing direction is a later option). *Not built yet.*
+- **Camera**: generated JPEG frames, a disk whose brightness follows exposure and gain (a
+  rendered star field from the true pointing direction is a later option).
 - **Clock**: real time. The `Clock` interface leaves room for faster-than-real-time
   later if tests need it; not built now.
 
@@ -65,8 +65,7 @@ sky pointing) on a sim-only channel, so tests can assert real pointing error, no
 just what the telescope believes. *Built*: JSON datagrams on localhost, which also
 carry the switch, stop, fault-injection, and GPS fix state.
 
-Status: everything above is built except the camera and the faster-than-real-time
-clock.
+Status: everything above is built except the faster-than-real-time clock.
 
 ## End-to-end tests
 

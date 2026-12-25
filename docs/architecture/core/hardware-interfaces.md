@@ -118,21 +118,30 @@ class ImuSensor {
 
 ## CameraSensor
 
-Configure the sensor, trigger a capture, read the frame out in pieces. Reading is
-chunked so the caller controls how much work happens per step.
+Configure the sensor, trigger a capture, poll until its size is known, read the frame out in
+pieces. Reading is chunked so the caller controls how much work happens per step.
 
 ```cpp
 class CameraSensor {
-  virtual Status configure(const CameraSettings&) = 0;
-  virtual Status startCapture(Resolution) = 0;
-  virtual std::optional<std::size_t> frameSize() = 0;   // nullopt: capture not done
-  virtual std::size_t read(std::span<std::byte> out) = 0; // next bytes of the frame
+  virtual bool configure(const CameraSettings_t&) = 0;     // clamps manual values to limits()
+  virtual CameraLimits_t limits() const = 0;               // manual exposure and gain range
+  virtual bool startCapture(Resolution) = 0;               // VGA_640x480 or UXGA_1600x1200
+  virtual std::optional<std::size_t> frameSize() = 0;      // nullopt: not done; 0: failed
+  virtual std::size_t read(std::span<std::byte> out) = 0;  // next bytes; 0: end or failure
+  virtual std::size_t fifoLimitBytes() const = 0;          // a frame this large does not fit
 };
 ```
 
-- **ESP32:** ArduCAM over `spi_master` (FIFO) and `i2c_master` (sensor registers).
-- **Fake:** returns a fixed byte pattern of a chosen size; can fail configure or
-  never finish a capture.
+- Only the camera task calls it, never the control tick: calls may block for a bus transfer,
+  but never for a frame.
+- **ESP32:** `esp32::ArducamOv2640`, the ArduCAM's FIFO over `spi_master` and the OV2640's
+  registers over `i2c_master` (0x30, on the IMU's bus). Exposure in µs is converted to the
+  sensor's line periods for each resolution, so the same µs gives the same brightness in
+  live view and in a photo.
+- **Sim:** `sim::SimCamera`, a generated JPEG: a disk whose brightness follows exposure ×
+  gain, and the frame counter in a corner.
+- **Fake:** frame bytes of a chosen size; can fail configure, never finish a capture, or
+  fail part way through a frame.
 
 ## Clock
 

@@ -38,9 +38,11 @@ Framing on TCP channels: length-prefixed protobuf messages, except the OTA chann
 carries the image bytes as they are. A UDP datagram carries its
 message with no prefix. Port numbers are an implementation detail (V2 used 8000–8004):
 commands use 8000 on the telescope, the OTA channel 8004 (the sim default too; `0`
-picks a free port, which `OtaBeginReply` reports), and telemetry goes to port 8001 and log lines to
+picks a free port, which `OtaBeginReply` reports), the capture channel 8006 (reported by
+`CaptureReply`), and telemetry goes to port 8001 and log lines to
 port 8002, both at the address the command client connected from, one message per
-datagram. Log lines are sent only while a command client exists; there is no client, no
+datagram. Live-view chunks go to port 8005 at the same address, one `LiveViewChunk` (up to
+1400 bytes of JPEG) per datagram. Log lines are sent only while a command client exists; there is no client, no
 log traffic, and nothing is kept for later.
 
 Why TCP for commands: V2 sent commands over UDP without acknowledgement, so a dropped
@@ -48,7 +50,9 @@ trajectory chunk failed silently. TCP gives delivery and ordering for free, and 
 request/response pattern gives every command an explicit success/error result.
 
 Why a separate TCP connection for captures: a large image must arrive intact but must
-not block commands behind it.
+not block commands behind it. The ground station connects to it after `CaptureReply` and
+reads a length-prefixed `CaptureHeader` (capture ID, size), then exactly that many bytes of
+JPEG. Fewer bytes mean that the photo failed.
 
 ## Message families
 
@@ -63,7 +67,11 @@ The schemas in `proto/` are authoritative; this section summarizes them.
 - `ManualMove` — axis rate, axis go-to, or stop (back to Hold). Refused during a
   trajectory (`abort trajectory first`).
 - `Focus` — jog or go-to axis angle.
-- `CameraConfig`, `LiveView` (on/off/rate), `Capture`
+- `CameraConfig` — auto exposure, or an exposure time and a gain; the reply carries the
+  values applied (clamped) and the sensor's limits.
+- `LiveView` — on or off, and the rate (1–10 frames per second).
+- `Capture` — one full-resolution photo; the reply (`CaptureReply`) carries the capture ID
+  and the capture channel's TCP port. Refused `CAMERA_BUSY` while a photo is in progress.
 - `ConfigGet` — returns the full effective configuration (`Config` message).
 - `ConfigSet` — a partial `Config` (only the fields to change); validated and applied
   live (RAM only), or rejected whole naming the field.
@@ -92,6 +100,8 @@ owning component (e.g. `abort trajectory first`, `axes moving`). Owners per comm
 - GPS: lat/lon/alt, UTC, and age of the fix (absent without a fresh fix).
 - IMU: raw magnetometer and accelerometer vectors, tube elevation, plausible.
 - System: firmware version, uptime, free heap, link stats, config source (stored or defaults), unsaved config changes, log lines dropped (only those lost while the link is up), OTA confirmed, booted pending verify (`booted_pending_verify`: the running image booted from an update, so a confirmed reboot is the new image, not a rollback), last OTA failure (`last_ota_failure`: why the last update failed, until the next accepted one), control tick overruns.
+- Camera: state (idle, live view, capturing), live-view frames sent and dropped, photos
+  failed, the applied exposure and gain.
 
 Field-by-field sources: [core/telemetry.md](core/telemetry.md#field-table).
 

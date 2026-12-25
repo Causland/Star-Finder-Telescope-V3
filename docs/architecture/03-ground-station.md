@@ -89,6 +89,23 @@ the first slice of `ground-core`, tested against `telescope-sim`:
   session connects without a log task and records the reason in
   `SessionState::log_bind_error`; the controller logs one warning, so a busy 8002 never
   stops the user commanding the telescope.
+- **Live view**: a third UDP socket (`SessionConfig::live_view`, port 8005 by default,
+  bound and kept like the log socket; a busy port sets
+  `SessionState::live_view_bind_error`) receives `LiveViewChunk`s from the telescope's IP
+  only. `camera::live_view::Reassembler` puts frames together from chunks in any order and
+  publishes only whole ones, newest first: an older incomplete frame is dropped once a
+  newer one is complete. Because frame IDs start again when the telescope reboots, an ID
+  16 or more behind the last shown, or any ID after 2 s of silence, starts a new sequence.
+  `Session::live_view_frames()` watches the latest frame; `SessionState::live_view` counts
+  shown and dropped.
+- **Camera** (`ground-core::camera`): `configure`, `live_view`, and `capture`, which asks
+  for a photo, connects to the port in the reply, and takes exactly the announced bytes
+  within 15 s; a short stream or another photo's ID is an error. `save` writes
+  `YYYY-MM-DD_HH-MM-SS_<target|untracked>.jpg` (laptop local time; `-2`, `-3`… on a
+  collision) through a `.part` file, with a `.json` of the same name beside it: UTC,
+  target and its geocentric apparent RA/Dec, axis angles, focus, exposure, gain, capture
+  ID and firmware version. If only the `.json` fails, the photo is kept and the error
+  says so.
 - **Tracker** (the planner's rolling trajectory, without the planning):
   `Session::track(path, config)` follows a `Path` (axis angles at a UTC time; `Sweep`
   and `Point` so far). It first sends `TrajectoryAbort` to clear stale points, uploads
@@ -151,12 +168,23 @@ snapshot and page state in, intents out.
 
 - **Window**: a header on every page (connection fields and Connect/Disconnect, Start
   simulator, mode, orientation state, a GPS-vs-laptop UTC warning, a Stop button) above a
-  tab bar: Overview, Pointing, Motion, Telemetry, Log.
+  tab bar: Overview, Pointing, Motion, Camera, Telemetry, Log, Config, Firmware.
 - **Overview**: status, small az/el plots, the track and the last log lines.
 - **Motion**: rate or step jogs (a Rate/Step toggle), go-to, a test sweep and a nudge, with
   az/el plots of path, setpoint, measured angle and error. Arrow keys jog while the Motion
   page is shown: up and down for el, right for az +, left for az −. Az + turns the tube
   clockwise seen from above (D38).
+- **Camera**: the live-view picture with its on/off box and frame counts; auto exposure, or
+  sliders for exposure (logarithmic, over the sensor's range) and gain; the folder for
+  photos; **Take photo**, its outcome and the last photo. The settings and the folder are
+  remembered between runs. The controller keeps what the user chose and brings the
+  telescope to it: settings, then live view (5 frames per second), after every connect,
+  reconnect and failed update, and again once the telescope can take a request it refused
+  as busy or updating. One request runs at a time, and of changes made meanwhile only the
+  latest is sent. A photo pressed after a change waits for that change. Take photo needs a
+  connection, a folder, no update and no photo in progress. A photo is decoded before it is
+  saved; one that does not decode is reported failed and not saved. Decoding runs off the
+  UI thread. Live view left on by an earlier session is turned off.
 - **Pointing**: the orientation (heading, tilt, bias fit residual, when) and **Orient**;
   the targets (Moon, Mercury, Venus, Mars, Jupiter, Saturn) with their az/el from the GPS
   fix, refreshed every second, and a **Go** for each, greyed below the reachable
@@ -176,7 +204,7 @@ snapshot and page state in, intents out.
   refused, and Stop cancels it (the mount is stopped). Orient's limits come from a
   `ConfigGet` at its start and are kept until the next Orient.
 - **Telemetry**: every field of the latest telemetry (uptime, mode, fault, axes, trajectory, GPS,
-  IMU, system, link stats), the time sync estimate and the session counters. **Log**: the controller's log, newest first,
+  IMU, camera, system, link stats), the time sync estimate and the session counters. **Log**: the controller's log, newest first,
   filtered by kind (info, command, rejected, warning, telescope). Telescope lines
   (`LogKind::Telescope { level }`, the level from the leading `E`/`W`/`I`/`D`/`V (` prefix, else
   info; a line the telescope cut ends with `…`) come from the session's `log_lines()`, which the
@@ -287,8 +315,6 @@ snapshot and page state in, intents out.
 
 Known limits: a nudge's boundary is plotted at the time the nudge was accepted, not when
 the path splice takes effect.
-
-Not built yet: live-view receivers and camera.
 
 ## Duties that follow from the firmware design
 

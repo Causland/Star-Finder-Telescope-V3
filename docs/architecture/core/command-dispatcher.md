@@ -53,7 +53,8 @@ decided (D14): the control loop on one core, the network task on the other.
 Queued requests touch control-loop state, so they are applied between ticks, never
 during one. A request whose owner this firmware does not have yet is answered at once
 with `rejected{unsupported: <request name>}`. It is not validated and never queued.
-Today that is `LiveView` and `Capture`. A request type this firmware does not know (e.g. from a newer protocol) is
+That is the case for the camera requests where the platform passes no camera (the control
+bench). A request type this firmware does not know (e.g. from a newer protocol) is
 answered the same way, with an empty name. Owners of each command are listed in the
 [overview](00-overview.md#command-owners).
 

@@ -27,6 +27,9 @@ shared capture timer; switches wired to ground, internal pull-up):
 | Focus limit low / high | 4 / 5 |
 | I2C SDA / SCL | 21 / 22 |
 | GPS receive (UART2, from the receiver's TX) | 16 |
+| Camera SPI SCK / MOSI / MISO / CS (SPI2, 8 MHz) | 14 / 23 / 34 / 15 |
+
+The camera's sensor registers are on the IMU's I2C bus (address 0x30).
 
 Provisional, to revisit before the mount is wired:
 
@@ -34,6 +37,13 @@ Provisional, to revisit before the mount is wired:
   this design does not use.
 - GPIO 16 is wired to the PSRAM on ESP32-WROVER modules, so the GPS needs another pin
   there. The firmware does not use PSRAM.
+- GPIO 15 (camera CS) is a strapping pin: held low at boot it only silences the ROM's boot
+  messages. GPIO 34 is input only and has no pull-up, which suits the camera's data out.
+- The ArduCAM's FIFO size is `CONFIG_TELESCOPE_CAMERA_FIFO_BYTES`: 384 KB by default (Mini
+  2MP); set 8388608 for the Mini 2MP Plus. A photo that does not fit fails.
+- The camera driver assumes that the board feeds the OV2640 a 24 MHz clock
+  (`sensorClockHz` in `main.cpp`). Exposure times scale with it; confirm it on the bench
+  from the frame period. The driver has not run on hardware yet.
 - The GPS is receive-only: nothing is sent to the BN-180, which runs at its defaults
   (9600 baud, one fix per second).
 - Normally-open switches to ground with active-low logic are not fail-safe: a broken wire

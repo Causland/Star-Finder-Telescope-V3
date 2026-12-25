@@ -215,6 +215,11 @@ away from the control loop's core:
 - **Core 0, the IMU reader task:** reads the accelerometer and magnetometer over I2C at
   50 Hz, below the network task's priority (3 against 5), so the control tick never waits
   on the bus.
+- **Core 0, the OTA task** (priority 4): receives and writes a firmware image
+  ([OTA](core/ota.md)).
+- **Core 0, the camera task** (priority 2, the lowest): steps the
+  [camera service](core/camera-service.md) every 2 ms while live view or a photo runs and
+  every 10 ms otherwise. It alone touches the camera and the capture channel.
 - **Core 1, the control task:** the control loop's fixed-rate tick (axes, trajectory
   executor, safety).
 
@@ -230,10 +235,8 @@ Five hand-offs connect them:
   network task when telemetry is due.
 
 The loops themselves (`runtime`: socket shell, network loop,
-telemetry publisher, control runner) are
+telemetry publisher, control runner, camera runner, capture server) are
 portable; the tasks, queues, and core pinning are a platform concern (`platform_esp32`).
-Where camera transfer and OTA run is decided when they are built, within the constraints
-below.
 
 Constraints that any change to this model must keep:
 
