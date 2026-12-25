@@ -112,8 +112,8 @@ pub(super) struct CameraState {
     error: Option<String>,
     /// The telescope was Updating when last seen: live view stopped, requests refused.
     was_updating: bool,
-    /// No telemetry of this session was looked at yet: live view may still be on from an
-    /// earlier one.
+    /// No telemetry was looked at since the last connect or reconnect: live view may still
+    /// be on from before it.
     unseen: bool,
 
     /// The session's live-view frames.
@@ -285,6 +285,8 @@ impl Controller {
     /// The link is back, perhaps to a telescope that rebooted onto its defaults.
     pub(super) fn camera_reconnected(&mut self) {
         self.camera.all_dirty();
+        // Or to one that kept running and never heard that live view was turned off.
+        self.camera.unseen = true;
         self.camera_send();
     }
 

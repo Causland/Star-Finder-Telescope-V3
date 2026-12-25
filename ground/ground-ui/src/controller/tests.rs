@@ -2041,7 +2041,7 @@ mod reconnect {
     pub(super) struct Rig {
         pub(super) controller: ControllerHandle,
         pub(super) fake: Fake,
-        port: u16,
+        pub(super) port: u16,
         relay: Relay,
         listener: TcpListener,
         /// The fake's clock at start and when it started.
@@ -2092,7 +2092,7 @@ mod reconnect {
             .await
         }
 
-        async fn wait_connected(&self) -> Arc<Snapshot> {
+        pub(super) async fn wait_connected(&self) -> Arc<Snapshot> {
             let telescope = self.relay.addr();
             wait_snapshot(&self.controller, |s| {
                 s.connection == ConnectionView::Connected { telescope }
@@ -2101,7 +2101,7 @@ mod reconnect {
         }
 
         /// The fake's clock now if it had never stopped.
-        fn clock_now_us(&self) -> u64 {
+        pub(super) fn clock_now_us(&self) -> u64 {
             self.clock0_us + self.born.elapsed().as_micros() as u64
         }
 
@@ -2121,7 +2121,7 @@ mod reconnect {
         }
 
         /// `restore` to a telescope that kept running.
-        async fn restore_running(&mut self) -> Fake {
+        pub(super) async fn restore_running(&mut self) -> Fake {
             let clock = self.clock_now_us();
             self.restore(clock).await
         }
@@ -4032,6 +4032,34 @@ mod camera {
         accept_live_view(&mut fake, true).await;
     }
 
+    fn in_live_view(time_us: u64) -> Telemetry {
+        let mut camera = CameraState::default();
+        camera.set_state(camera_state::State::LiveView);
+        Telemetry {
+            camera: Some(camera),
+            ..hold(time_us)
+        }
+    }
+
+    /// Turned off while the link was down: the telescope, which kept running, is told after.
+    #[tokio::test]
+    async fn live_view_turned_off_while_the_link_is_down_is_sent_after() {
+        let mut rig = rig().await;
+        rig.controller.send(Intent::CameraLiveView(true));
+        accept_live_view(&mut rig.fake, true).await;
+        send_telemetry_to(rig.port, in_live_view(rig.clock_now_us())).await;
+        wait_snapshot(&rig.controller, |s| s.telemetry.is_some()).await;
+        rig.cut();
+        rig.wait_reconnecting().await;
+        rig.controller.send(Intent::CameraLiveView(false));
+        wait_snapshot(&rig.controller, |s| !s.camera.live_view_on).await;
+
+        let mut fake = rig.restore_running().await;
+        rig.wait_connected().await;
+        send_telemetry_to(rig.port, in_live_view(rig.clock_now_us())).await;
+        accept_live_view(&mut fake, false).await;
+    }
+
     #[tokio::test]
     async fn settings_changed_quickly_send_only_the_latest() {
         let (controller, mut fake, _) = connected().await;
@@ -4072,11 +4100,7 @@ mod camera {
     #[tokio::test]
     async fn live_view_left_on_by_an_earlier_session_is_turned_off() {
         let (_controller, mut fake, port) = connected().await;
-        let mut telemetry = hold(1_000_000);
-        let mut camera = CameraState::default();
-        camera.set_state(camera_state::State::LiveView);
-        telemetry.camera = Some(camera);
-        send_telemetry_to(port, telemetry).await;
+        send_telemetry_to(port, in_live_view(1_000_000)).await;
         accept_live_view(&mut fake, false).await;
     }
 
