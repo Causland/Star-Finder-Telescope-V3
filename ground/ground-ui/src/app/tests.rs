@@ -22,8 +22,8 @@ use ground_core::camera::CameraSettings;
 use ground_core::config_fields::{Kind, Value, fields, partial_config};
 use ground_core::ota::{OtaError, OtaProgress};
 use starfinder_proto::{
-    AxisState, FaultReason, GpsFix, ImuState, LinkStats, Mode, OtaFailure, SystemState, Telemetry,
-    TrajectoryState, Vec3, fault_reason,
+    AxisState, CameraState, FaultReason, GpsFix, ImuState, LinkStats, Mode, OtaFailure,
+    SystemState, Telemetry, TrajectoryState, Vec3, camera_state, fault_reason,
 };
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
@@ -2097,5 +2097,30 @@ fn camera_settings_are_remembered() {
     for bad in ["", "manual", "manual x 1", "manual 5 NaN", "manual 5 0"] {
         let restored = CameraPage::restore(None, Some(bad.into()));
         assert_eq!(restored.settings, CameraSettings::default(), "{bad:?}");
+    }
+}
+
+#[test]
+fn telemetry_page_shows_the_camera() {
+    let mut telemetry = full_telemetry();
+    let mut camera = CameraState {
+        frames_sent: 41,
+        frames_dropped: 42,
+        photos_failed: 43,
+        exposure_us: 1_500,
+        gain: 2.0,
+        ..CameraState::default()
+    };
+    camera.set_state(camera_state::State::LiveView);
+    telemetry.camera = Some(camera);
+    let snapshot = connected(Some(telemetry));
+    let harness = Harness::builder()
+        .with_size([1200.0, 1600.0])
+        .build_ui(move |ui| telemetry::show(ui, &snapshot));
+    for label in ["camera", "frames sent", "frames dropped", "photos failed"] {
+        harness.get_by_label(label);
+    }
+    for value in ["live view", "41", "42", "43", "1.50 ms ×2.0"] {
+        harness.get_by_label(value);
     }
 }

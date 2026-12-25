@@ -5,7 +5,7 @@ use super::{fault_text, live, mode_name, value};
 use crate::controller::Snapshot;
 use eframe::egui::{self, RichText};
 use starfinder_proto::system_state::ConfigSource;
-use starfinder_proto::{AxisState, LinkStats, SystemState, Vec3};
+use starfinder_proto::{AxisState, CameraState, LinkStats, SystemState, Vec3, camera_state};
 
 pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot) {
     let live = live(snapshot);
@@ -116,6 +116,16 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot) {
                     imu.and_then(|i| i.accel_g.as_ref())
                         .map_or("—".into(), vec3),
                 );
+            });
+            ui.add_space(8.0);
+            section(ui, "Camera", "telemetry-camera", live, |row| {
+                let camera = t.and_then(|t| t.camera.as_ref());
+                let text = |f: &dyn Fn(&CameraState) -> String| camera.map_or("—".to_string(), f);
+                row("camera", text(&|c| camera_state_name(c.state()).into()));
+                row("camera settings", text(&camera_settings));
+                row("frames sent", text(&|c| c.frames_sent.to_string()));
+                row("frames dropped", text(&|c| c.frames_dropped.to_string()));
+                row("photos failed", text(&|c| c.photos_failed.to_string()));
             });
             let ui = &mut columns[2];
             section(ui, "System", "telemetry-system", live, |row| {
@@ -272,4 +282,21 @@ fn utc_text(unix_ms: i64) -> String {
         rem / 60 % 60,
         rem % 60
     )
+}
+
+fn camera_state_name(state: camera_state::State) -> &'static str {
+    match state {
+        camera_state::State::Unspecified => "—",
+        camera_state::State::Idle => "idle",
+        camera_state::State::LiveView => "live view",
+        camera_state::State::Capturing => "taking a photo",
+    }
+}
+
+fn camera_settings(camera: &CameraState) -> String {
+    if camera.auto_exposure {
+        return "auto".into();
+    }
+    let ms = f64::from(camera.exposure_us) / 1e3;
+    format!("{ms:.2} ms ×{:.1}", camera.gain)
 }
