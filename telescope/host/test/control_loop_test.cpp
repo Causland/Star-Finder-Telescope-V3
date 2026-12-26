@@ -806,6 +806,43 @@ TEST_F(ControlLoopTest, LimitSwitchBlocksItsDirection)
   EXPECT_NEAR(m_plantDeg.at(EL), 0.0, 1e-9);
 }
 
+TEST_F(ControlLoopTest, ManualGoToHeldByALimitSwitchEndsAndDoesNotResumeOnRelease)
+{
+  submit(core::ManualMoveIntent_t{.target = core::AzEl_t{.azDeg = 0.0, .elDeg = -20.0}});
+  ticks(20);
+  m_elLow.setActive(true);
+  ticks(200);
+  const double heldDeg{m_plantDeg.at(EL)};
+  EXPECT_EQ(mode(), Mode::MANUAL);
+  EXPECT_FALSE(snapshot().manual);
+  EXPECT_EQ(lastPwm(EL).kind, test::PwmCall_t::Kind::STOP);
+
+  m_elLow.setActive(false);
+  ticks(200);
+  EXPECT_DOUBLE_EQ(m_plantDeg.at(EL), heldDeg);
+}
+
+TEST_F(ControlLoopTest, ManualGoToWithElevationBlockedStillTurnsAzimuth)
+{
+  m_elLow.setActive(true);
+  submit(core::ManualMoveIntent_t{.target = core::AzEl_t{.azDeg = 60.0, .elDeg = -20.0}});
+  ticks(600);
+  EXPECT_FALSE(snapshot().manual);
+  EXPECT_NEAR(m_plantDeg.at(AZ), 60.0, 1e-9);
+  EXPECT_NEAR(m_plantDeg.at(EL), 0.0, 0.01); // the measured start, rounded to whole µs
+}
+
+TEST_F(ControlLoopTest, ManualGoToResumesAfterABriefBlock)
+{
+  submit(core::ManualMoveIntent_t{.target = core::AzEl_t{.azDeg = 0.0, .elDeg = -20.0}});
+  ticks(20);
+  m_elLow.setActive(true);
+  ticks(50);
+  m_elLow.setActive(false);
+  ticks(400);
+  EXPECT_NEAR(m_plantDeg.at(EL), -20.0, 1e-9);
+}
+
 TEST_F(ControlLoopTest, LinkLossEndsManual)
 {
   submit(core::ManualMoveIntent_t{.target = core::AzElRate_t{.azDps = 5.0, .elDps = 0.0}});

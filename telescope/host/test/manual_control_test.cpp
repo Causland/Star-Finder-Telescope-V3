@@ -32,6 +32,13 @@ constexpr core::Permit_t MOVE{.outputsOff = false,
                               .maxRateDps = RATE_CAP_DPS,
                               .maxAccelDps2 = ACCEL_DPS2};
 
+/// `MOVE` with motion toward negative angles blocked.
+constexpr core::Permit_t NOT_DOWN{.outputsOff = false,
+                                  .allowPositive = true,
+                                  .allowNegative = false,
+                                  .maxRateDps = RATE_CAP_DPS,
+                                  .maxAccelDps2 = ACCEL_DPS2};
+
 /// The target's azimuth, or NaN (failing any comparison) when there is none.
 ///
 /// @param[in] target a manual target.
@@ -71,14 +78,15 @@ protected:
 
 TEST_F(ManualControlTest, NoMoveGivesNoTarget)
 {
-  EXPECT_FALSE(m_manual.target(0, {}, false));
+  EXPECT_FALSE(m_manual.target(0, {}, false, MOVE));
   EXPECT_FALSE(m_manual.snapshot());
 }
 
 TEST_F(ManualControlTest, RateStartsAtThePosition)
 {
   m_manual.set(AzElRate_t{.azDps = 2.0, .elDps = -1.0});
-  const std::optional<AzEl_t> target{m_manual.target(1'000, {.azDeg = 30.0, .elDeg = 40.0}, false)};
+  const std::optional<AzEl_t> target{
+      m_manual.target(1'000, {.azDeg = 30.0, .elDeg = 40.0}, false, MOVE)};
   EXPECT_DOUBLE_EQ(az(target), 30.0);
   EXPECT_DOUBLE_EQ(el(target), 40.0);
 }
@@ -86,10 +94,10 @@ TEST_F(ManualControlTest, RateStartsAtThePosition)
 TEST_F(ManualControlTest, RateIsOneStepAheadOfThePosition)
 {
   m_manual.set(AzElRate_t{.azDps = 2.0, .elDps = -1.0});
-  std::ignore = m_manual.target(0, {.azDeg = 30.0, .elDeg = 40.0}, false);
+  std::ignore = m_manual.target(0, {.azDeg = 30.0, .elDeg = 40.0}, false, MOVE);
   // 0.5 s later from wherever the axis is: 31 + 2·0.5, 40 − 1·0.5.
   const std::optional<AzEl_t> target{
-      m_manual.target(500'000, {.azDeg = 31.0, .elDeg = 40.0}, false)};
+      m_manual.target(500'000, {.azDeg = 31.0, .elDeg = 40.0}, false, MOVE)};
   EXPECT_DOUBLE_EQ(az(target), 32.0);
   EXPECT_DOUBLE_EQ(el(target), 39.5);
 }
@@ -97,16 +105,16 @@ TEST_F(ManualControlTest, RateIsOneStepAheadOfThePosition)
 TEST_F(ManualControlTest, RateIgnoresSettled)
 {
   m_manual.set(AzElRate_t{.azDps = 0.0, .elDps = 0.0});
-  std::ignore = m_manual.target(0, {.azDeg = 5.0, .elDeg = 6.0}, true);
-  EXPECT_DOUBLE_EQ(az(m_manual.target(TICK_US, {.azDeg = 5.0, .elDeg = 6.0}, true)), 5.0);
+  std::ignore = m_manual.target(0, {.azDeg = 5.0, .elDeg = 6.0}, true, MOVE);
+  EXPECT_DOUBLE_EQ(az(m_manual.target(TICK_US, {.azDeg = 5.0, .elDeg = 6.0}, true, MOVE)), 5.0);
 }
 
 TEST_F(ManualControlTest, GoToHoldsItsAnglesUntilSettled)
 {
   m_manual.set(AzEl_t{.azDeg = 90.0, .elDeg = 45.0});
-  EXPECT_DOUBLE_EQ(az(m_manual.target(0, {}, false)), 90.0);
+  EXPECT_DOUBLE_EQ(az(m_manual.target(0, {}, false, MOVE)), 90.0);
   const std::optional<AzEl_t> target{
-      m_manual.target(TICK_US, {.azDeg = 10.0, .elDeg = 0.0}, false)};
+      m_manual.target(TICK_US, {.azDeg = 10.0, .elDeg = 0.0}, false, MOVE)};
   EXPECT_DOUBLE_EQ(az(target), 90.0);
   EXPECT_DOUBLE_EQ(el(target), 45.0);
 }
@@ -114,35 +122,66 @@ TEST_F(ManualControlTest, GoToHoldsItsAnglesUntilSettled)
 TEST_F(ManualControlTest, SettledGoToGivesNoneAndClears)
 {
   m_manual.set(AzEl_t{.azDeg = 90.0, .elDeg = 45.0});
-  std::ignore = m_manual.target(0, {}, false);
-  EXPECT_FALSE(m_manual.target(TICK_US, {}, true));
+  std::ignore = m_manual.target(0, {}, false, MOVE);
+  EXPECT_FALSE(m_manual.target(TICK_US, {}, true, MOVE));
   EXPECT_FALSE(m_manual.snapshot());
-  EXPECT_FALSE(m_manual.target(2 * TICK_US, {}, false));
+  EXPECT_FALSE(m_manual.target(2 * TICK_US, {}, false, MOVE));
 }
 
 TEST_F(ManualControlTest, SettledFromThePreviousMoveIsIgnoredOnTheFirstTick)
 {
   m_manual.set(AzEl_t{.azDeg = 90.0, .elDeg = 45.0});
   // The flag describes the previous target, so the new go-to still runs.
-  EXPECT_DOUBLE_EQ(az(m_manual.target(0, {}, true)), 90.0);
+  EXPECT_DOUBLE_EQ(az(m_manual.target(0, {}, true, MOVE)), 90.0);
+}
+
+TEST_F(ManualControlTest, GoToKeepsAnElevationBlockedForLessThanTheTimeout)
+{
+  m_manual.set(AzEl_t{.azDeg = 90.0, .elDeg = 5.0});
+  constexpr AzEl_t POSITION{.azDeg = 0.0, .elDeg = 10.0};
+  std::ignore = m_manual.target(0, POSITION, false, NOT_DOWN);
+  const uint64_t justBeforeUs{core::GO_TO_BLOCKED_TIMEOUT_US - 1};
+  EXPECT_DOUBLE_EQ(el(m_manual.target(justBeforeUs, POSITION, false, NOT_DOWN)), 5.0);
+}
+
+TEST_F(ManualControlTest, GoToTakesTheStoppedElevationOnceBlockedForTheTimeout)
+{
+  m_manual.set(AzEl_t{.azDeg = 90.0, .elDeg = 5.0});
+  constexpr AzEl_t POSITION{.azDeg = 0.0, .elDeg = 10.0};
+  std::ignore = m_manual.target(0, POSITION, false, NOT_DOWN);
+  const std::optional<AzEl_t> target{
+      m_manual.target(core::GO_TO_BLOCKED_TIMEOUT_US, POSITION, false, NOT_DOWN)};
+  EXPECT_DOUBLE_EQ(az(target), 90.0);
+  EXPECT_DOUBLE_EQ(el(target), 10.0);
+}
+
+TEST_F(ManualControlTest, AClearedBlockRestartsTheGoToTimeout)
+{
+  m_manual.set(AzEl_t{.azDeg = 90.0, .elDeg = 5.0});
+  constexpr AzEl_t POSITION{.azDeg = 0.0, .elDeg = 10.0};
+  std::ignore = m_manual.target(0, POSITION, false, NOT_DOWN);
+  std::ignore = m_manual.target(TICK_US, POSITION, false, MOVE);
+  EXPECT_DOUBLE_EQ(el(m_manual.target(core::GO_TO_BLOCKED_TIMEOUT_US, POSITION, false, NOT_DOWN)),
+                   5.0);
 }
 
 TEST_F(ManualControlTest, NewMoveReplacesTheCurrentOne)
 {
   m_manual.set(AzEl_t{.azDeg = 90.0, .elDeg = 45.0});
-  std::ignore = m_manual.target(0, {}, false);
+  std::ignore = m_manual.target(0, {}, false, MOVE);
   m_manual.set(AzElRate_t{.azDps = 1.0, .elDps = 0.0});
   const std::optional<core::ManualTarget>& move{m_manual.snapshot()};
   EXPECT_TRUE(move && std::holds_alternative<AzElRate_t>(*move));
   // A new set restarts the time step.
-  EXPECT_DOUBLE_EQ(az(m_manual.target(5 * TICK_US, {.azDeg = 7.0, .elDeg = 0.0}, false)), 7.0);
+  EXPECT_DOUBLE_EQ(az(m_manual.target(5 * TICK_US, {.azDeg = 7.0, .elDeg = 0.0}, false, MOVE)),
+                   7.0);
 }
 
 TEST_F(ManualControlTest, ClearDropsTheMove)
 {
   m_manual.set(AzElRate_t{.azDps = 1.0, .elDps = 0.0});
   m_manual.clear();
-  EXPECT_FALSE(m_manual.target(0, {}, false));
+  EXPECT_FALSE(m_manual.target(0, {}, false, MOVE));
   EXPECT_FALSE(m_manual.snapshot());
 }
 
@@ -159,7 +198,7 @@ protected:
   core::ShaperOutput_t tick(const core::Permit_t& permit = MOVE)
   {
     const AzEl_t position{.azDeg = m_positionDeg, .elDeg = 0.0};
-    const std::optional<AzEl_t> target{m_manual.target(m_nowUs, position, m_settled)};
+    const std::optional<AzEl_t> target{m_manual.target(m_nowUs, position, m_settled, MOVE)};
     const std::optional<double> azTarget{target ? std::optional<double>{target->azDeg}
                                                 : std::nullopt};
     const core::ShaperOutput_t out{m_shaper.shape(m_nowUs, azTarget, permit, m_positionDeg)};

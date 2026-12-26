@@ -234,10 +234,10 @@ private:
   /// Step 5: the az/el target for the mode.
   ///
   /// @param[in] nowUs the current telescope time, in µs.
-  /// @param[in] mode the mode after this tick's supervisor step.
+  /// @param[in] out this tick's supervisor outputs: the mode, and the elevation permit.
   ///
   /// @return the target, or none.
-  std::optional<AzEl_t> azElTarget(uint64_t nowUs, Mode mode);
+  std::optional<AzEl_t> azElTarget(uint64_t nowUs, const SupervisorOutputs_t& out);
 
   SafetySupervisor m_supervisor;            ///< Mode and permits.
   Imu m_imu;                                ///< Tube elevation.

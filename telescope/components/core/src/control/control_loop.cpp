@@ -160,7 +160,7 @@ std::span<const IntentResult_t> ControlLoop::tick(uint64_t nowUs, const TickInpu
   applyDecisions(nowUs, out);
 
   // 5. Select setpoint sources.
-  const std::optional<AzEl_t> azEl{azElTarget(nowUs, out.mode)};
+  const std::optional<AzEl_t> azEl{azElTarget(nowUs, out)};
   std::array<std::optional<double>, AXIS_COUNT> targets{};
   if (azEl)
   {
@@ -309,9 +309,9 @@ void ControlLoop::applyDecisions(uint64_t nowUs, const SupervisorOutputs_t& out)
   }
 }
 
-std::optional<AzEl_t> ControlLoop::azElTarget(uint64_t nowUs, Mode mode)
+std::optional<AzEl_t> ControlLoop::azElTarget(uint64_t nowUs, const SupervisorOutputs_t& out)
 {
-  switch (mode)
+  switch (out.mode)
   {
   case Mode::TRAJECTORY:
     return m_executor.setpoint(nowUs);
@@ -322,7 +322,8 @@ std::optional<AzEl_t> ControlLoop::azElTarget(uint64_t nowUs, Mode mode)
         .azDeg = positionOf(previous.at(AZ), m_measured.at(AZ).angleDeg),
         .elDeg = positionOf(previous.at(EL), m_measured.at(EL).angleDeg),
     };
-    return m_manual.target(nowUs, position, previous.at(AZ).settled && previous.at(EL).settled);
+    return m_manual.target(nowUs, position, previous.at(AZ).settled && previous.at(EL).settled,
+                           out.permits.at(EL));
   }
   case Mode::HOLD:
   case Mode::FAULT:

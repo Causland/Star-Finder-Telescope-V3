@@ -35,12 +35,17 @@ None of them decides the mode or reads hardware.
 
 - Manual control: `set(target)` (rate or go-to) on an accepted `EnterManual`;
   `clear()` on `StopManual` or on leaving Manual;
-  `target(now, position, settled) → {az, el} | none`. `position` is each axis's
+  `target(now, position, settled, elPermit) → {az, el} | none`. `position` is each axis's
   previous shaped position, or its measured angle while that shaper is idle;
   `settled` is the previous tick's az and el shapers both settled. A rate target is
   `position + rate·dt` (dt since the previous call, 0 on the first), so it stays one
   tick ahead of the axis and never runs away while a direction is blocked. A go-to
-  returns none once settled, so the outputs stop and the mode stays Manual.
+  returns none once settled, so the outputs stop and the mode stays Manual. When the
+  elevation permit blocks the direction toward the target for 1 s (a limit switch or the
+  horizon), the go-to takes the elevation it stopped at as its target: azimuth still
+  finishes, the go-to then ends and the servos are unpowered, and elevation does not move
+  again when the block clears. A shorter block, such as an IMU dropout, only pauses it: an
+  IMU implausible for longer faults first (default 0.5 s).
 - Focus control: `set(move, measured)` (a jog is resolved against the measured angle
   here, once); `target(settled, permit, measured) → focus | none`. None once settled,
   or once this tick's focus permit blocks the direction from the measured angle toward
@@ -152,6 +157,9 @@ and `settled`.
   switch) and does not restart when the switch is released; a move away from a pressed
   switch continues (`focus_control_test.cpp`; in the loop, `control_loop_test.cpp`: the
   servo stops and `ConfigSave` is accepted);
+- a manual go-to with elevation blocked for the timeout ends once azimuth has settled, and
+  does not restart when the block clears; a shorter block only pauses it
+  (`manual_control_test.cpp`; in the loop, `control_loop_test.cpp`);
 - manual and focus `clear()` leave no target (no motion after Fault → Hold).
 
 **SIL only:** manual moves and focus jogs into a limit switch from the ground station
