@@ -19,6 +19,7 @@ NUT_HEIGHT = {"M2": 1.6, "M3": 2.4, "M4": 3.2, "M5": 4.7, "M6": 5.2}
 HEAD = {"M2": (3.8, 1.6), "M3": (5.6, 3.0), "M4": (8.0, 3.2), "M5": (10.0, 4.0), "M6": (12.0, 5.0)}
 WASHER = {"M3": (7.0, 0.5), "M4": (9.0, 0.8), "M5": (10.0, 1.0),
           "M6": (12.0, 1.6)}  # diameter, thickness
+LAYER = 0.2  # height of a printed layer
 NUT_PLAY = 0.3
 HEAD_PLAY = 0.6
 FIT_INSERT = 0.0  # added to the insert hole, set from the test print
@@ -49,6 +50,17 @@ def clearance_hole(size: str, depth: float) -> Shape:
 
 def head_recess(size: str, depth: float) -> Shape:
     return Cylinder((HEAD[size][0] + HEAD_PLAY) / 2, depth, align=DOWN)
+
+
+def head_recess_over_air(size: str, depth: float) -> Shape:
+    """Recess for a head on the side that lies on the bed. A `clearance_hole` goes through it.
+
+    Two more layers with straight edges, one across the other, so that the printer can lay
+    straight strands from side to side and no strand has to end at the hole.
+    """
+    wide, hole = HEAD[size][0] + HEAD_PLAY, CLEARANCE[size]
+    strip = Box(hole, wide, depth + LAYER, align=DOWN) & head_recess(size, depth + LAYER)
+    return head_recess(size, depth) + strip + Box(hole, hole, depth + 2 * LAYER, align=DOWN)
 
 
 def nut_pocket(size: str, depth: float) -> Shape:

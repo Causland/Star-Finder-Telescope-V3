@@ -18,6 +18,7 @@ measure before printing them. V2's telescope, stand and camera holder are used u
 | `cad/assembly.py` | The whole mount at any azimuth and elevation |
 | `cad/details.py` | Every screw, nut, insert and bearing in its place |
 | `cad/steps.py` | The order in which it goes together |
+| `cad/printing.py` | Finds plastic that would print over air |
 | `cad/out/` | Exported files, not in git |
 
 ## Set up and export
@@ -28,16 +29,16 @@ Needs Python 3.12. In `hardware/cad/`:
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python export.py              # every part, the assembly, pictures and the parts list
 .venv/bin/python export.py cradle rail  # only these parts
-./check.sh                              # all checks, about two minutes
+./check.sh                              # all checks, a few minutes
 ```
 
 `out/` then holds, for each part, an `.stl` for the slicer and a `.step` for other CAD programs.
 `assembly.step` is the whole mount; it opens in SolidWorks and FreeCAD. The `mount-*.png` files
 show it from several sides.
 
-`check.sh` builds each part and checks that nothing collides over the whole travel, that the
-weight stays over the rollers, that the screws fit and can be reached, and that the kits hold
-enough of them. CI runs the same script.
+`check.sh` builds each part and checks that it prints without supports, that nothing collides
+over the whole travel, that the weight stays over the rollers, that the screws fit and can be
+reached, and that the kits hold enough of them. CI runs the same script.
 
 ## Change a measurement
 
@@ -54,8 +55,13 @@ Print the four `coupon_*` parts first. They show which fits work on your printer
 `FIT_*` values in `params.py` and `fasteners.py` from them. On `coupon_holes`, one, two and
 three dots mark the tight, middle and loose size.
 
-The files are already turned the right way up. Only `switch_rail` (under the slotted wall) and
-`ring_rear` (under the focus servo's arm) need supports.
+The files are already turned the right way up: turn supports off and do not rotate them. Use
+0.2 mm layers, because the seats of some screw heads are drawn for that height. What still prints
+over air is short: overhangs up to 1.5 mm, and bridges up to 26 mm, of which the longest are over
+the slots of `switch_rail` and the servo opening of `ring_rear`. Keep the part fan on for those.
+
+Use a brim for `tray` and `ring_rear`, which are tall and narrow, for `tube_liner`, and for the
+small spacers. `arm_right` is 194 mm long; a brim of 5 mm still fits on the bed.
 
 | Part | Copies | Material | Notes |
 | --- | --- | --- | --- |

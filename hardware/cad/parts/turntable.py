@@ -22,7 +22,6 @@ RING_SCREW_ANGLES = tuple(30 + 60 * i for i in range(6))
 SERVO_NUT_DEPTH = 5.6  # short screws, whose ends stay above the track
 
 POST_R = 12.0
-POST_SUNK = 0.6
 CENTER_SHOULDER = PLATE_T - 10.0  # between the two bearings in the turntable
 PRELOAD = 0.1  # the post is this much too short, so that the nut presses the rollers down
 
@@ -59,10 +58,6 @@ def floor_top(p: Params) -> float:
 def pipe_stop(p: Params) -> float:
     """Where the end of the stand pipe rests, under the base."""
     return floor_top(p) - FLOOR_T
-
-
-def post_seat(p: Params) -> float:
-    return floor_top(p) - POST_SUNK
 
 
 def center_nut_z(p: Params) -> float:
@@ -129,7 +124,7 @@ def cuts(p: Params) -> dict[str, Shape]:
             for side in (-1, 1):
                 up = at(x, side * middle, PLATE_Z0, "-z")
                 hole = up * fasteners.clearance_hole(size, PLATE_T)
-                hole += up * fasteners.head_recess(size, fasteners.HEAD[size][1] + 1)
+                hole += up * fasteners.head_recess_over_air(size, fasteners.HEAD[size][1] + 1)
                 found[f"foot {size} {x:.0f} {side}"] = hole
     for angle in ROLLER_ANGLES:
         found[f"roller {angle}"] = _roller_cut(p, angle)
@@ -159,10 +154,9 @@ def azimuth_ring(p: Params, detail: bool = True) -> Shape:
 
 def base(p: Params) -> Shape:
     """Floor under the gear, and the clamp around the stand pipe. Prints upside down."""
-    top, bottom = floor_top(p), pipe_stop(p)
+    bottom = pipe_stop(p)
     body = Pos(0, 0, bottom) * Cylinder(PLATE_R, FLOOR_T, align=UP)
     body += Pos(0, 0, bottom) * extrude(collar_profile(p), -COLLAR_LEN)
-    body -= Pos(0, 0, top) * Cylinder(POST_R + 0.15, POST_SUNK, align=DOWN)
     under = at(0, 0, bottom, "-z")
     body -= under * fasteners.clearance_hole("M5", FLOOR_T)
     body -= under * fasteners.nut_pocket("M5", center_nut_z(p) - bottom)
@@ -179,8 +173,11 @@ def base(p: Params) -> Shape:
 
 
 def center_post(p: Params) -> Shape:
-    """Carries the turntable's bearings. Print it a little shorter to press the rollers harder."""
-    seat, top = post_seat(p), PLATE_Z0 - PRELOAD
+    """Carries the turntable's bearings. Print it a little shorter to press the rollers harder.
+
+    The center screw holds it in place. A seat for it in the base would print over air.
+    """
+    seat, top = floor_top(p), PLATE_Z0 - PRELOAD
     body = _tube(POST_R, fasteners.CLEARANCE["M5"] / 2, seat, top - 1.3)
     return body + _tube(3.9, fasteners.CLEARANCE["M5"] / 2, seat, top)
 

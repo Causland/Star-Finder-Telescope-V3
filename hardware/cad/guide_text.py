@@ -26,7 +26,7 @@ PANELS: dict[str, tuple[Panel, ...]] = {
     "stand": (
         Panel(1, "Push the base onto the stand until it stops."),
         Panel(2, "Tighten a little at a time, in turns.", "driver"),
-        Panel(1, "Narrow end up."),
+        Panel(1, "Narrow end up, over the hole. The center screw will hold it."),
     ),
     "turntable": (
         Panel(2, "Melt in the 4 inserts.", "iron"),
@@ -175,7 +175,7 @@ TOOLS = (
 TIPS = (
     "Screws in plastic: stop when they are snug.",
     "Bearings: press on the outer ring only. Too tight? File the hole, do not hammer.",
-    "Clean the screw holes under the turntable and the base with a file: they sag when printed.",
+    "A screw or nut does not go in? Clean its hole with a drill or file: holes print a little small.",
     "Never put a magnet on the mount.",
 )
 

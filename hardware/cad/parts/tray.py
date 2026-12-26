@@ -22,6 +22,7 @@ STRAP_WALL = 3.0
 COIN = 21.2  # US nickel: 5 g and not magnetic
 COIN_FLOOR = 5.8  # keeps the coins above the heads of the two front screws
 COIN_WALL = 15.0  # height of the channel for the coins
+COIN_END = 9.0  # height of its left end, which slopes to print without supports
 
 
 def _inside_x(p: Params) -> tuple[float, float]:
@@ -111,7 +112,12 @@ def tray(p: Params) -> Shape:
     ends = (right - WALL, left)
     body += span((coins[0] - 1, coins[1] + WALL), ends,
                  (PLATE_TOP, PLATE_TOP + COIN_FLOOR + COIN_WALL))
-    body -= span(coins, (right, left - WALL), (PLATE_TOP + COIN_FLOOR, deck + 20))
+    body -= span(coins, (right, left + 1), (PLATE_TOP + COIN_FLOOR, deck + 20))
+    floor, inside = PLATE_TOP + COIN_FLOOR - 0.5, left - WALL
+    end = Polyline((left, floor), (left, floor + 0.5 + COIN_END), (inside, floor + 0.5 + COIN_END),
+                   (inside - COIN_END, floor + 0.5), (inside - COIN_END, floor), (left, floor))
+    across = Plane(origin=(coins[0] - 0.5, 0, 0), x_dir=(0, 1, 0), z_dir=(1, 0, 0))
+    body += extrude(across * make_face(end), coins[1] - coins[0] + 1)
 
     body += _flange(p)
     for x, y in TRAY_SCREWS:

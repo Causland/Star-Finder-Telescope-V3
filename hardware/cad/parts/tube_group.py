@@ -9,7 +9,7 @@ import fasteners
 from params import (CHEEK_Y0, CHEEK_Y1, CRADLE_X0, CRADLE_X1, FIT_SLIDE, IMU_TOP, IMU_X, LINER_T,
                     RAIL_W, RAIL_Z0, RAIL_Z1, RING_W, Params, tube_ends)
 from registry import PrintedPart, register
-from shapes import DOWN, at, span
+from shapes import DOWN, at, hull, span
 
 WALL = 6.0
 EAR_T = 8.5  # each of the two ears a clamping screw pulls together
@@ -39,6 +39,7 @@ PLATFORM_T = 8.0
 SERVO_PLATE_T = 5.0
 SERVO_GRIP = 3.0  # plastic between the focus servo's ears and the nuts
 SWITCH_WALL = 4.0
+SLOT_GAP = 6.0  # between the two slots, from the middle of one round end to the next
 CRADLE_Z0, CRADLE_Z1 = -59.0, -28.0
 CRADLE_CORNER = 5.0  # cut off the lower front edge, which passes close to the pinion
 AXLE_BOSS_R = 12.0
@@ -111,9 +112,18 @@ def ring_rear(p: Params) -> Shape:
 
     back = ring_x - RING_W / 2
     beam = span((middle - half_len, back), (30, ears), (beam_z0, -EAR_GAP / 2))
-    beam += span((middle - half_len, back - 0.4), (30, ears), (beam_z0, 6))
-    plate = span((middle - half_len, middle + half_len), (ears - SERVO_PLATE_T, ears),
-                 (knob_z - 11.2, beam_z0))
+    # It prints standing on the ring's front, so everything that sticks out grows at 45 degrees.
+    edge = back - 0.4
+    top = Polyline((middle - half_len, -1), (middle - half_len, 6), (edge - 7, 6), (edge, -1),
+                   (middle - half_len, -1))
+    beam += at(0, ears, 0, "-y") * extrude(make_face(top), ears - 30)
+    side = ears - 1  # the left arm passes close by
+    beam += span((back - 1, ring_x + RING_W / 2), (EAR_Y + 4.5, side), (beam_z0, -EAR_GAP / 2))
+    front, low = middle + half_len, knob_z - 11.2
+    plate = span((middle - half_len, front), (ears - SERVO_PLATE_T, ears), (low, beam_z0))
+    web = Polyline((front - 1, low), (front, low), (front + beam_z0 - low, beam_z0),
+                   (front + beam_z0 - low, beam_z0 + 1), (front - 1, beam_z0 + 1), (front - 1, low))
+    plate += at(0, side, 0, "-y") * extrude(make_face(web), SERVO_PLATE_T - 1)
     arm = beam + plate
     # Open end outward, the servo's case toward the rear.
     cut = at(knob_x, ears, knob_z, "+y") * Rot(0, 0, 180)
@@ -139,7 +149,10 @@ def focus_switch_spots(p: Params) -> dict[str, tuple[float, float]]:
 
 
 def switch_rail(p: Params) -> Shape:
-    """Holds the two focus switches over the draw tube. They slide along one long slot."""
+    """Holds the two focus switches over the draw tube. Each slides along its own slot.
+
+    It prints standing on its top.
+    """
     screws = switch_rail_screws(p)
     knob_x = tube_ends(p)[0] - p.knob_behind_tube
     ears = p.focus_horn_side + p.servo_flange_to_horn
@@ -152,10 +165,19 @@ def switch_rail(p: Params) -> Shape:
     body += span((screws[0] - 7, screws[1] + 7), (ears - 4, ears), (6, top))
     body += span((x0, x1), (side, ears), (top - 4, top))
     body += span((x0, x1), (side, side + SWITCH_WALL), (bottom, top))
-    slot = SlotCenterToCenter(x1 - x0 - 14, p.switch_hole_dia + 0.3)
-    body -= at((x0 + x1) / 2, side, slot_z, "-y") * extrude(slot, -SWITCH_WALL)
+    # The strip between the slots keeps the bridges over them short.
+    slot = SlotCenterToCenter((x1 - x0 - 14 - SLOT_GAP) / 2, p.switch_hole_dia + 0.3)
+    for way in (-1, 1):
+        x = (x0 + x1) / 2 + way * (x1 - x0 - 14 + SLOT_GAP) / 4
+        body -= at(x, side, slot_z, "-y") * extrude(slot, -SWITCH_WALL)
+    # A slope from the outer wall to the edge of the foot, which would print over air.
+    slope = Polyline((34, 9), (34, 10), (ears - 4, 10 + ears - 38), (ears - 3, 10 + ears - 38),
+                     (ears - 3, 9), (34, 9))
+    seen_from_front = Plane(origin=(screws[0] - 7, 0, 0), x_dir=(0, 1, 0), z_dir=(1, 0, 0))
+    body += extrude(seen_from_front * make_face(slope), screws[1] - screws[0] + 14)
     for x in screws:
         body -= at(x, 40, 10, "+z") * fasteners.clearance_hole("M3", 4)
+        body -= at(x, 40, top - 4, "+z") * fasteners.head_recess("M3", top - 14)
         body -= at(x, 40, top, "+z") * Cylinder(DRIVER_D / 2, 5, align=DOWN)
     return body
 
@@ -177,7 +199,7 @@ def cradle(p: Params) -> Shape:
     outline = Polyline((CRADLE_X0, CRADLE_Z1 - 1), (CRADLE_X1, CRADLE_Z1 - 1), (CRADLE_X1, -20),
                        (AXLE_BOSS_R, 0), (-AXLE_BOSS_R, 0), (CRADLE_X0, -20),
                        (CRADLE_X0, CRADLE_Z1 - 1))
-    cheek = make_face(outline) + Circle(AXLE_BOSS_R)
+    cheek = hull(make_face(outline), Circle(AXLE_BOSS_R))
     for y in (-CHEEK_Y0, CHEEK_Y1):
         body += at(0, y, 0, "-y") * extrude(cheek, CHEEK_Y1 - CHEEK_Y0)
     body -= span((CRADLE_X0, CRADLE_X1), (-RAIL_W / 2 - play, RAIL_W / 2 + play),
@@ -228,7 +250,7 @@ register(PrintedPart("ring_rear", ring_rear, _FOCUS + ("insert_m3_od", "insert_m
 register(PrintedPart("cap", cap, ("tube_od", "tube_straight_len"), {}, (0, 90, 0)))
 register(PrintedPart("switch_rail", switch_rail, _FOCUS + (
     "focus_block_top", "switch_width", "switch_hole_dia"),
-    {"M3x10 socket": 2, "M2x12": 4, "M2 nut": 4}, (-90, 0, 0)))
+    {"M3x10 socket": 2, "M2x12": 4, "M2 nut": 4}, (180, 0, 0)))
 register(PrintedPart("rail", rail, ("tube_straight_len", "tube_band_len")))
 register(PrintedPart("cradle", cradle, ("tube_od", "insert_m3_od", "insert_m3_len"),
                      {"M5x40": 2, "M4x10": 2, "M4 nut": 2, "M3 insert": 4}, (0, 90, 0)))

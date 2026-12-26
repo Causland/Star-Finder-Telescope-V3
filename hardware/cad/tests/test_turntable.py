@@ -50,14 +50,14 @@ def test_center_bolt_length(change):
     p = load(servo_flange_to_horn=17 + change)
     end = PLATE_TOP + turntable.CENTER_SHOULDER - 40
     assert end <= turntable.center_nut_z(p) - f.NUT_HEIGHT["M5"]
-    assert turntable.post_seat(p) - turntable.center_nut_z(p) >= 1
+    assert turntable.floor_top(p) - turntable.center_nut_z(p) >= 1
 
 
 def test_center_stack_has_no_gap(p):
     """Post, bearing, spacer and bearing fill the space from the base to the turntable's top."""
     post = BUILD["center_post"](p).bounding_box()
     height = post.size.Z + 2 * p.b685_w + turntable.CENTER_SHOULDER
-    assert turntable.post_seat(p) + height == pytest.approx(PLATE_TOP - turntable.PRELOAD)
+    assert turntable.floor_top(p) + height == pytest.approx(PLATE_TOP - turntable.PRELOAD)
 
 
 def test_the_center_nut_is_held_all_around(p):

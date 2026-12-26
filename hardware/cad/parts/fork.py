@@ -90,7 +90,7 @@ def _brace_cuts(p: Params, side: int) -> Shape:
     cuts = []
     for z in BRACE_SCREWS_Z:
         place = at(x, outer, z, "+y" if side > 0 else "-y")
-        cuts += [place * fasteners.clearance_hole("M4", 30), place * fasteners.head_recess("M4", 4)]
+        cuts += [place * fasteners.clearance_hole("M4", 30), place * fasteners.head_recess_over_air("M4", 4)]
     return cuts[0] + cuts[1:]
 
 
