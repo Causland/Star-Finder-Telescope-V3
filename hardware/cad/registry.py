@@ -16,7 +16,6 @@ class PrintedPart:
     hardware: dict[str, int] = field(default_factory=dict)  # fasteners.KIT names, per copy
     print_rotation: tuple[float, float, float] = (0, 0, 0)  # degrees, puts it flat on the bed
     quantity: int = 1
-    material: str = "PETG"
 
 
 PARTS: list[PrintedPart] = []

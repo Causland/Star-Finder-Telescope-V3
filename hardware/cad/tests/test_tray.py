@@ -36,11 +36,6 @@ def test_battery_and_board_slide_out_to_the_left(p):
         assert shared(body, Pos(0, step, 0) * tray.esp32_place(p) * vendor.esp32(p)) == 0
 
 
-def test_board_cannot_fall_out_upward(p):
-    lifted = Pos(0, 0, 4) * tray.esp32_place(p) * vendor.esp32(p)
-    assert shared(tray.tray(p), lifted) > 10
-
-
 def test_usb_is_reachable(p):
     """Room for a plug and the first bit of its cable."""
     board = (tray.esp32_place(p) * vendor.esp32(p)).bounding_box()
@@ -61,18 +56,24 @@ def test_screws_line_up_and_can_be_reached_from_above(p):
             assert shared(build(p)[name].shape, driver) == 0, name
 
 
-def test_ballast_fits_over_the_screws(p):
-    """The coins must not rest on the screw heads."""
-    coins = tray.ballast(p)
-    assert shared(tray.tray(p), coins) == 0
-    for x, y in turntable.TRAY_SCREWS:
-        head = Pos(x, y, PLATE_TOP + tray.FLOOR_T) * Cylinder(2.8, 3, align=UP)
-        assert shared(head, coins) == 0
-
-
 def test_tray_clears_the_arms_and_the_center_nut(p):
     placed = build(p)
     assert overlaps(placed, "turntable") == []
     corners = tray.tray(p).vertices()
     assert all(hypot(v.X, v.Y) > 6.5 for v in corners)
     assert all(abs(v.Y) < ARM_Y0 for v in corners if v.X < 20.5)
+
+
+def test_one_strap_goes_around_battery_and_board(p):
+    """In the floor's groove, out under the walls, up behind the battery and over both."""
+    y0, y1 = tray.STRAP_Y - tray.STRAP[1] / 2 + 0.2, tray.STRAP_Y + tray.STRAP[1] / 2 - 0.2
+    front = tray.tray(p).bounding_box().max.X
+    floor = PLATE_TOP + tray.FLOOR_T
+    under = span((tray.X0 - 1, front + 1), (y0, y1), (floor - 1.6, floor - 0.1))
+    behind = span((tray.X0 - 2, tray.X0 - 0.2), (y0, y1), (PLATE_TOP, PLATE_TOP + 30))
+    for path in (under, behind):
+        for name in ("tray", "turntable", "brace"):
+            assert shared(build(p)[name].shape, path) == 0, name
+    for thing in (tray.battery_place(p) * vendor.battery(p), tray.esp32_place(p) * vendor.esp32(p)):
+        box = thing.bounding_box()
+        assert box.min.Y < y0 and y1 < box.max.Y

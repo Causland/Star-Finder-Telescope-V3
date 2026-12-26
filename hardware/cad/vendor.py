@@ -51,7 +51,7 @@ def servo(p: Params) -> Shape:
     ears = Pos(p.servo_axis_offset, 0, flange_top) * Box(
         p.servo_flange_len, p.servo_width, p.servo_flange_t, align=DOWN)
     horn = Cylinder(p.servo_horn_od / 2, 3, align=DOWN) + Cylinder(4, -case_top, align=DOWN)
-    holes = [Pos(p.servo_axis_offset, 0, 0) * spot * Cylinder(1.7, 100)
+    holes = [Pos(p.servo_axis_offset, 0, 0) * spot * Cylinder(p.servo_hole_dia / 2, 100)
              for spot in GridLocations(p.servo_hole_pitch_len, p.servo_hole_pitch_width, 2, 2)]
     return case + (ears - holes) + horn
 

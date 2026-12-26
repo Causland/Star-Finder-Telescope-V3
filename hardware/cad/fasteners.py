@@ -5,8 +5,7 @@ Every cutter has its axis on z and its open end at z = 0, and reaches down.
 
 from math import sqrt
 
-from build123d import (Box, Cylinder, GridLocations, Pos, RegularPolygon, Rot,
-                       Shape, SlotCenterToCenter, extrude)
+from build123d import Box, Cylinder, GridLocations, Pos, RegularPolygon, Shape, extrude
 
 from params import FIT_BEARING, Params
 from shapes import DOWN
@@ -23,7 +22,8 @@ LAYER = 0.2  # height of a printed layer
 NUT_PLAY = 0.3
 HEAD_PLAY = 0.6
 FIT_INSERT = 0.0  # added to the insert hole, set from the test print
-SERVO_HOLE = CLEARANCE["M3"]  # M3 with washers through the servo's ears
+SERVO_SLIDE = 0.6  # each way, to set the gear spacing; the play in the holes of its ears allows it
+SERVO_INSERT_DEPTH = 8.0  # room for the end of an M3x10 through the servo's ears
 
 KIT = {
     # 525-piece screw kit, from its listing
@@ -69,10 +69,10 @@ def nut_pocket(size: str, depth: float) -> Shape:
     return extrude(RegularPolygon(flats / sqrt(3), 6), -depth)
 
 
-def insert_hole(p: Params, size: str, fit: float = FIT_INSERT) -> Shape:
+def insert_hole(p: Params, size: str, fit: float = FIT_INSERT, depth: float = 0) -> Shape:
     """Hole a brass insert is melted into, 1 mm deeper than the insert for displaced plastic."""
     od = getattr(p, f"insert_{size.lower()}_od")
-    depth = getattr(p, f"insert_{size.lower()}_len") + 1
+    depth = depth or getattr(p, f"insert_{size.lower()}_len") + 1
     return Cylinder((od - 0.4 + fit) / 2, depth, align=DOWN)
 
 
@@ -90,19 +90,14 @@ def bearing_pocket(p: Params, kind: str, depth: float, fit: float = FIT_BEARING)
 
 
 def servo_cutout(p: Params, depth: float, slide_x: float = 0, slide_y: float = 0) -> Shape:
-    """Opening for the servo's case and its four screws, output shaft on the z axis.
+    """Opening for the servo's case and holes for its four inserts, output shaft on the z axis.
 
-    The servo can slide by `slide_x` or `slide_y` (not both) each way, to set the gear spacing.
-    Along x, more than 0.6 would leave too little plastic between the opening and the slots.
+    The case can slide by `slide_x` or `slide_y` each way, to set the gear spacing.
     """
     play = 0.3
     case = Box(p.servo_len + 2 * (play + slide_x), p.servo_width + 2 * (play + slide_y), depth,
                align=DOWN)
-    hole = Cylinder(SERVO_HOLE / 2, depth, align=DOWN)
-    if slide_x or slide_y:
-        slot = Rot(0, 0, 90 if slide_y else 0) * SlotCenterToCenter(2 * (slide_x + slide_y),
-                                                                    SERVO_HOLE)
-        hole = extrude(slot, -depth)
+    hole = insert_hole(p, "M3", depth=min(depth, SERVO_INSERT_DEPTH))
     holes = [place * hole
              for place in GridLocations(p.servo_hole_pitch_len, p.servo_hole_pitch_width, 2, 2)]
     return Pos(p.servo_axis_offset, 0, 0) * (case + holes)

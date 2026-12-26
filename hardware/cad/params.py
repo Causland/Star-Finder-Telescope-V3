@@ -29,20 +29,20 @@ SLIDE_MIN, SLIDE_MAX = -15.0, 10.0  # how far the rail can move the tube to bala
 RING_W = 15.0
 RAIL_W = 24.0
 CRADLE_X0, CRADLE_X1 = -14.0, 28.0
-RAIL_Z0, RAIL_Z1 = -52.0, -34.0
+RAIL_Z0, RAIL_Z1 = -52.6, -34.0
 CHEEK_Y0, CHEEK_Y1 = 33.0, 40.0  # cradle sides, left and right
 IMU_X, IMU_TOP = 145.0, 46.0
 
 # --- Fork and turntable, in the mount frame ---
 ARM_Y0 = 51.0  # inner face of the left arm; the right one mirrors it
-FOOT_BOLTS = {"M6": (-41.0, 12.0), "M5": (-11.0,)}  # x of the screws up into each arm
+FOOT_X = (-41.0, 12.0)  # the M6 screws up into each arm
 ROLLER_R = 74.0
-ROLLER_ANGLES = tuple(22.5 + 45 * i for i in range(8))
+ROLLER_ANGLES = (45.0, 157.5, 202.5, 315.0)  # the rear pair carries most of the weight
 
 # --- Fits, set from the test prints ---
 FIT_BEARING = 0.1  # added to a bearing pocket's diameter
 FIT_SLIDE = 0.3  # added to a hole something slides into
-LINER_T = 1.0  # TPU liner between the rings and the tube
+TAPE_T = 1.0  # felt or rubber tape between the rings and the tube
 
 DEFAULT = Path(__file__).with_name("measurements.toml")
 CONFIRMED = {"measured", "standard"}

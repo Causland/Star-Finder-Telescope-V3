@@ -57,30 +57,28 @@ three dots mark the tight, middle and loose size.
 
 The files are already turned the right way up: turn supports off and do not rotate them. Use
 0.2 mm layers, because the seats of some screw heads are drawn for that height. What still prints
-over air is short: overhangs up to 1.5 mm, and bridges up to 26 mm, of which the longest are over
-the slots of `switch_rail` and the servo opening of `ring_rear`. Keep the part fan on for those.
+over air is short: overhangs up to 1.5 mm, and bridges up to 26 mm, of which the longest is over
+the servo opening of `ring_rear`. Keep the part fan on for it.
 
-Use a brim for `tray` and `ring_rear`, which are tall and narrow, for `tube_liner`, and for the
-small spacers. `arm_right` is 194 mm long; a brim of 5 mm still fits on the bed.
+Everything prints in PETG. Use a brim for `cap` and `ring_rear`, which are tall and narrow, and for
+the small spacers. `arm_right` is 194 mm long; a brim of 5 mm still fits on the bed.
 
-| Part | Copies | Material | Notes |
-| --- | --- | --- | --- |
-| `base`, `azimuth_ring`, `turntable` | 1 each | PETG | 164 mm across |
-| `center_post` | 1 | PETG | Its height sets how hard the rollers press |
-| `center_spacer` | 2 | PETG | |
-| `bearing_spacer` | 4 | PETG | |
-| `arm_left`, `arm_right`, `brace` | 1 each | PETG | At least 5 walls: these decide how stiff it is |
-| `sector`, `axle_spacer` | 1 each | PETG | |
-| `pinion` | 2 | PETG | 0.12 mm layers |
-| `cradle`, `rail` | 1 each | PETG | |
-| `ring_front`, `cap_imu`, `ring_rear`, `cap` | 1 each | PETG | |
-| `switch_rail`, `tray` | 1 each | PETG | |
-| `tube_liner` | 4 | TPU | |
-| `friction_pad` | 1 | TPU | |
+| Part | Copies | Notes |
+| --- | --- | --- |
+| `base`, `azimuth_ring`, `turntable` | 1 each | 164 mm across |
+| `center_post` | 1 | Its height sets how hard the rollers press |
+| `bearing_spacer` | 3 | |
+| `arm_left`, `arm_right`, `brace` | 1 each | At least 5 walls: these decide how stiff it is |
+| `sector` | 1 | At least 5 walls: its peg is the solid stop |
+| `pinion` | 2 | 0.12 mm layers |
+| `cradle`, `rail` | 1 each | |
+| `ring_front`, `cap_imu`, `ring_rear`, `cap` | 1 each | |
+| `tray` | 1 | |
 
 `export.py` prints the total of screws, nuts, inserts and bearings, next to what the kits hold.
 To buy: four **brass or nylon** M3x8 screws for the IMU boards, and eight M2x12 screws with four
-nuts for the limit switches, unless V2's can be used again.
+nuts for the limit switches, unless V2's can be used again. Also 1 mm felt or rubber tape with a
+sticky back for the rings, and a hook-and-loop strap for the battery.
 
 ## Assemble
 

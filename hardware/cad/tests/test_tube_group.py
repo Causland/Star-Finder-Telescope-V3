@@ -7,7 +7,7 @@ from params import (CHEEK_Y0, CHEEK_Y1, FIT_SLIDE, IMU_TOP, IMU_X, RAIL_Z1, SLID
 from parts import tube_group as tg
 from parts import PARTS
 
-NAMES = ("ring_front", "ring_rear", "cap_imu", "cap", "rail", "cradle", "switch_rail", "tube_liner")
+NAMES = ("ring_front", "ring_rear", "cap_imu", "cap", "rail", "cradle")
 BUILD = {part.name: part.build for part in PARTS}
 
 
@@ -27,7 +27,8 @@ def test_builds_off_nominal(name, change):
 def test_focus_servo_holes_line_up_with_the_knob(p):
     """The servo's four ear holes sit around a shaft on the knob's axis, body to the rear."""
     rear, _ = tube_ends(p)
-    holes = [face.axis_of_rotation.position for face in cylinders(tg.ring_rear(p), 3.4)
+    holes = [face.axis_of_rotation.position
+             for face in cylinders(tg.ring_rear(p), p.insert_m3_od - 0.4 + fasteners.FIT_INSERT)
              if abs(face.axis_of_rotation.direction.Y) > 0.99]
     centers = {(round(h.X, 2), round(h.Z, 2)) for h in holes}
     knob_x, knob_z = rear - p.knob_behind_tube, -p.knob_below_axis
@@ -51,7 +52,7 @@ def test_imu_platform_is_square_to_the_tube(p):
 
 def test_imu_boards_fit_on_the_platform(p):
     box = tg.cap_imu(p).bounding_box()
-    assert box.max.X >= IMU_X + p.imu_accel_width / 2
+    assert box.max.X >= IMU_X + 8  # half of the GY-521's 16 mm
     assert len(cylinders(tg.cap_imu(p), p.insert_m3_od - 0.4 + fasteners.FIT_INSERT)) == 4
 
 
@@ -73,7 +74,7 @@ def test_axle_screws_cross_the_tube_axis(p):
     axes = [face.axis_of_rotation.position for face in cylinders(tg.cradle(p), 5.5)]
     on_axis = [spot for spot in axes if abs(spot.X) < 1e-6 and abs(spot.Z) < 1e-6]
     assert sorted(spot.Y > 0 for spot in on_axis) == [False, True]
-    assert len(axes) == 3  # and the stop pin
+    assert len(axes) == 2
 
 
 def test_cradle_leaves_the_tube_free(p):
@@ -85,7 +86,7 @@ def test_feet_and_cradle_agree_with_the_rail_height(p):
     for ring in (tg.ring_front(p), tg.ring_rear(p)):
         foot = ring.faces().filter_by(GeomType.PLANE).sort_by(Axis.Z)
         assert any(face.center().Z == pytest.approx(RAIL_Z1) and face.area > 200 for face in foot)
-    assert tg.cradle(p).bounding_box().size.Y == pytest.approx(2 * CHEEK_Y1)
+    assert tg.cradle(p).bounding_box().min.Y == pytest.approx(-CHEEK_Y1)
     assert CHEEK_Y0 > tg.ring_radius(p)
 
 
@@ -96,3 +97,20 @@ def test_front_ring_sits_behind_the_black_band(p):
     assert front <= tube_ends(p)[1] - p.tube_band_len
     for part in (tg.ring_front(p), tg.cap_imu(p)):
         assert part.distance_to(telescope(p)["tube"]) > 0
+
+
+def test_focus_switches_slide_over_the_draw_tube(p):
+    """Along the slot in the rear cap, over all of the guessed travel and behind the focuser."""
+    slot = [face for face in cylinders(tg.cap(p), p.switch_hole_dia + 0.3)
+            if abs(face.axis_of_rotation.direction.Y) > 0.99]
+    ends = sorted(face.axis_of_rotation.position.X for face in slot)
+    for x, _ in tg.focus_switch_spots(p).values():
+        for side in (-1, 1):
+            assert ends[0] <= x + side * p.switch_hole_pitch / 2 <= ends[-1]
+
+
+def test_rear_cap_clears_the_focuser(p):
+    from vendor import telescope
+    for name, thing in telescope(p).items():
+        beside_the_ring = name in ("tube", "focuser")  # these do not move in it
+        assert tg.cap(p).distance_to(thing) >= (0.4 if beside_the_ring else 1), name

@@ -7,8 +7,10 @@ from build123d import (Circle, Cylinder, Pos, Rectangle, Rot, Shape, Sketch, Slo
 
 import fasteners
 import gears
-from params import (ARM_Y0, FIT_SLIDE, FOOT_BOLTS, PLATE_R, PLATE_T, PLATE_TOP, PLATE_Z0,
+from params import (ARM_Y0, FIT_SLIDE, FOOT_X, PLATE_R, PLATE_T, PLATE_TOP, PLATE_Z0,
                     ROLLER_ANGLES, ROLLER_R, Params)
+from parts.fork import SPACER_T
+from parts.tube_group import BOSS_R
 from registry import PrintedPart, register
 from shapes import DOWN, UP, at, span
 
@@ -16,17 +18,16 @@ TRACK_R0 = 70.0  # the rollers run between this radius and the edge
 FLOOR_GAP = 2.0  # under the pinion
 FLOOR_T = 8.0
 RING_SCREWS_R = 76.0
-RING_SCREW = "M3x10"  # M3x12 would touch the bottom of its hole before it clamps
-RING_SCREW_ANGLES = tuple(30 + 60 * i for i in range(6))
+RING_SCREW_ANGLES = tuple(45 + 90 * i for i in range(4))
 
-SERVO_NUT_DEPTH = 5.6  # short screws, whose ends stay above the track
 
 POST_R = 12.0
-CENTER_SHOULDER = PLATE_T - 10.0  # between the two bearings in the turntable
+CENTER_BEARING_TOP = PLATE_TOP - 2.0  # sunk, so that the center screw reaches its nut
+CENTER_HOLE_R = 4.5  # around the post, clear of the bearing's inner ring
 PRELOAD = 0.1  # the post is this much too short, so that the nut presses the rollers down
 
 COLLAR_LEN = 50.0
-COLLAR_SCREWS = (14.0, 28.0, 42.0)  # below the base
+COLLAR_SCREWS = (18.0, 40.0)  # below the base
 COLLAR_WALL = 7.0
 COLLAR_GAP = 3.0
 COLLAR_EAR_T = 9.0
@@ -62,7 +63,7 @@ def pipe_stop(p: Params) -> float:
 
 def center_nut_z(p: Params) -> float:
     """Face the nut under the base is pulled against."""
-    end = PLATE_TOP + CENTER_SHOULDER - 40  # of the M5x40 that comes from the top
+    end = CENTER_BEARING_TOP + SPACER_T - 40  # of the M5x40 that comes from the top
     height = fasteners.NUT_HEIGHT["M5"]
     return max(end + height, pipe_stop(p) + height + 0.3)
 
@@ -72,7 +73,7 @@ def _tube(outer: float, inner: float, z0: float, z1: float) -> Shape:
 
 
 def rollers(p: Params) -> Shape:
-    """The eight bearings the turntable rolls on."""
+    """The four bearings the turntable rolls on."""
     from vendor import bearing
     wheels = [_roller_place(angle) * Pos(0, 0, ROLLER_R - PLATE_R) * bearing(p, "624")
               for angle in ROLLER_ANGLES]
@@ -99,40 +100,32 @@ def _roller_cut(p: Params, angle: float) -> Shape:
 
 def _servo_cut(p: Params) -> Shape:
     place = Pos(-gears.C_AZ, 0, PLATE_TOP)
-    cut = place * fasteners.servo_cutout(p, PLATE_T, slide_x=0.6)
-    horn = SlotCenterToCenter(1.2, p.servo_horn_od + 1.6)
-    cut += place * extrude(horn, -PLATE_T)
-    for x in (-1, 1):
-        for y in (-1, 1):
-            nut = at(p.servo_axis_offset + x * p.servo_hole_pitch_len / 2 - gears.C_AZ,
-                     y * p.servo_hole_pitch_width / 2, PLATE_Z0, "-z")
-            for slide in (-0.6, 0.6):
-                cut += nut * Pos(slide, 0, 0) * fasteners.nut_pocket("M3", SERVO_NUT_DEPTH)
-    return cut
+    cut = place * fasteners.servo_cutout(p, PLATE_T, slide_x=fasteners.SERVO_SLIDE)
+    horn = SlotCenterToCenter(2 * fasteners.SERVO_SLIDE, p.servo_horn_od + 1.6)
+    return cut + place * extrude(horn, -PLATE_T)
 
 
-# Four screws that hold the tray.
-TRAY_SCREWS = ((14.0, 27.0), (14.0, -27.0), (77.0, 9.0), (77.0, -9.0))
+# Three screws that hold the tray.
+TRAY_SCREWS = ((14.0, 27.0), (14.0, -27.0), (76.5, -10.0))
 
 
 def cuts(p: Params) -> dict[str, Shape]:
     """Everything that is cut out of the turntable, by name."""
     found = {"servo": _servo_cut(p)}
     middle = (ARM_Y0 + gears.arm_outside(p)) / 2
-    for size, places in FOOT_BOLTS.items():
-        for x in places:
-            for side in (-1, 1):
-                up = at(x, side * middle, PLATE_Z0, "-z")
-                hole = up * fasteners.clearance_hole(size, PLATE_T)
-                hole += up * fasteners.head_recess_over_air(size, fasteners.HEAD[size][1] + 1)
-                found[f"foot {size} {x:.0f} {side}"] = hole
+    for x in FOOT_X:
+        for side in (-1, 1):
+            up = at(x, side * middle, PLATE_Z0, "-z")
+            hole = up * fasteners.clearance_hole("M6", PLATE_T)
+            hole += up * fasteners.head_recess_over_air("M6", fasteners.HEAD["M6"][1] + 1)
+            found[f"foot M6 {x:.0f} {side}"] = hole
     for angle in ROLLER_ANGLES:
         found[f"roller {angle}"] = _roller_cut(p, angle)
     for x, y in TRAY_SCREWS:
         found[f"tray {x:.0f} {y:.0f}"] = at(x, y, PLATE_TOP, "+z") * fasteners.insert_hole(p, "M3")
-    found["center"] = (at(0, 0, PLATE_TOP, "+z") * fasteners.bearing_pocket(p, "685", p.b685_w)
-                       + at(0, 0, PLATE_Z0, "-z") * fasteners.bearing_pocket(p, "685", p.b685_w)
-                       + Pos(0, 0, PLATE_TOP) * Cylinder(4.5, PLATE_T, align=DOWN))
+    pocket = PLATE_TOP - CENTER_BEARING_TOP + p.b685_w
+    found["center"] = Pos(0, 0, PLATE_TOP) * (
+        fasteners.bearing_pocket(p, "685", pocket) + Cylinder(CENTER_HOLE_R, PLATE_T, align=DOWN))
     return found
 
 
@@ -173,18 +166,13 @@ def base(p: Params) -> Shape:
 
 
 def center_post(p: Params) -> Shape:
-    """Carries the turntable's bearings. Print it a little shorter to press the rollers harder.
+    """Carries the turntable's bearing. Print it a little shorter to press the rollers harder.
 
     The center screw holds it in place. A seat for it in the base would print over air.
     """
-    seat, top = floor_top(p), PLATE_Z0 - PRELOAD
-    body = _tube(POST_R, fasteners.CLEARANCE["M5"] / 2, seat, top - 1.3)
-    return body + _tube(3.9, fasteners.CLEARANCE["M5"] / 2, seat, top)
-
-
-def center_spacer(p: Params) -> Shape:
-    """Between the inner rings of the turntable's two bearings, and under the screw's head."""
-    return _tube(3.9, 2.65, 0, CENTER_SHOULDER)
+    seat, top = floor_top(p), CENTER_BEARING_TOP - p.b685_w - PRELOAD
+    body = _tube(POST_R, fasteners.CLEARANCE["M5"] / 2, seat, PLATE_Z0 - 1.4)
+    return body + _tube(BOSS_R, fasteners.CLEARANCE["M5"] / 2, seat, top)
 
 
 _LEVELS = ("servo_flange_to_horn",)
@@ -193,12 +181,11 @@ _SERVO = ("servo_len", "servo_width", "servo_axis_offset", "servo_hole_pitch_len
 
 register(PrintedPart("turntable", turntable, _LEVELS + _SERVO + (
     "insert_m3_od", "insert_m3_len", "b624_od", "b685_od", "b685_w"),
-    {"624": 8, "M4x20": 8, "M4 nut": 8, "685": 2, "M3 insert": 4,
-     "M3x12 socket": 4, "M3 nut": 4, "M3 washer": 4}))
+    {"624": 4, "M4x20": 4, "M4 nut": 4, "685": 1, "M3 insert": 7,
+     "M3x10 socket": 4, "M3 washer": 4}))
 register(PrintedPart("azimuth_ring", azimuth_ring, _LEVELS + ("insert_m3_od", "insert_m3_len"),
-                     {"M3 insert": 6}))
+                     {"M3 insert": 4}))
 register(PrintedPart("base", base, _LEVELS + ("pipe_od",),
-                     {"M5x40": 1, f"{RING_SCREW} socket": 6, "M5x30": 3, "M5 nut": 4, "M5 washer": 3},
+                     {"M5x40": 1, "M3x10": 4, "M5x30": 2, "M5 nut": 3},
                      (180, 0, 0)))
-register(PrintedPart("center_post", center_post, _LEVELS))
-register(PrintedPart("center_spacer", center_spacer, (), quantity=2))
+register(PrintedPart("center_post", center_post, _LEVELS + ("b685_w",)))

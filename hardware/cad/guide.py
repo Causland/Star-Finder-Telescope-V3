@@ -158,7 +158,7 @@ def _icon(pen: ImageDraw.ImageDraw, x: float, y: float, size: float, kind: str) 
 
 
 # Pieces of the model that stand for several real ones.
-PACKS = {"rollers": 8, "imu": 2, "ballast": 40}
+PACKS = {"rollers": 4, "imu": 2}
 
 
 # --- Parts boxes ---------------------------------------------------------------------------------
@@ -334,7 +334,7 @@ def _apart(shape: Shape, others: list[tuple[Shape, list]], gap: float) -> bool:
 
 
 # How far some things are drawn from their place, where the usual distance would mislead.
-SPREAD = {("cradle", "stop pin"): 34, ("base", "center nut"): 64}
+SPREAD = {("base", "center nut"): 64}
 # Things that stay where they are while the rest is set on them.
 STANDS_STILL = {"stand pipe", "@stand"}
 
@@ -603,8 +603,7 @@ def _whole_mount(p: Params, view: tuple[float, float], size: tuple[int, int], la
     colors, groups = {}, {}
     for number, (name, mesh) in enumerate(meshes.items()):
         canvas.add(mesh, number)
-        colors[number] = (PRINTED if name in PRINTED_NAMES or name.endswith("pinion") else
-                          SMALL if name == "stop pin" else OTHER)
+        colors[number] = PRINTED if name in PRINTED_NAMES or name.endswith("pinion") else OTHER
         groups[number] = numbers.get(name, 0)
     image = canvas.image(colors, 6)
     if not labels:

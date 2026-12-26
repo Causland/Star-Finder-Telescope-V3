@@ -28,7 +28,7 @@ VIEWS = (("mount-low-left", 0, 60, 25), ("mount-low-right", 0, -60, 25),
 GROUP_COLORS = {"tube": (230, 120, 60), "turntable": (120, 190, 140), "fixed": (150, 130, 190)}
 BOUGHT_COLORS = {"tube": (70, 120, 190), "drawtube": (190, 190, 190), "imu": (40, 140, 60),
                  "camera": (40, 140, 60), "esp32": (40, 140, 60), "battery": (200, 170, 40),
-                 "stand pipe": (150, 150, 150), "ballast": (170, 170, 170),
+                 "stand pipe": (150, 150, 150),
                  "rollers": (190, 190, 200)}
 PINION_COLOR, DARK = (240, 200, 60), (55, 55, 62)
 
@@ -109,7 +109,7 @@ def main(arguments: list[str]) -> None:
     chosen = [known[name] for name in options.names] or PARTS
     for part in chosen:
         files = export_part(part, p, options.out)
-        print(f"{part.quantity} x {files[0].name} ({part.material})")
+        print(f"{part.quantity} x {files[0].name}")
     if options.names:
         return
 

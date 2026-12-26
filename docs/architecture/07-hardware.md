@@ -56,7 +56,9 @@ telescope swings past the turntable's edge.
   screwed on, so both `CONFIG_TELESCOPE_IMU_*_AXES` strings are still set on the bench.
 - Four steel ring screws are 5 cm or more from the magnetometer. They turn with it, so
   calibration removes their effect.
-- A friction pad holds the elevation when the power is off.
+- Nothing but balance and the servo's own friction holds the elevation when its output is off, in
+  hold mode or without power. Balance the telescope on the rail; see that it stays put when the
+  focus moves too.
 
 ## To revisit before the mount is wired
 

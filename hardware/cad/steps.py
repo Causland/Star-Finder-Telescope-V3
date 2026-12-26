@@ -46,51 +46,43 @@ STEPS = (
         ("stand pipe", BOTTOM), "collar nut *", "collar screw *", ("center_post", TOP)),
         onto="base"),
     Step("turntable", "Turntable", _adds(
-        "turntable", "tray insert *", ("rollers", BOTTOM), "roller nut *", "roller screw *",
-        "center bearing bottom", "center spacer inner", "center bearing top",
-        "azimuth servo nut *", ("azimuth servo", TOP), "azimuth servo screw *",
+        "turntable", "tray insert *", "azimuth servo insert *", ("rollers", BOTTOM),
+        "roller nut *", "roller screw *", "center bearing", ("azimuth servo", TOP), "azimuth servo screw *",
         ("azimuth pinion", BOTTOM))),
     Step("arm left", "Left arm", _adds(
-        "arm_left", "axle bearing left inner", "axle bearing spacer left inner",
-        "axle bearing left outer")),
+        "arm_left", "axle bearing left")),
     Step("arm right", "Right arm", _adds(
-        "arm_right", "friction insert", "axle bearing right inner",
-        "axle bearing spacer right inner", "axle bearing right outer",
-        "elevation servo nut *", ("elevation servo", RIGHT), "elevation servo screw *",
-        ("elevation pinion", LEFT), "friction pad", "friction screw",
+        "arm_right", "elevation servo insert *", "axle bearing right",
+        ("elevation servo", RIGHT), "elevation servo screw *", ("elevation pinion", LEFT),
         ("switch low", LEFT), ("switch high", LEFT), "limit switch *")),
     Step("cradle", "Cradle and big gear", _adds(
         "cradle", "sector insert *", "axle nut *", "rail clamp nut *", ("sector", RIGHT),
-        "sector screw *", "stop pin", "rail clamp screw *")),
+        "sector screw *", "rail clamp screw *")),
     Step("rings", "Lower ring halves", _adds(
-        "ring_front", "ring_rear", "switch rail insert *", "* ring nut *", "* cap nut *",
-        "focus servo nut *")),
+        "ring_front", "ring_rear", "focus servo insert *", "* ring nut *", "* cap nut *")),
     Step("rail", "Rail and rings on the cradle", _adds(
         ("rail", FRONT), ("@rings", TOP), "front ring screw *", "rear ring screw *"), onto="cradle"),
     Step("fork", "Fork around the cradle", _adds(
-        ("axle_spacer", LEFT), ("@arm left", LEFT), ("@arm right", RIGHT),
-        "axle bearing spacer * outer", "axle screw *", ("brace", FRONT), "brace nut *",
-        "brace screw *"), onto="rail"),
+        ("@arm left", LEFT), ("@arm right", RIGHT), "axle spacer *", "axle screw *",
+        ("brace", FRONT), "brace nut *", "brace screw *"), onto="rail"),
     Step("fork on turntable", "Fork on the turntable", _adds(
         "foot nut *", ("@turntable", BOTTOM), "foot screw *"), onto="fork"),
     Step("on the base", "Turntable on the base", _adds(
-        ("@stand", BOTTOM), "center spacer top", "center screw"), onto="fork on turntable", el=80),
+        ("@stand", BOTTOM), "center spacer", "center screw"), onto="fork on turntable", el=80),
     Step("tray", "Electronics tray", _adds(("tray", FRONT), "tray screw *"),
          onto="on the base", el=80),
     Step("imu", "Compass and level sensor", _adds(
         "cap_imu", "accelerometer insert *", "magnetometer insert *", ("imu", TOP),
         "accelerometer screw *", "magnetometer screw *")),
     Step("focus switches", "Focus switches", _adds(
-        "switch_rail", ("focus switch rear", RIGHT), ("focus switch front", RIGHT),
+        "cap", ("focus switch rear", RIGHT), ("focus switch front", RIGHT),
         "focus switch * screw *", "focus switch * nut *")),
     Step("telescope", "Telescope in the rings", _adds(
-        "* liner lower", ("telescope", TOP), "* liner upper", ("@imu", TOP), ("cap", TOP),
-        "* cap screw *"), onto="tray"),
-    Step("focus", "Focus servo and switches", _adds(
-        ("focus servo", LEFT), "focus servo screw *",
-        ("@focus switches", TOP), "switch rail screw *"), onto="telescope"),
-    Step("electronics", "Battery, ESP32 and counterweight", _adds(
-        ("ballast", TOP), ("battery", LEFT), ("esp32", LEFT)), onto="focus"),
+        ("telescope", TOP), ("@imu", TOP), ("@focus switches", TOP), "* cap screw *"), onto="tray"),
+    Step("focus", "Focus servo", _adds(
+        ("focus servo", LEFT), "focus servo screw *"), onto="telescope"),
+    Step("electronics", "Battery and ESP32", _adds(
+        ("battery", LEFT), ("esp32", LEFT)), onto="focus"),
 )
 BY_KEY = {step.key: step for step in STEPS}
 
@@ -120,7 +112,7 @@ def frame_of(name: str, p: Params) -> str:
         return details(p)[name].frame
     if name in SLIDING | TELESCOPE | {"telescope", "focus servo", "imu"}:
         return "rail"
-    if name in {"cradle", "sector", "axle_spacer"}:
+    if name in {"cradle", "sector"}:
         return "cradle"
     return "fixed" if name in {"base", "center_post", "azimuth_ring", "stand pipe"} else "turntable"
 

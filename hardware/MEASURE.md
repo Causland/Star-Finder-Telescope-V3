@@ -18,9 +18,6 @@ You need calipers (mm) and a kitchen scale (grams).
 | Diameter of that black band | `tube_band_od` | 58.4 | v2 |
 | Calipers across the widest black part at the lens | `tube_front_od` | 66.3 | v2 |
 | Length of the black part in front of the blue tube | `tube_front_len` | 73 | v2 |
-| Diameter of the two factory screw holes | `hole_dia` | 4.3 | v2 |
-| Center to center of the two factory holes | `hole_spacing` | 27.9 | v2 |
-| Rear end of the blue tube to the center of the nearest factory hole | `hole_from_tube_rear` | 39.9 | v2 |
 | Rear end of the blue tube to the point where the telescope, without camera, balances on a finger | `tube_balance` | 53.8 | guess |
 | Black focuser housing, the wide rim that touches the blue tube | `focus_rim_od` | 54.9 | v2 |
 | Black focuser housing, the thinner barrel behind the rim | `focus_barrel_od` | 31.5 | v2 |
@@ -48,28 +45,19 @@ You need calipers (mm) and a kitchen scale (grams).
 | Center of the case (long side) to the center of the output shaft | `servo_axis_offset` | 10.1 | v2 |
 | Mounting holes, center to center, long way | `servo_hole_pitch_len` | 49.5 | guess |
 | Mounting holes, center to center, short way | `servo_hole_pitch_width` | 10 | guess |
+| Diameter of the mounting holes in the ears; the servo moves by its play to set the gears | `servo_hole_dia` | 4.4 | guess |
 | Diameter of the round horn | `servo_horn_od` | 21 | guess |
 | Diameter of the circle through the horn's small holes | `servo_horn_screw_circle` | 14 | guess |
 | M3 insert, outside diameter over the knurls | `insert_m3_od` | 4.6 | guess |
 | M3 insert, length | `insert_m3_len` | 5.7 | guess |
-| M4 insert, outside diameter over the knurls | `insert_m4_od` | 5.6 | guess |
-| M4 insert, length | `insert_m4_len` | 8 | guess |
-| M5 insert, outside diameter over the knurls | `insert_m5_od` | 6.4 | guess |
-| M5 insert, length | `insert_m5_len` | 9.5 | guess |
 | ESP32 board, long side | `esp32_len` | 55 | guess |
 | ESP32 board, short side | `esp32_width` | 28 | guess |
 | ESP32 board, bottom of the pins to the top of the module | `esp32_height` | 14 | guess |
 | Battery, long side | `battery_len` | 102 | v2 |
 | Battery, middle side | `battery_width` | 44 | v2 |
 | Battery, thickness | `battery_height` | 16.5 | v2 |
-| GY-521 board, long side | `imu_accel_len` | 21 | guess |
-| GY-521 board, short side | `imu_accel_width` | 16 | guess |
 | GY-521 mounting holes, center to center | `imu_accel_hole_pitch` | 15 | guess |
-| GY-271 board, long side | `imu_mag_len` | 18 | guess |
-| GY-271 board, short side | `imu_mag_width` | 13 | guess |
 | GY-271 mounting holes, center to center | `imu_mag_hole_pitch` | 13 | guess |
-| BN-180 board, long side | `gps_len` | 20 | guess |
-| BN-180 board, short side | `gps_width` | 18 | guess |
 | Limit switch body, long side | `switch_len` | 20 | guess |
 | Limit switch body, thickness | `switch_width` | 6.4 | guess |
 | Limit switch body, height without lever and pins | `switch_height` | 10.3 | guess |
@@ -82,7 +70,6 @@ You need calipers (mm) and a kitchen scale (grams).
 | One servo with its horn | `mass_servo` | 40 | guess |
 | Battery | `mass_battery` | 100 | guess |
 | ESP32 board | `mass_esp32` | 10 | guess |
-| Weight in the channel at the front of the tray, for example a roll of 40 US nickels; nothing magnetic | `mass_ballast` | 200 | guess |
 
 ## Count from the kits
 

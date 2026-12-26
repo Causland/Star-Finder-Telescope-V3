@@ -7,10 +7,10 @@ from build123d import Axis, GeomType
 import fasteners as f
 import gears
 from assembly import box_gap, build, clearances, overlaps
-from params import PLATE_R, PLATE_TOP, PLATE_Z0, load
-from parts import PARTS, turntable
+from params import PLATE_R, PLATE_Z0, load
+from parts import PARTS, fork, turntable
 
-NAMES = ("turntable", "base", "azimuth_ring", "center_post", "center_spacer")
+NAMES = ("turntable", "base", "azimuth_ring", "center_post")
 BUILD = {part.name: part.build for part in PARTS}
 
 
@@ -32,7 +32,7 @@ def test_rollers_touch_the_track(p):
     placed = build(p)
     rollers = placed["rollers"].shape
     track = placed["azimuth_ring"].shape.bounding_box().max.Z
-    assert len(rollers.solids()) == 8
+    assert len(rollers.solids()) == 4
     for roller in rollers.solids():
         assert roller.bounding_box().min.Z == pytest.approx(track, abs=0.01)
         center = roller.center()
@@ -48,16 +48,29 @@ def test_plate_rides_on_the_rollers_not_on_the_track(p):
 def test_center_bolt_length(change):
     """M5x40 from above the turntable, through the nut under the base, with enough floor to hold."""
     p = load(servo_flange_to_horn=17 + change)
-    end = PLATE_TOP + turntable.CENTER_SHOULDER - 40
+    end = turntable.CENTER_BEARING_TOP + fork.SPACER_T - 40
     assert end <= turntable.center_nut_z(p) - f.NUT_HEIGHT["M5"]
     assert turntable.floor_top(p) - turntable.center_nut_z(p) >= 1
 
 
 def test_center_stack_has_no_gap(p):
-    """Post, bearing, spacer and bearing fill the space from the base to the turntable's top."""
+    """The post carries the bearing's inner ring a little below the seat of its outer ring."""
     post = BUILD["center_post"](p).bounding_box()
-    height = post.size.Z + 2 * p.b685_w + turntable.CENTER_SHOULDER
-    assert turntable.floor_top(p) + height == pytest.approx(PLATE_TOP - turntable.PRELOAD)
+    seat = turntable.CENTER_BEARING_TOP - p.b685_w
+    assert turntable.floor_top(p) + post.size.Z == pytest.approx(seat - turntable.PRELOAD)
+
+
+def test_center_bearing_pulls_the_turntable_down(p):
+    """Plastic under its outer ring; without it the bearing would come out of its pocket."""
+    plate = turntable.turntable(p)
+    seat = turntable.CENTER_BEARING_TOP - p.b685_w
+    assert plate.is_inside((0, 5.0, seat - 0.5))
+    assert not plate.is_inside((0, 5.0, seat + 0.5))
+
+
+def test_center_post_turns_freely_in_the_turntable(p):
+    placed = build(p)
+    assert placed["center_post"].shape.distance_to(placed["turntable"].shape) >= 0.5
 
 
 def test_the_center_nut_is_held_all_around(p):

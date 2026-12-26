@@ -34,14 +34,14 @@ def test_servo_opening_and_four_holes(p):
     opening = f.servo_cutout(p, 30)
     assert len(opening.solids()) == 5
     assert opening.bounding_box().size.X == pytest.approx(
-        p.servo_hole_pitch_len + f.SERVO_HOLE, abs=1e-3)
+        p.servo_hole_pitch_len + p.insert_m3_od - 0.4 + f.FIT_INSERT, abs=1e-3)
 
 
-@pytest.mark.parametrize("slide", [{"slide_x": 0.6}, {"slide_y": 1}])
-def test_servo_slots_keep_a_wall_to_the_opening(p, slide):
-    case, *slots = sorted(f.servo_cutout(p, 5, **slide).solids(), key=lambda b: -b.volume)
-    assert len(slots) == 4
-    assert min(case.distance_to(slot) for slot in slots) > 1.2
+@pytest.mark.parametrize("slide", [{"slide_x": f.SERVO_SLIDE}, {"slide_y": f.SERVO_SLIDE}])
+def test_servo_inserts_keep_a_wall_to_the_opening(p, slide):
+    case, *holes = sorted(f.servo_cutout(p, 5, **slide).solids(), key=lambda b: -b.volume)
+    assert len(holes) == 4
+    assert min(case.distance_to(hole) for hole in holes) > 1.2
 
 
 def test_servo_opening_grows_by_the_slide(p):

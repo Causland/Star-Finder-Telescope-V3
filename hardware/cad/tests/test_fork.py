@@ -3,14 +3,13 @@ import math
 import pytest
 from build123d import Cylinder, GeomType, Pos, Rot
 
-import gears
+import fasteners
 from assembly import build, overlaps
 from params import (ARM_Y0, CHEEK_Y0, STOP_HIGH, STOP_LOW, SWITCH_HIGH,
                     SWITCH_LOW, load)
-from parts import PARTS, fork
+from parts import PARTS, fork, tube_group
 
-NAMES = ("arm_left", "arm_right", "brace", "sector", "axle_spacer", "bearing_spacer",
-         "friction_pad")
+NAMES = ("arm_left", "arm_right", "brace", "sector", "bearing_spacer")
 BUILD = {part.name: part.build for part in PARTS}
 
 
@@ -29,26 +28,38 @@ def test_builds_off_nominal(name, change):
 
 def test_axle_stack_fits_the_screw(p):
     """From under the head, outside the arm, through the nut in the cheek, short of the tube."""
-    end = ARM_Y0 + fork.BEARING_STACK + fork.SHOULDER_T - 40
+    end = ARM_Y0 + p.b685_w + fork.SPACER_T - 30
     assert end <= CHEEK_Y0
     assert end >= p.tube_od / 2 + 1.5
 
 
-@pytest.mark.parametrize("name", ["sector", "axle_spacer"])
-def test_axle_boss_reaches_the_bearing(p, name):
-    assert max(abs(BUILD[name](p).bounding_box().min.Y),
-               abs(BUILD[name](p).bounding_box().max.Y)) == pytest.approx(ARM_Y0)
+def test_axle_bosses_reach_the_bearings(p):
+    """A bearing's worth of each side is pressed against its inner ring only."""
+    ring = Rot(90, 0, 0) * (Cylinder(fork.BOSS_R, 0.2) - Cylinder(2.8, 0.2))
+    for shape, side in ((fork.sector(p), -1), (tube_group.cradle(p), 1)):
+        touching = shape & (Pos(0, side * (ARM_Y0 - 0.1), 0) * ring)
+        assert sum(solid.volume for solid in touching.solids()) >= 0.9 * ring.volume
+        beyond = shape & (Pos(0, side * (ARM_Y0 + 0.11), 0) * ring)
+        assert not beyond
+
+
+def test_axle_screw_head_turns_freely_in_the_arm(p):
+    """It turns with the telescope, half a millimeter off the arm all around."""
+    head = Rot(90, 0, 0) * Cylinder(5.5, 4.5)
+    for arm, side in ((fork.arm_left(p), 1), (fork.arm_right(p), -1)):
+        middle = ARM_Y0 + p.b685_w + fork.SPACER_T - 0.4 + 2.25
+        assert not arm & (Pos(0, side * middle, 0) * head)
 
 
 @pytest.mark.parametrize("stop, inside", [(STOP_LOW, STOP_LOW + 1), (STOP_HIGH, STOP_HIGH - 1)])
-def test_stop_pin_touches_only_at_the_limits(p, stop, inside):
-    assert gap(build(p, el=stop), "stop pin", "arm_right") <= 0.1
-    assert gap(build(p, el=inside), "stop pin", "arm_right") >= 0.3
+def test_stop_peg_touches_only_at_the_limits(p, stop, inside):
+    assert gap(build(p, el=stop), "sector", "arm_right") <= 0.1
+    assert gap(build(p, el=inside), "sector", "arm_right") >= 0.3
     assert overlaps_volume(build(p, el=stop + math.copysign(1, stop - inside))) > 1
 
 
 def overlaps_volume(placed):
-    common = placed["stop pin"].shape & placed["arm_right"].shape
+    common = placed["sector"].shape & placed["arm_right"].shape
     return sum(solid.volume for solid in common.solids()) if common else 0
 
 
@@ -66,19 +77,18 @@ def test_switches_trip_before_the_stops(p, name, el, inside):
 
 def test_servo_horn_passes_through_the_arm(p):
     horn = Pos(0, 0, 5) * Cylinder(p.servo_horn_od / 2, 60)
-    for slide in (-1, 1):  # both ends of the servo's slots
+    for slide in (-fasteners.SERVO_SLIDE, fasteners.SERVO_SLIDE):
         assert (fork.servo_place(p) * Pos(0, slide, 0) * horn).distance_to(fork.arm_right(p)) >= 0.5
 
 
-def test_servo_nuts_do_not_break_into_the_horn_opening(p):
-    """Walk from the shaft to a screw near the arm's inner face; some plastic must be between."""
+def test_servo_inserts_do_not_break_into_the_opening_for_the_case(p):
+    """Walk from the shaft to a screw near the arm's outer face; some plastic must be between."""
     arm = fork.arm_right(p)
-    depth = gears.arm_outside(p) - ARM_Y0
     x = p.servo_axis_offset - p.servo_hole_pitch_len / 2
     for y in (-p.servo_hole_pitch_width / 2, p.servo_hole_pitch_width / 2):
-        spots = [fork.servo_place(p) * Pos(x * i / 100, y, 1.5 - depth) for i in range(100)]
+        spots = [fork.servo_place(p) * Pos(x * i / 100, y, -2) for i in range(100)]
         solid = sum(arm.is_inside(spot.position) for spot in spots) * abs(x) / 100
-        assert solid >= 0.6
+        assert solid >= 1.2
 
 
 def test_switches_clear_the_rings_ears(p):
@@ -88,23 +98,12 @@ def test_switches_clear_the_rings_ears(p):
         assert gap(placed, ring, "switch low") >= 1.2
 
 
-@pytest.mark.parametrize("el", [STOP_LOW + 0.5, 20, 55, STOP_HIGH - 0.5])
+@pytest.mark.parametrize("el", [STOP_LOW + 1, 20, 55, STOP_HIGH - 1])
 def test_sector_turns_freely_beside_the_arm(p, el):
     placed = build(p, el=el)
-    assert gap(placed, "sector", "arm_right") >= 0.5
-    assert gap(placed, "axle_spacer", "arm_left") >= 0.5
+    assert gap(placed, "sector", "arm_right") >= 0.25
+    assert gap(placed, "cradle", "arm_left") >= 0.5
     assert overlaps_volume(placed) == 0
-
-
-def test_friction_pad_always_faces_the_sector(p):
-    """The pad's whole face lies on the sector at both ends of the travel."""
-    x, z = fork.pad_spot()
-    for el in (STOP_LOW, STOP_HIGH):
-        face = Pos(x, gears.SECTOR_Y - gears.WIDTH + 0.5, z) * Rot(90, 0, 0) * Cylinder(
-            fork.PAD_R, 0.5)
-        sector = Rot(0, -el, 0) * fork.sector(p)
-        common = face & sector
-        assert sum(solid.volume for solid in common.solids()) >= 0.9 * face.volume
 
 
 def test_both_arms_stand_on_the_same_level(p):
@@ -119,3 +118,8 @@ def test_fork_parts_do_not_overlap(p):
     placed = {name: part for name, part in build(p).items() if name in names}
     assert set(placed) == names
     assert overlaps(placed, "turntable") == []
+
+
+def test_servo_ears_leave_room_to_set_the_gears(p):
+    """The screws sit still in their inserts; the servo moves as far as its ear holes allow."""
+    assert (p.servo_hole_dia - 3) / 2 >= fasteners.SERVO_SLIDE

@@ -13,9 +13,6 @@ tube_band_len = { value = 21.0, source = "v2", how = "Black band over the front 
 tube_band_od = { value = 58.4, source = "v2", how = "Diameter of that black band" }
 tube_front_od = { value = 66.3, source = "v2", how = "Calipers across the widest black part at the lens" }
 tube_front_len = { value = 73.0, source = "v2", how = "Length of the black part in front of the blue tube" }
-hole_dia = { value = 4.3, source = "v2", how = "Diameter of the two factory screw holes" }
-hole_spacing = { value = 27.9, source = "v2", how = "Center to center of the two factory holes" }
-hole_from_tube_rear = { value = 39.9, source = "v2", how = "Rear end of the blue tube to the center of the nearest factory hole" }
 tube_balance = { value = 53.8, source = "guess", how = "Rear end of the blue tube to the point where the telescope, without camera, balances on a finger" }
 focus_rim_od = { value = 54.9, source = "v2", how = "Black focuser housing, the wide rim that touches the blue tube" }
 focus_barrel_od = { value = 31.5, source = "v2", how = "Black focuser housing, the thinner barrel behind the rim" }
@@ -47,6 +44,7 @@ servo_flange_t = { value = 2.5, source = "guess", how = "Thickness of the ears" 
 servo_axis_offset = { value = 10.1, source = "v2", how = "Center of the case (long side) to the center of the output shaft" }
 servo_hole_pitch_len = { value = 49.5, source = "guess", how = "Mounting holes, center to center, long way" }
 servo_hole_pitch_width = { value = 10.0, source = "guess", how = "Mounting holes, center to center, short way" }
+servo_hole_dia = { value = 4.4, source = "guess", how = "Diameter of the mounting holes in the ears; the servo moves by its play to set the gears" }
 servo_horn_od = { value = 21.0, source = "guess", how = "Diameter of the round horn" }
 servo_horn_screw_circle = { value = 14.0, source = "guess", how = "Diameter of the circle through the horn's small holes" }
 
@@ -61,10 +59,6 @@ b685_w = { value = 5.0, source = "standard", how = "" }
 # --- Brass threaded inserts ------------------------------------------------------------------
 insert_m3_od = { value = 4.6, source = "guess", how = "M3 insert, outside diameter over the knurls" }
 insert_m3_len = { value = 5.7, source = "guess", how = "M3 insert, length" }
-insert_m4_od = { value = 5.6, source = "guess", how = "M4 insert, outside diameter over the knurls" }
-insert_m4_len = { value = 8.0, source = "guess", how = "M4 insert, length" }
-insert_m5_od = { value = 6.4, source = "guess", how = "M5 insert, outside diameter over the knurls" }
-insert_m5_len = { value = 9.5, source = "guess", how = "M5 insert, length" }
 
 # --- Electronics -----------------------------------------------------------------------------
 esp32_len = { value = 55.0, source = "guess", how = "ESP32 board, long side" }
@@ -73,14 +67,8 @@ esp32_height = { value = 14.0, source = "guess", how = "ESP32 board, bottom of t
 battery_len = { value = 102.0, source = "v2", how = "Battery, long side" }
 battery_width = { value = 44.0, source = "v2", how = "Battery, middle side" }
 battery_height = { value = 16.5, source = "v2", how = "Battery, thickness" }
-imu_accel_len = { value = 21.0, source = "guess", how = "GY-521 board, long side" }
-imu_accel_width = { value = 16.0, source = "guess", how = "GY-521 board, short side" }
 imu_accel_hole_pitch = { value = 15.0, source = "guess", how = "GY-521 mounting holes, center to center" }
-imu_mag_len = { value = 18.0, source = "guess", how = "GY-271 board, long side" }
-imu_mag_width = { value = 13.0, source = "guess", how = "GY-271 board, short side" }
 imu_mag_hole_pitch = { value = 13.0, source = "guess", how = "GY-271 mounting holes, center to center" }
-gps_len = { value = 20.0, source = "guess", how = "BN-180 board, long side" }
-gps_width = { value = 18.0, source = "guess", how = "BN-180 board, short side" }
 
 # --- KW12-3 limit switch -----------------------------------------------------------------------
 switch_len = { value = 20.0, source = "guess", how = "Limit switch body, long side" }
@@ -97,4 +85,3 @@ mass_camera = { value = 40.0, source = "guess", how = "Camera with its printed m
 mass_servo = { value = 40.0, source = "guess", how = "One servo with its horn" }
 mass_battery = { value = 100.0, source = "guess", how = "Battery" }
 mass_esp32 = { value = 10.0, source = "guess", how = "ESP32 board" }
-mass_ballast = { value = 200.0, source = "guess", how = "Weight in the channel at the front of the tray, for example a roll of 40 US nickels; nothing magnetic" }

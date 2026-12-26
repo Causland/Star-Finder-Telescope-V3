@@ -14,7 +14,7 @@ from build123d import Cylinder, Location, Pos, RegularPolygon, Rot, Shape, Vecto
 import fasteners
 import gears
 import vendor
-from params import (ARM_Y0, AXLE_Z, CHEEK_Y0, CHEEK_Y1, CRADLE_X0, CRADLE_X1, FIT_SLIDE, FOOT_BOLTS,
+from params import (ARM_Y0, AXLE_Z, CHEEK_Y0, CHEEK_Y1, CRADLE_X0, CRADLE_X1, FIT_SLIDE, FOOT_X,
                     IMU_TOP, IMU_X, PLATE_TOP, PLATE_Z0, RAIL_Z0, RAIL_Z1, ROLLER_ANGLES, SETBACK,
                     Params, tube_ends)
 from parts import fork, tray, tube_group, turntable
@@ -118,17 +118,13 @@ def _rings(p: Params) -> Named:
         for name, side in SIDES:
             ear, foot = side * tube_group.EAR_Y, side * tube_group.FOOT_SCREW_Y
             yield (f"{ring} cap screw {name}",
-                   _screw("M4x25", "rail", at(x, ear, top, "+z"), washer=True))
+                   _screw("M4x20", "rail", at(x, ear, top, "+z")))
             yield (f"{ring} cap nut {name}",
                    _nut("M4", "rail", at(x, ear, 3.7 - top, "-z")))
             yield (f"{ring} ring screw {name}",
-                   _screw("M4x25", "rail", at(x, foot, RAIL_Z0, "-z"), washer=True))
+                   _screw("M4x25", "rail", at(x, foot, RAIL_Z0, "-z")))
             yield (f"{ring} ring nut {name}",
                    _nut("M4", "rail", at(x, foot, RAIL_Z1 + tube_group.FOOT_FLOOR, "+z")))
-        for half, turn, way in (("upper", 90, 1), ("lower", -90, -1)):
-            yield (f"{ring} liner {half}",
-                   Detail("tube_liner", "rail", Pos(x, 0, 0) * Rot(turn, 0, 0) * Rot(0, 90, 0),
-                          tube_group.tube_liner(p), way=Vector(0, way, 0)))
 
 
 def _focus(p: Params) -> Named:
@@ -138,13 +134,9 @@ def _focus(p: Params) -> Named:
     for i, (a, b) in enumerate((a, b) for a in (-1, 1) for b in (-1, 1)):
         x, up = middle + a * p.servo_hole_pitch_len / 2, z + b * p.servo_hole_pitch_width / 2
         yield (f"focus servo screw {i + 1}",
-               _screw("M3x12 socket", "rail", at(x, ears + p.servo_flange_t, up, "+y"), washer=True))
-        yield (f"focus servo nut {i + 1}",
-               _nut("M3", "rail", at(x, ears - tube_group.SERVO_GRIP, up, "-y")
-                    * Rot(0, 0, 90)))
-    for name, x in zip(("rear", "front"), tube_group.switch_rail_screws(p)):
-        yield f"switch rail screw {name}", _screw("M3x10 socket", "rail", at(x, 40, 10, "+z"))
-        yield f"switch rail insert {name}", _insert(p, "rail", at(x, 40, 6, "+z"))
+               _screw("M3x10 socket", "rail", at(x, ears + p.servo_flange_t, up, "+y"),
+                      washer=True))
+        yield f"focus servo insert {i + 1}", _insert(p, "rail", at(x, ears, up, "+y"))
     half = p.switch_width / 2
     for name, spot in tube_group.focus_switch_spots(p).items():
         x, z = spot
@@ -179,9 +171,6 @@ def _cradle(p: Params) -> Named:
         yield (f"rail clamp nut {name}",
                _nut("M4", "cradle", at(x, 0, RAIL_Z0 - FIT_SLIDE / 2 - 3.5, "+z"),
                     way=Vector(end, 0, 0), drop=4))
-    x, z = fork.polar(*tube_group.STOP_PIN)
-    yield "stop pin", _screw("M5x20", "cradle",
-                             at(x, -CHEEK_Y0 - tube_group.HEAD_DEPTH, z, "+y"))
 
 
 def _arms(p: Params) -> Named:
@@ -189,19 +178,17 @@ def _arms(p: Params) -> Named:
     bearing, spacer = vendor.bearing(p, "685"), fork.bearing_spacer(p)
     outside = gears.arm_outside(p)
     x = sum(fork.BRACE_X) / 2
-    last = ARM_Y0 + fork.BEARING_STACK
+    last = ARM_Y0 + p.b685_w
     for name, side in SIDES:
         out = _outward(side)
-        for spot, y, way in (("inner", ARM_Y0 + p.b685_w / 2, _outward(-side)),
-                             ("outer", last - p.b685_w / 2, out)):
-            yield (f"axle bearing {name} {spot}",
-                   Detail("685", "turntable", axle * at(0, side * y, 0, way), bearing))
-        for spot, y in (("inner", ARM_Y0 + p.b685_w), ("outer", last)):
-            yield (f"axle bearing spacer {name} {spot}",
-                   Detail("bearing_spacer", "cradle",
-                          at(0, side * (y + fork.SHOULDER_T / 2), 0, out), spacer))
+        middle = side * (ARM_Y0 + p.b685_w / 2)
+        yield (f"axle bearing {name}",
+               Detail("685", "turntable", axle * at(0, middle, 0, _outward(-side)), bearing))
+        yield (f"axle spacer {name}",
+               Detail("bearing_spacer", "cradle",
+                      at(0, side * (last + fork.SPACER_T / 2), 0, out), spacer))
         yield (f"axle screw {name}",
-               _screw("M5x40", "cradle", at(0, side * (last + fork.SHOULDER_T), 0, out)))
+               _screw("M5x30", "cradle", at(0, side * (last + fork.SPACER_T), 0, out)))
         yield (f"axle nut {name}",
                _nut("M5", "cradle", at(0, side * (CHEEK_Y0 + tube_group.NUT_DEPTH), 0,
                                        _outward(-side))))
@@ -213,24 +200,21 @@ def _arms(p: Params) -> Named:
                    _nut("M4", "turntable", slot * Pos(0, 0, -9 - fasteners.NUT_HEIGHT["M4"]),
                         way=Vector(0, 1, 0)))
         middle = side * (ARM_Y0 + outside) / 2
-        for size, places in FOOT_BOLTS.items():
-            for foot in places:
-                seat = PLATE_Z0 + fasteners.HEAD[size][1] + 1
-                key = f"{name} {size} {'rear' if foot < -20 else 'middle' if foot < 0 else 'front'}"
-                yield (f"foot screw {key}",
-                       _screw(f"{size}x20", "turntable", at(foot, middle, seat, "-z")))
-                yield (f"foot nut {key}",
-                       _nut(size, "turntable", Pos(foot, middle, PLATE_TOP + fork.FOOT_NUT_Z)
-                            * Rot(0, 0, 0 if side > 0 else 180), way=Vector(0, 1, 0)))
+        seat = PLATE_Z0 + fasteners.HEAD["M6"][1] + 1
+        for spot, foot in zip(("rear", "front"), FOOT_X):
+            yield (f"foot screw {name} {spot}",
+                   _screw("M6x20", "turntable", at(foot, middle, seat, "-z")))
+            yield (f"foot nut {name} {spot}",
+                   _nut("M6", "turntable", Pos(foot, middle, PLATE_TOP + fork.FOOT_NUT_Z)
+                        * Rot(0, 0, 0 if side > 0 else 180), way=Vector(0, 1, 0)))
 
-    servo, depth = axle * fork.servo_place(p), outside - ARM_Y0
+    servo = axle * fork.servo_place(p)
     for i, (a, b) in enumerate(((a, b) for a in (-1, 1) for b in (-1, 1)), 1):
         hole = servo * Pos(p.servo_axis_offset + a * p.servo_hole_pitch_len / 2,
                            b * p.servo_hole_pitch_width / 2, 0)
         yield (f"elevation servo screw {i}",
-               _screw("M3x20 socket", "turntable", hole * Pos(0, 0, p.servo_flange_t), washer=True))
-        yield (f"elevation servo nut {i}",
-               _nut("M3", "turntable", hole * Pos(0, 0, 3 - depth) * Rot(180, 0, 90)))
+               _screw("M3x10 socket", "turntable", hole * Pos(0, 0, p.servo_flange_t), washer=True))
+        yield f"elevation servo insert {i}", _insert(p, "turntable", hole)
     for name, low in (("low", True), ("high", False)):
         place = fork._switch_place(p, low)
         up = -1 if place.z_axis.direction.Y < 0 else 1
@@ -239,13 +223,6 @@ def _arms(p: Params) -> Named:
                    _screw("M2x12", "turntable", axle * place * Pos(
                        a * p.switch_hole_pitch / 2, 0, up * p.switch_width)
                        * Rot(0 if up > 0 else 180, 0, 0)))
-    x, z = fork.pad_spot()
-    face = gears.SECTOR_Y - gears.WIDTH
-    yield "friction pad", Detail("friction_pad", "turntable",
-                                 axle * at(x, face - fork.PAD_T / 2, z, "+y"), fork.friction_pad(p))
-    yield "friction screw", _screw("M3x16 socket", "turntable",
-                                   axle * at(x, face - fork.PAD_T - 16, z, "-y"))
-    yield "friction insert", _insert(p, "turntable", axle * at(x, -outside, z, "-y"))
 
 
 def _turntable(p: Params) -> Named:
@@ -259,27 +236,24 @@ def _turntable(p: Params) -> Named:
         x = p.servo_axis_offset + a * p.servo_hole_pitch_len / 2 - gears.C_AZ
         y = b * p.servo_hole_pitch_width / 2
         yield (f"azimuth servo screw {i}",
-               _screw("M3x12 socket", "turntable", at(x, y, PLATE_TOP + p.servo_flange_t, "+z"),
+               _screw("M3x10 socket", "turntable", at(x, y, PLATE_TOP + p.servo_flange_t, "+z"),
                       washer=True))
-        yield f"azimuth servo nut {i}", _nut("M3", "turntable", at(x, y, PLATE_Z0 + turntable.SERVO_NUT_DEPTH, "-z"))
-    bearing, spacer = vendor.bearing(p, "685"), turntable.center_spacer(p)
-    yield "center bearing top", Detail("685", "turntable",
-                                       at(0, 0, PLATE_TOP - p.b685_w / 2, "+z"), bearing)
-    yield "center bearing bottom", Detail("685", "turntable",
-                                          at(0, 0, PLATE_Z0 + p.b685_w / 2, "-z"), bearing)
-    yield "center spacer inner", Detail("center_spacer", "fixed",
-                                        at(0, 0, PLATE_Z0 + p.b685_w, "+z"), spacer)
-    yield "center spacer top", Detail("center_spacer", "fixed", at(0, 0, PLATE_TOP, "+z"), spacer)
+        yield f"azimuth servo insert {i}", _insert(p, "turntable", at(x, y, PLATE_TOP, "+z"))
+    top = turntable.CENTER_BEARING_TOP
+    yield "center bearing", Detail("685", "turntable", at(0, 0, top - p.b685_w / 2, "+z"),
+                                   vendor.bearing(p, "685"))
+    yield "center spacer", Detail("bearing_spacer", "fixed",
+                                  at(0, 0, top + fork.SPACER_T / 2, "+z"), fork.bearing_spacer(p))
 
 
 def _base(p: Params) -> Named:
     yield "center screw", _screw("M5x40", "fixed",
-                                 at(0, 0, PLATE_TOP + turntable.CENTER_SHOULDER, "+z"))
+                                 at(0, 0, turntable.CENTER_BEARING_TOP + fork.SPACER_T, "+z"))
     yield "center nut", _nut("M5", "fixed", at(0, 0, turntable.center_nut_z(p), "-z"))
     for i, angle in enumerate(turntable.RING_SCREW_ANGLES, 1):
         spoke = Rot(0, 0, angle)
         yield (f"gear ring screw {i}",
-               _screw(f"{turntable.RING_SCREW} socket", "fixed",
+               _screw("M3x10", "fixed",
                       spoke * at(turntable.RING_SCREWS_R, 0, turntable.pipe_stop(p) + 3.4, "-z")))
         yield (f"gear ring insert {i}",
                _insert(p, "fixed",
@@ -287,7 +261,7 @@ def _base(p: Params) -> Named:
     ear = turntable.COLLAR_GAP / 2 + turntable.COLLAR_EAR_T
     for i, down in enumerate(turntable.COLLAR_SCREWS, 1):
         x, z = turntable.collar_screw_x(p), turntable.pipe_stop(p) - down
-        yield f"collar screw {i}", _screw("M5x30", "fixed", at(x, ear, z, "+y"), washer=True)
+        yield f"collar screw {i}", _screw("M5x30", "fixed", at(x, ear, z, "+y"))
         yield f"collar nut {i}", _nut("M5", "fixed", at(x, 3 - ear, z, "-y"))
 
 

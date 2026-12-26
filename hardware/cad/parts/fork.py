@@ -13,33 +13,29 @@ from build123d import (CenterArc, Circle, Cylinder, Location, Plane, Polyline, P
 
 import fasteners
 import gears
-from params import (ARM_Y0, AXLE_ABOVE_PLATE, CHEEK_Y1, EL_CONTACT, FOOT_BOLTS, SETBACK, STOP_HIGH,
+from params import (ARM_Y0, AXLE_ABOVE_PLATE, EL_CONTACT, FOOT_X, SETBACK, STOP_HIGH,
                     STOP_LOW, SWITCH_HIGH, SWITCH_LOW, Params)
-from parts.tube_group import SECTOR_SCREWS, STOP_PIN
+from parts.tube_group import BOSS_R, SECTOR_SCREWS
 from registry import PrintedPart, register
-from shapes import at, hull, span
+from shapes import DOWN, at, hull, span
 
 FOOT = -AXLE_ABOVE_PLATE
-SHOULDER_T = 4.0  # between the two bearings in an arm
-SHOULDER_R = 4.5  # clear of the bearings' inner rings
-BEARING_STACK = 5.0 + SHOULDER_T + 5.0
-BOSS_R = 3.9  # touches only the bearing's inner ring
+SPACER_T = 4.0  # printed spacer between a bearing and the head of the screw through it
+SHOULDER_T = 3.0  # behind the bearing in an arm
+SHOULDER_R = 4.5  # clear of the bearing's inner ring
+AXLE_HEAD_R = 5.75  # room for the axle screw's head, which turns inside the arm
 HUB_T = 2.0  # wide part of the boss
 FOOT_X0, FOOT_X1 = 43.5, 112.0
 FOOT_NUT_Z = 7.0  # plastic under the nuts in the feet
 
-STOP_SLOT_W = 6.0
+STOP_PEG = (24.0, -98.5)  # ends the travel: distance and direction from the axle, tube frame
+PEG_R, PEG_DEPTH = 5.0, 6.0  # depth in the arm's slot
+STOP_SLOT_W = 2 * PEG_R + 1.0
 STOP_SLOT_DEPTH = 7.5
-PIN_R = 2.5
 
 SWITCH_R = 28.0  # middle of the switches, from the axle
 SWITCH_SUNK = 2.0  # how deep they sit in the arm's inner face
 TAB_R0, TAB_R1, TAB_T = 17.0, 41.0, 1.5  # raised ends of the sector that work the switches
-
-PAD_R = 4.5
-PAD_AT = 47.2  # friction pad's distance from the axle
-PAD_T = 5.0
-PAD_POCKET = 6.0
 
 BRACE_X = (76.0, 86.0)  # leaves the azimuth servo's screws and the center screw reachable
 BRACE_Z = (-117.0, -91.0)
@@ -50,22 +46,17 @@ def polar(radius: float, angle: float) -> tuple[float, float]:
     return radius * cos(radians(angle)), radius * sin(radians(angle))
 
 
-def pad_spot() -> tuple[float, float]:
-    return polar(PAD_AT, EL_CONTACT)
-
-
 def _upright(sketch: Sketch, y0: float, y1: float) -> Shape:
     """A sketch of x and z, as thick as the space between two y values."""
     return at(0, max(y0, y1), 0, "-y") * extrude(sketch, abs(y1 - y0))
 
 
-def _bearings(p: Params, side: int) -> Shape:
+def _axle_cuts(p: Params, side: int) -> Shape:
     inner, outer = side * ARM_Y0, side * gears.arm_outside(p)
     inward, outward = ("-y", "+y") if side > 0 else ("+y", "-y")
-    second = side * (ARM_Y0 + BEARING_STACK - p.b685_w)
-    room = abs(outer - second)
+    room = abs(outer - inner) - p.b685_w - SHOULDER_T
     cut = at(0, inner, 0, inward) * fasteners.bearing_pocket(p, "685", p.b685_w)
-    cut += at(0, outer, 0, outward) * fasteners.bearing_pocket(p, "685", room)
+    cut += at(0, outer, 0, outward) * Cylinder(AXLE_HEAD_R, room, align=DOWN)
     return cut + _upright(Circle(SHOULDER_R), inner, outer)
 
 
@@ -74,13 +65,12 @@ def _foot_cuts(p: Params, side: int) -> Shape:
     middle = side * (ARM_Y0 + gears.arm_outside(p)) / 2
     reach = gears.arm_outside(p)
     cuts = []
-    for size, places in FOOT_BOLTS.items():
-        for x in places:
-            up = Pos(x + SETBACK, middle, FOOT)
-            cuts.append(up * Rot(180, 0, 0) * fasteners.clearance_hole(size, 16))
-            slot = fasteners.nut_slot(size, reach)
-            top = FOOT_NUT_Z + fasteners.NUT_HEIGHT[size] + 0.4
-            cuts.append(up * Pos(0, 0, top) * Rot(0, 0, 0 if side > 0 else 180) * slot)
+    slot = fasteners.nut_slot("M6", reach)
+    top = FOOT_NUT_Z + fasteners.NUT_HEIGHT["M6"] + 0.4
+    for x in FOOT_X:
+        up = Pos(x + SETBACK, middle, FOOT)
+        cuts.append(up * Rot(180, 0, 0) * fasteners.clearance_hole("M6", 16))
+        cuts.append(up * Pos(0, 0, top) * Rot(0, 0, 0 if side > 0 else 180) * slot)
     return cuts[0] + cuts[1:]
 
 
@@ -106,7 +96,7 @@ def arm_left(p: Params) -> Shape:
                                  (-10, 6)))
     outline += Circle(12)
     arm = _upright(outline, ARM_Y0, gears.arm_outside(p))
-    arm -= _bearings(p, 1) + _foot_cuts(p, 1) + _brace_cuts(p, 1)
+    arm -= _axle_cuts(p, 1) + _foot_cuts(p, 1) + _brace_cuts(p, 1)
     cables = Pos(25, -32) * SlotCenterToCenter(6, 8, rotation=-60)
     return arm - _upright(cables, 0, 100)
 
@@ -147,9 +137,9 @@ def switches(p: Params) -> dict[str, Shape]:
 
 
 def stop_slot() -> Sketch:
-    """Where the stop pin travels; its ends are the solid stops of the elevation."""
-    radius, angle = STOP_PIN
-    spare = degrees((STOP_SLOT_W / 2 - PIN_R) / radius)
+    """Where the stop peg travels; its ends are the solid stops of the elevation."""
+    radius, angle = STOP_PEG
+    spare = degrees((STOP_SLOT_W / 2 - PEG_R) / radius)
     start = angle + STOP_LOW + spare
     end = angle + STOP_HIGH - spare
     return SlotCurve(CenterArc((0, 0), radius, start, end - start), STOP_SLOT_W)
@@ -168,29 +158,17 @@ def arm_right(p: Params) -> Shape:
         top.append(Pos(place.X, place.Z) * Circle(14))
     outline = hull(*top) + hull(Circle(32), frame) + hull(frame, _foot())
     arm = _upright(outline, -ARM_Y0, outer)
-    arm -= _bearings(p, -1) + _foot_cuts(p, -1) + _brace_cuts(p, -1)
+    arm -= _axle_cuts(p, -1) + _foot_cuts(p, -1) + _brace_cuts(p, -1)
 
     depth = gears.arm_outside(p) - ARM_Y0
-    arm -= servo * fasteners.servo_cutout(p, depth, slide_y=1)
+    arm -= servo * fasteners.servo_cutout(p, depth, slide_y=fasteners.SERVO_SLIDE)
     # Only the horn passes through; the pinion is screwed onto it from the inside.
-    horn_room = SlotCenterToCenter(2, p.servo_horn_od + 1.6)
+    horn_room = SlotCenterToCenter(2 * fasteners.SERVO_SLIDE, p.servo_horn_od + 1.6)
     arm -= servo * extrude(Rot(0, 0, 90) * horn_room, -depth)
-    for x in (-1, 1):
-        for y in (-1, 1):
-            nut = Pos(p.servo_axis_offset + x * p.servo_hole_pitch_len / 2,
-                      y * p.servo_hole_pitch_width / 2, -depth)
-            for slide in (-1, 1):  # the nut moves with the servo
-                arm -= (servo * nut * Pos(0, slide, 0) * Rot(180, 0, 0) * Rot(0, 0, 90)
-                        * fasteners.nut_pocket("M3", 3))
 
     arm -= _upright(stop_slot(), -ARM_Y0, -ARM_Y0 - STOP_SLOT_DEPTH)
     for low in (True, False):
         arm -= _switch_cut(p, low)
-
-    x, z = pad_spot()
-    arm -= at(x, -ARM_Y0, z, "+y") * Cylinder(PAD_R + 0.2, 2 * PAD_POCKET)
-    arm -= at(x, outer, z, "-y") * fasteners.insert_hole(p, "M3")
-    arm -= at(x, outer, z, "-y") * fasteners.clearance_hole("M3", depth)
     return arm
 
 
@@ -239,46 +217,31 @@ def sector(p: Params, detail: bool = True) -> Shape:
                                  (first[0] + dx, first[1] + dz), first))
         body += _upright(tab, outside, outside - TAB_T)
     body -= at(0, -ARM_Y0, 0, "-y") * fasteners.clearance_hole("M5", 20)
-    x, z = polar(*STOP_PIN)
-    # The screw cuts its own thread here, which keeps it from backing out toward the tube.
-    body -= at(x, outside, z, "-y") * Cylinder(PIN_R - 0.2, 40)
+    x, z = polar(*STOP_PEG)
+    body += _upright(Pos(x, z) * Circle(PEG_R), outside, -ARM_Y0 - PEG_DEPTH)
     for x, z in SECTOR_SCREWS:
         body -= at(x, outside, z, "-y") * fasteners.clearance_hole("M3", 20)
         body -= at(x, outside, z, "-y") * fasteners.head_recess("M3", 3.4)
     return body
 
 
-def axle_spacer(p: Params) -> Shape:
-    """Takes the sector's place on the left side."""
-    body = _upright(Circle(8), CHEEK_Y1, ARM_Y0 - 1) + _upright(Circle(BOSS_R), CHEEK_Y1, ARM_Y0)
-    return body - _upright(Circle(fasteners.CLEARANCE["M5"] / 2), 0, 100)
-
-
 def bearing_spacer(p: Params) -> Shape:
-    """Between the inner rings of two bearings, and under the axle screw's head, where a washer
-    would rub on the outer ring."""
-    return Cylinder(BOSS_R, SHOULDER_T) - Cylinder(2.65, SHOULDER_T)
-
-
-def friction_pad(p: Params) -> Shape:
-    """Pressed against the sector by a screw, to hold the telescope when the power is off."""
-    return Cylinder(PAD_R, PAD_T)
+    """Between a 685 bearing's inner ring and the screw's head. A washer would rub on the outer
+    ring."""
+    return Cylinder(BOSS_R, SPACER_T) - Cylinder(2.65, SPACER_T)
 
 
 _SERVO = ("servo_len", "servo_width", "servo_flange_len", "servo_flange_to_horn",
           "servo_axis_offset", "servo_hole_pitch_len", "servo_hole_pitch_width",
           "servo_horn_od")
-_ARM = {"685": 2, "M5 nut": 2, "M5x20": 1, "M6x20": 2, "M6 nut": 2, "M4x30": 2}
+_ARM = {"685": 1, "M6x20": 2, "M6 nut": 2, "M4x30": 2}
 
 register(PrintedPart("arm_left", arm_left, ("servo_flange_to_horn", "b685_od", "b685_w"), _ARM,
                      (-90, 0, 0)))
 register(PrintedPart("arm_right", arm_right, _SERVO + (
     "insert_m3_od", "insert_m3_len", "switch_len", "switch_width", "switch_hole_pitch",
     "switch_hole_from_top", "switch_trip", "b685_od", "b685_w"),
-    _ARM | {"M3x20 socket": 4, "M3 nut": 4, "M3 washer": 4, "M2x12": 4, "M3 insert": 1,
-            "M3x16 socket": 1}, (90, 0, 0)))
+    _ARM | {"M3x10 socket": 4, "M3 insert": 4, "M3 washer": 4, "M2x12": 4}, (90, 0, 0)))
 register(PrintedPart("brace", brace, (), {"M4 nut": 4}, (0, 90, 0)))
-register(PrintedPart("sector", sector, (), {"M3x10": 4, "M5x20": 1}, (-90, 0, 0)))
-register(PrintedPart("axle_spacer", axle_spacer, (), {}, (90, 0, 0)))
-register(PrintedPart("bearing_spacer", bearing_spacer, (), quantity=4))
-register(PrintedPart("friction_pad", friction_pad, (), material="TPU"))
+register(PrintedPart("sector", sector, (), {"M3x10": 4}, (-90, 0, 0)))
+register(PrintedPart("bearing_spacer", bearing_spacer, (), quantity=3))

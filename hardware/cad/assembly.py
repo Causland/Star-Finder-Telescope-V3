@@ -9,7 +9,7 @@ from build123d import BoundBox, Box, Location, Pos, Rot, Shape, Vector
 
 import gears
 import vendor
-from details import details, frames
+from details import frames
 from params import (AXLE_Z, EL_CONTACT, IMU_TOP, IMU_X, PLATE_TOP, SETBACK, Params,
                     tube_ends)
 from parts import fork, tray, tube_group, turntable
@@ -24,11 +24,10 @@ ALLOWED = {
     frozenset(pair) for pair in [
         ("sector", "elevation pinion"), ("azimuth_ring", "azimuth pinion"),
         ("azimuth_ring", "rollers"),
-        # Closer than the usual gap by design; tests/test_fork.py checks them.
-        ("sector", "arm_right"), ("stop pin", "arm_right"), ("axle_spacer", "arm_left"),
+        # Closer than the usual gap by design; test_fork.py and test_turntable.py check them.
+        ("sector", "arm_right"), ("cradle", "arm_left"),
+        ("turntable", "center_post"),
         ("ring_rear", "switch low"), ("cap", "switch low"),
-        # The pin is a screw through these.
-        ("stop pin", "sector"),
     ]
 }
 
@@ -45,7 +44,7 @@ class Placed:
 TELESCOPE = {"tube", "front", "focuser", "knob", "drawtube", "eyepiece", "camera"}
 
 # Parts that slide along the rail together with the tube.
-SLIDING = {"ring_front", "ring_rear", "cap_imu", "cap", "switch_rail", "rail"}
+SLIDING = {"ring_front", "ring_rear", "cap_imu", "cap", "rail"}
 
 
 _built: dict[tuple, dict[str, tuple[Group, Shape]]] = {}
@@ -61,7 +60,6 @@ def _parts(p: Params) -> dict[str, tuple[Group, Shape]]:
 
 def _build_parts(p: Params) -> dict[str, tuple[Group, Shape]]:
     tube = {name: ("tube", getattr(tube_group, name)(p)) for name in (*sorted(SLIDING), "cradle")}
-    tube["axle_spacer"] = ("tube", fork.axle_spacer(p))
     axle = Pos(-SETBACK, 0, AXLE_Z)
     turning = {name: ("turntable", axle * shape) for name, shape in fork.switches(p).items()}
     for name in ("arm_left", "arm_right", "brace"):
@@ -126,8 +124,6 @@ def build(p: Params, az: float = 0, el: float = 0, slide: float = 0, focus: floa
 
     sector = fork.sector(p, detail)
     add("sector", "tube", tilt * sector, sector.volume * PETG)
-    pin = details(p)["stop pin"]
-    add("stop pin", "tube", tilt * pin.place * pin.shape, 3)
     # The elevation wheel lies in the x-z plane with its z axis toward -y.
     wheel = Pos(-SETBACK, gears.SECTOR_Y, AXLE_Z) * Rot(90, 0, 0)
     spot = pinion_spot(EL_CONTACT, gears.C_EL, el, internal=False)
@@ -148,7 +144,6 @@ def build(p: Params, az: float = 0, el: float = 0, slide: float = 0, focus: floa
 
     add("esp32", "turntable", tray.esp32_place(p) * vendor.esp32(p), p.mass_esp32)
     add("battery", "turntable", tray.battery_place(p) * vendor.battery(p), p.mass_battery)
-    add("ballast", "turntable", tray.ballast(p), p.mass_ballast)
     add("stand pipe", "fixed", Pos(0, 0, turntable.pipe_stop(p)) * vendor.stand_pipe(p), 0)
     return placed
 

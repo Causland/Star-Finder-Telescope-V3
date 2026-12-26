@@ -9,7 +9,7 @@ from registry import PrintedPart
 
 # Not drawn in the assembly: test prints, and small parts hidden inside others.
 NOT_DRAWN = {"coupon_ring", "coupon_collar", "coupon_holes", "coupon_gears", "pinion",
-             "tube_liner", "bearing_spacer", "center_spacer", "friction_pad"}
+             "bearing_spacer"}
 
 
 def test_totals_count_every_copy():
