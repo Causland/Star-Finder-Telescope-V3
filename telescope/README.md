@@ -263,7 +263,8 @@ fresh temporary directory with its own settings file, on free ports, and drives 
 `link_client.py`: config round trip across a restart, booting on defaults from a missing or
 corrupt settings file, out-of-bounds `ConfigSet`, manual go-to measured on the truth channel,
 link drop and silence during a manual move and during a trajectory, elevation stopping at the
-horizon limit while azimuth continues, a focus jog into its limit switch, no GPS fix, and the
+horizon limit while azimuth continues, an unbalanced tube sinking to its low stop in Hold,
+elevation stopping at its high switch, a focus jog into its limit switch, no GPS fix, and the
 feedback-loss and stuck-limit-switch faults (injected on the simulator's stdin or as scenario
 events) and clearing them. Checks that need other hardware write their own scenario file. It
 prints `ok:` or `FAIL:` lines and exits 1 if any check fails. It needs the same Python packages

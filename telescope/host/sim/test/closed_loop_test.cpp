@@ -16,7 +16,9 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <numbers>
@@ -85,6 +87,12 @@ private:
 class ClosedLoopTest : public ::testing::Test
 {
 protected:
+  /// @param[in] mount the mount the loop runs on.
+  explicit ClosedLoopTest(const sim::MountParams_t& mount = sim::defaultScenario().mount)
+      : m_mount{mount}
+  {
+  }
+
   /// Submit an intent, which must be queued.
   ///
   /// @param[in] body the intent.
@@ -169,7 +177,7 @@ protected:
   }
 
   SteppedTime m_time;                                                 ///< Simulated telescope time.
-  sim::Mount m_mount{sim::defaultScenario().mount};                   ///< The simulated mount.
+  sim::Mount m_mount;                                                 ///< The simulated mount.
   sim::SimPwmOutput m_azPwm{m_mount, m_time, core::AxisId::AZ};       ///< Az servo.
   sim::SimPwmOutput m_elPwm{m_mount, m_time, core::AxisId::EL};       ///< El servo.
   sim::SimPwmOutput m_focusPwm{m_mount, m_time, core::AxisId::FOCUS}; ///< Focus servo.
@@ -252,6 +260,98 @@ TEST_F(ClosedLoopTest, AStuckSwitchFaults)
   EXPECT_EQ(m_loop.snapshot().supervisor.faultReason,
             (core::FaultReason_t{.kind = core::FaultKind::LIMIT_SWITCH_STUCK,
                                  .axis = core::AxisId::FOCUS}));
+}
+
+/// @return the default mount with loose elevation gears and a tube that sinks at 2°/s whenever its
+///         servo is not being turned, even with the center pulse.
+sim::MountParams_t saggingMount()
+{
+  sim::MountParams_t params{sim::defaultScenario().mount};
+  sim::AxisParams_t& el{params.axes.at(core::EL)};
+  el.gearLoad = sim::GearLoad::LOW;
+  el.sagDps = 2.0;
+  el.centerHolds = false;
+  el.backlashDeg = 0.3;
+  return params;
+}
+
+/// A control loop on a mount whose tube is not balanced.
+class SaggingLoopTest : public ClosedLoopTest
+{
+protected:
+  SaggingLoopTest() : ClosedLoopTest{saggingMount()} {}
+
+  /// @return the elevation as the firmware measures it, after the last tick.
+  [[nodiscard]] core::AxisSnapshot_t elevation() const
+  {
+    return m_loop.snapshot().axes.at(core::EL);
+  }
+};
+
+TEST_F(SaggingLoopTest, InHoldTheTubeSagsAndTheMeasuredAngleFollows)
+{
+  tickFor(TICK_US);
+  const core::AxisSnapshot_t before{elevation()};
+  const double trueBeforeDeg{trueDeg(core::AxisId::EL)};
+
+  tickFor(5 * SECOND_US);
+
+  const core::AxisSnapshot_t after{elevation()};
+  const double trueChangeDeg{trueDeg(core::AxisId::EL) - trueBeforeDeg};
+  EXPECT_LE(trueChangeDeg, -9.0);
+  EXPECT_GE(trueChangeDeg, -11.0);
+  EXPECT_NEAR(after.angleDeg - before.angleDeg, trueChangeDeg, 0.2);
+  EXPECT_EQ(after.outputUs, std::nullopt);
+  EXPECT_EQ(mode(), core::Mode::HOLD);
+  EXPECT_EQ(m_loop.snapshot().supervisor.faultReason, std::nullopt);
+  EXPECT_EQ(after.epoch, before.epoch);
+}
+
+TEST_F(SaggingLoopTest, TrackingCatchesTheSaggingTube)
+{
+  constexpr std::size_t POINT_COUNT{13};
+  tickFor(TICK_US);
+  core::TrajectoryAppendIntent_t append{.id = 1, .points = {}, .count = POINT_COUNT};
+  for (std::size_t i{}; i < POINT_COUNT; ++i)
+  {
+    append.points.at(i) = {
+        .tUs = m_time.nowUs() + ((i + 1) * SECOND_US), .azDeg = 0.0, .elDeg = 0.0};
+  }
+  submit(append);
+  submit(core::StartTrajectoryIntent_t{});
+  tickFor(2 * SECOND_US);
+
+  double largestErrorDeg{};
+  bool alwaysTracking{true};
+  (void)tickUntil(
+      [&]
+      {
+        const core::AxisSnapshot_t el{elevation()};
+        alwaysTracking = alwaysTracking && mode() == core::Mode::TRAJECTORY && el.setpointDeg;
+        largestErrorDeg =
+            std::max(largestErrorDeg, std::abs(el.angleDeg - el.setpointDeg.value_or(0.0)));
+        return false;
+      },
+      9 * SECOND_US);
+
+  RecordProperty("largest_error_deg", std::to_string(largestErrorDeg));
+  EXPECT_TRUE(alwaysTracking);
+  EXPECT_LE(largestErrorDeg, 0.6);
+  // The tube did sink and was caught: a balanced tube never leaves the setpoint this far.
+  EXPECT_GE(largestErrorDeg, 0.3);
+}
+
+TEST_F(SaggingLoopTest, ASettledGoToLetsTheTubeSag)
+{
+  tickFor(SECOND_US / 2);
+  submit(core::ManualMoveIntent_t{.target = core::AzEl_t{.azDeg = 0.0, .elDeg = 10.0}});
+  ASSERT_TRUE(tickUntil([this] { return !m_loop.snapshot().manual.has_value(); }, 30 * SECOND_US));
+  const double settledDeg{trueDeg(core::AxisId::EL)};
+
+  tickFor(3 * SECOND_US);
+
+  EXPECT_LE(trueDeg(core::AxisId::EL), settledDeg - 4.0);
+  EXPECT_EQ(mode(), core::Mode::MANUAL);
 }
 
 } // namespace

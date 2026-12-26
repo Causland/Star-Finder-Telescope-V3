@@ -656,6 +656,66 @@ def check_horizon_limit(ctx):
     link.close()
 
 
+def check_sag_in_hold(ctx):
+    # An unbalanced tube sinks whenever the elevation servo is off, as it is in Hold: past the
+    # horizon limit, which has no output to stop, and down to the hard stop (-10°).
+    start_el, stop_el = 20.0, -10.0
+    sim = ctx.start(f"[el]\nstart_deg = {start_el:g}\ngear_load = low\nsag_dps = 10\n")
+    link = sim.connect()
+    wait_for(ctx, link, "the tube to sink to its low stop",
+             lambda: (t := ctx.truth.latest()) and t["el"]["at_low_stop"], 5)
+    idle(ctx, link, 0.5)
+    el = truth(ctx, link)["el"]
+    message = telemetry(ctx, link)
+    print(f"    true elevation sank from {start_el:g}° to {el['axis_deg']:.2f}°")
+    lc.expect(abs(el["axis_deg"] - stop_el) < 0.05 and el["low_switch"],
+              f"the tube rests on its low stop at {stop_el:g}°, the low switch pressed")
+    mode = mode_name(ctx, message)
+    lc.expect(mode == "MODE_HOLD" and not message.HasField("fault"),
+              f"no fault: the mode stays HOLD (got {mode}; logged {sim.modes()})")
+    lc.expect(message.horizon_limited, "telemetry reports horizon_limited")
+    lc.expect(message.el.limit_low, "telemetry reports the elevation low limit")
+    lc.expect(el["pulse_us"] is None and not message.el.HasField("output_pulse_us"),
+              "the el servo is unpowered")
+    # Angles count from boot, where the tube was at start_el: they still agree.
+    error = message.el.angle_deg + start_el - el["axis_deg"]
+    lc.expect(abs(error) <= 0.5, f"the measured elevation followed the tube (off by {error:+.2f}°)")
+    lc.expect_accepted(manual_move(ctx, link, rate=(0.0, 10.0)),
+                       "ManualMove rate az=0 el=+10 °/s", ctx.pb)
+    up = wait_for(ctx, link, "true elevation to rise above 0°",
+                  lambda: (t := ctx.truth.latest()) and t["el"]["axis_deg"] > 0.0 and t, 3)
+    lc.expect(not up["el"]["low_switch"], "elevation drives up off its stop again")
+    link.close()
+
+
+def check_elevation_high_switch(ctx):
+    # Elevation starts 7° below its high switch (82°, hard stop at 85°).
+    sim = ctx.start("[el]\nstart_deg = 75\n")
+    link = sim.connect()
+    truth(ctx, link)
+    lc.expect_accepted(manual_move(ctx, link, rate=(0.0, 10.0)),
+                       "ManualMove rate az=0 el=+10 °/s", ctx.pb)
+    wait_for(ctx, link, "the elevation high switch",
+             lambda: (t := ctx.truth.latest()) and t["el"]["high_switch"], 5)
+    idle(ctx, link, 1)
+    true = truth(ctx, link)
+    el = true["el"]
+    message = telemetry(ctx, link)
+    print(f"    true elevation stopped at {el['axis_deg']:.2f}° (switch at 82°, stop at 85°)")
+    lc.expect(stopped(true, ("el",)), "elevation is stopped at the switch")
+    lc.expect(82.0 <= el["axis_deg"] <= 84.0 and not el["at_high_stop"],
+              f"elevation stops between its switch and its hard stop ({el['axis_deg']:.2f}°)")
+    mode = mode_name(ctx, message)
+    lc.expect(mode == "MODE_MANUAL", f"no fault: the mode stays MANUAL (got {mode})")
+    lc.expect(message.el.limit_high, "telemetry reports the elevation high limit")
+    lc.expect_accepted(manual_move(ctx, link, rate=(0.0, -10.0)),
+                       "ManualMove rate az=0 el=-10 °/s", ctx.pb)
+    down = wait_for(ctx, link, "the elevation high switch to release",
+                    lambda: (t := ctx.truth.latest()) and not t["el"]["high_switch"] and t, 3)
+    lc.expect(down["el"]["axis_deg"] < 82.0, "elevation moves down off the switch")
+    link.close()
+
+
 def check_focus_limit_switch(ctx):
     # Focus starts 20° above its low switch (-190°, hard stop at -200°).
     sim = ctx.start("[focus]\nstart_deg = -170\n")
@@ -825,6 +885,8 @@ CHECKS = {
     "link-silence-manual": check_link_silence_manual,
     "link-drop-trajectory": check_link_drop_trajectory,
     "horizon-limit": check_horizon_limit,
+    "sag-in-hold": check_sag_in_hold,
+    "elevation-high-switch": check_elevation_high_switch,
     "focus-limit-switch": check_focus_limit_switch,
     "no-gps-fix": check_no_gps_fix,
     "feedback-loss-fault": check_feedback_loss_fault,
