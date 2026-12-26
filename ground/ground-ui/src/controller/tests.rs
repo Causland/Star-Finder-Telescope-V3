@@ -2536,7 +2536,7 @@ mod reconnect {
         let (snapshot, _) = watch::channel(Arc::default());
         let mut controller = Controller::new(config(), snapshot, Arc::default());
         let (samples, receiver) = broadcast::channel(4);
-        controller.samples = Some(receiver);
+        controller.link.samples = Some(receiver);
         for n in 1..=10u64 {
             samples
                 .send(ReceivedTelemetry {
@@ -2545,7 +2545,7 @@ mod reconnect {
                 })
                 .unwrap();
         }
-        let arrived = next_items(&mut controller.samples).await;
+        let arrived = next_items(&mut controller.link.samples).await;
         controller.samples_arrived(arrived);
         assert_eq!(controller.counters.telemetry_lagged, 6);
         assert_eq!(controller.store.len(), 4);
@@ -3405,8 +3405,16 @@ mod logs {
         });
         controller.log(LogKind::Info, "first");
         controller.log(LogKind::Warning, "second");
-        controller.push_telescope(received("E (5) event: fault raised", false));
-        let before: Vec<String> = controller.log.iter().map(log_file_line).collect();
+        controller.history.push(LogEntry::telescope(&received(
+            "E (5) event: fault raised",
+            false,
+        )));
+        let before: Vec<String> = controller
+            .history
+            .view()
+            .iter()
+            .map(log_file_line)
+            .collect();
         controller.save_log();
         let files = saved_files(&dir);
         assert_eq!(files.len(), 1, "{files:?}");
@@ -3421,7 +3429,7 @@ mod logs {
         assert_eq!(text.lines().collect::<Vec<_>>(), before);
         assert!(text.contains(" app info first"));
         assert!(text.contains(" telescope E E (5) event: fault raised"));
-        let last = controller.log.back().unwrap();
+        let last = controller.history.view().last().cloned().unwrap();
         assert!(last.text.contains(files[0].to_str().unwrap()), "{last:?}");
         assert_eq!(last.kind, LogKind::Info);
     }
@@ -3439,7 +3447,7 @@ mod logs {
         });
         controller.log(LogKind::Info, "first");
         controller.save_log();
-        let last = controller.log.back().unwrap();
+        let last = controller.history.view().last().cloned().unwrap();
         assert_eq!(last.kind, LogKind::Warning, "{last:?}");
         assert!(last.text.contains("cannot save the log"), "{last:?}");
         assert!(!dir.exists());
@@ -3452,7 +3460,7 @@ mod logs {
             ..config()
         });
         controller.save_log();
-        let last = controller.log.back().unwrap();
+        let last = controller.history.view().last().cloned().unwrap();
         assert_eq!(last.kind, LogKind::Warning);
         assert!(last.text.contains("cannot save the log"));
     }

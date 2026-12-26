@@ -6,7 +6,6 @@
 //! has not finished yet still finds the tracker that start leaves there.
 
 use super::jog::Prelude;
-use super::series::{PathSegment, build_series, trim_segments};
 use super::{Controller, FinishGuard, LogKind, Motion};
 use ephemeris::Target;
 use ground_core::pointing::SkyPath;
@@ -315,7 +314,7 @@ impl Controller {
         path: Arc<dyn Path>,
         sky: Option<(Target, SkyPath)>,
     ) {
-        let (Some(session), Some(estimate)) = (self.session.clone(), self.time_sync) else {
+        let (Some(session), Some(estimate)) = (self.link.session.clone(), self.time_sync) else {
             return;
         };
         self.track_ids += 1;
@@ -339,7 +338,7 @@ impl Controller {
             waited: false,
             restarted: false,
         });
-        self.series_dirty = true;
+        self.plots.changed();
         let slot = self.tracker.clone();
         let events = self.events.clone();
         self.spawn_motion(false, move |generation| {
@@ -367,7 +366,7 @@ impl Controller {
             return;
         };
         let (id, followed) = (track.id, track.followed.clone());
-        let Some(session) = self.session.clone() else {
+        let Some(session) = self.link.session.clone() else {
             return;
         };
         self.log(
@@ -430,7 +429,7 @@ impl Controller {
                     track.status = Some(status);
                     let path = track.followed.lock().unwrap().base.clone();
                     let since_us = track.since_us;
-                    self.open_segment(path, since_us);
+                    self.plots.open_segment(path, since_us);
                 }
                 self.log(
                     LogKind::Info,
@@ -499,7 +498,7 @@ impl Controller {
     /// move of this app, that move may still drive the mount: stop it.
     fn track_start_ended(&mut self, generation: u64) {
         let was_moving = self.track.take().is_some_and(|track| track.was_moving);
-        self.series_dirty = true;
+        self.plots.changed();
         if was_moving && generation == self.motion_generation {
             self.stop();
         }
@@ -556,12 +555,12 @@ impl Controller {
         let target = self.track.as_ref().and_then(|track| track.target);
         self.log(kind, track_end_text(&end, target));
         let now_us = self.telescope_now_us();
-        self.close_segment(now_us);
+        self.plots.close_segment(now_us);
         self.last_track_end = Some(end);
         self.track = None;
         drop(take(&self.tracker));
         self.jog.forget_target();
-        self.series_dirty = true;
+        self.plots.changed();
     }
 
     /// Track `id`, if it is still the current one, follows another path: a new plot segment
@@ -571,19 +570,8 @@ impl Controller {
             return;
         }
         let at_us = replaced.at_us.unwrap_or_else(|| self.telescope_now_us());
-        self.close_segment(at_us);
-        self.open_segment(replaced.path.0, at_us);
-    }
-
-    /// Plots `path` from telescope time `since_us` on.
-    fn open_segment(&mut self, path: Arc<dyn Path>, since_us: u64) {
-        self.segments.push(PathSegment {
-            path,
-            since_us,
-            until_us: None,
-        });
-        self.path_values.changed_from(since_us);
-        self.series_dirty = true;
+        self.plots.close_segment(at_us);
+        self.plots.open_segment(replaced.path.0, at_us);
     }
 
     /// The telescope clock now, by time sync, else the newest telemetry's time.
@@ -591,15 +579,6 @@ impl Controller {
         let now = self.time_sync.map(|e| e.to_telescope_us(SystemTime::now()));
         now.or_else(|| self.store.latest().map(|t| t.telescope_time_us))
             .unwrap_or(u64::MAX)
-    }
-
-    /// Ends the open path segment, if any, at `at_us`.
-    fn close_segment(&mut self, at_us: u64) {
-        if let Some(open) = self.segments.last_mut().filter(|s| s.until_us.is_none()) {
-            let until_us = at_us.max(open.since_us);
-            open.until_us = Some(until_us);
-            self.path_values.changed_from(until_us);
-        }
     }
 
     /// A stop or a move is about to take the tracker: no more nudges.
@@ -620,7 +599,7 @@ impl Controller {
         let Some(track) = self.track.take() else {
             return;
         };
-        self.series_dirty = true;
+        self.plots.changed();
         let Some(status) = track.status else {
             return;
         };
@@ -639,23 +618,8 @@ impl Controller {
         drop(take(&self.tracker));
         if self.track.as_ref().is_some_and(|t| t.status.is_none()) {
             self.track = None;
-            self.series_dirty = true;
+            self.plots.changed();
         }
-    }
-
-    /// Rebuilds the plot series if telemetry or the path changed.
-    pub(super) fn refresh_series(&mut self) {
-        if !self.series_dirty {
-            return;
-        }
-        self.series_dirty = false;
-        // Segments that ended before the oldest sample have left the window.
-        if let Some(oldest_us) = self.store.samples().next().map(|t| t.telescope_time_us) {
-            trim_segments(&mut self.segments, oldest_us);
-        }
-        self.path_values
-            .update(&self.store, self.time_sync.as_ref(), &self.segments);
-        self.series = Arc::new(build_series(&self.store, &self.path_values));
     }
 }
 

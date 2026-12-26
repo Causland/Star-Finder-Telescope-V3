@@ -345,7 +345,7 @@ impl Controller {
     /// The target table, from the latest telemetry's fix; empty without one or without a
     /// session.
     pub(super) fn refresh_targets(&mut self) {
-        let live = self.session.is_some();
+        let live = self.link.session.is_some();
         let fix = live
             .then(|| self.telemetry.as_ref().and_then(|telemetry| telemetry.gps))
             .flatten();
@@ -392,7 +392,7 @@ impl Controller {
             self.log(LogKind::Warning, "orient: no GPS fix");
             return;
         }
-        let Some(session) = self.session.clone() else {
+        let Some(session) = self.link.session.clone() else {
             return;
         };
         self.pointing.orient_ids += 1;
@@ -677,7 +677,7 @@ impl Controller {
         reset_nudges: bool,
         what: &'static str,
     ) {
-        let Some(session) = self.session.clone() else {
+        let Some(session) = self.link.session.clone() else {
             return;
         };
         let slot = self.tracker.clone();

@@ -168,7 +168,7 @@ impl Controller {
             task.handle.abort();
         }
         self.motion_generation += 1;
-        self.stop_unconfirmed = None;
+        self.stop.unconfirmed = None;
     }
 
     /// Sends a manual move after whatever must happen before it: stopping this app's track,
@@ -176,7 +176,7 @@ impl Controller {
     /// retried (only a rate jog meets an unconfirmed one: the interlocks refuse the
     /// rest).
     fn send_move(&mut self, kind: MoveKind, r#move: Move) {
-        let Some(session) = self.session.clone() else {
+        let Some(session) = self.link.session.clone() else {
             return;
         };
         let mode = self.telemetry.as_ref().map(|telemetry| telemetry.mode());
@@ -194,7 +194,7 @@ impl Controller {
             Move::GoTo(az, el) => format!("{}: az {az:.3} el {el:.3} °", kind.name()),
         };
         self.log(LogKind::Command, text);
-        if self.stop_unconfirmed.take().is_some() {
+        if self.stop.unconfirmed.take().is_some() {
             self.log(
                 LogKind::Info,
                 "the unconfirmed stop is replaced by this move",

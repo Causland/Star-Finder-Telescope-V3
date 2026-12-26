@@ -234,7 +234,8 @@ impl Controller {
             live_view_on: state.live_view_on,
             latest_frame: state.latest_frame.clone(),
             stats: self
-                .session_state
+                .link
+                .state
                 .as_ref()
                 .map(|session| session.borrow().live_view)
                 .unwrap_or_default(),
@@ -326,7 +327,7 @@ impl Controller {
     /// Starts the next camera request, if one is due and none is in flight: settings, then
     /// live view, then a photo, so a photo has the settings chosen before it.
     pub(super) fn camera_send(&mut self) {
-        let Some(session) = self.session.clone() else {
+        let Some(session) = self.link.session.clone() else {
             return;
         };
         if self.camera.in_flight {
@@ -455,7 +456,7 @@ impl Controller {
         if self.camera.photo == PhotoStatus::Taking {
             return self.log(LogKind::Warning, "photo: one is already being taken");
         }
-        if self.session.is_none() {
+        if self.link.session.is_none() {
             return self.camera_photo_failed("not connected");
         }
         if self.camera.dir.is_none() {
@@ -468,7 +469,7 @@ impl Controller {
     }
 
     fn camera_start_photo(&mut self, session: Session) {
-        let (Some(telescope), Some(dir)) = (self.telescope, self.camera.dir.clone()) else {
+        let (Some(telescope), Some(dir)) = (self.link.telescope, self.camera.dir.clone()) else {
             return self.camera_photo_failed("no folder to save in");
         };
         let utc = SystemTime::now();

@@ -93,9 +93,9 @@ impl Controller {
     /// Stop is never asked about: it waits for the link.
     pub(super) fn allowed(&mut self, command: Motion, what: &str) -> bool {
         let interlocks = Interlocks {
-            link: link_refusal(&self.connection),
+            link: link_refusal(&self.link.view),
             jog_held: !self.jog.view.held.is_empty(),
-            stop_unconfirmed: self.stop_unconfirmed.is_some(),
+            stop_unconfirmed: self.stop.unconfirmed.is_some(),
             orienting: self.pointing_orienting(),
             track_running: self.own_track(),
         };

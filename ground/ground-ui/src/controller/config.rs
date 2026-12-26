@@ -169,7 +169,7 @@ impl Controller {
             );
             return None;
         }
-        let session = self.session.clone();
+        let session = self.link.session.clone();
         if session.is_none() {
             self.log(LogKind::Warning, format!("config {what}: not connected"));
         }
@@ -191,7 +191,7 @@ impl Controller {
     }
 
     fn config_load(&mut self) {
-        let Some(session) = self.session.clone() else {
+        let Some(session) = self.link.session.clone() else {
             return;
         };
         self.config_spawn(ConfigOp::Load, async move {

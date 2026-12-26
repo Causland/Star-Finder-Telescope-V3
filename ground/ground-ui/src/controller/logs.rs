@@ -4,6 +4,8 @@
 use super::{Arrived, Controller, LogEntry, LogKind};
 use crate::times::{iso8601, stamped_name};
 use ground_core::session::ReceivedLogLine;
+use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::ops::Deref;
 use std::path::PathBuf;
@@ -98,6 +100,50 @@ impl From<Vec<LogEntry>> for LogView {
     }
 }
 
+/// The log entries kept, up to a number of them.
+pub(super) struct LogHistory {
+    /// Oldest first.
+    entries: VecDeque<LogEntry>,
+    capacity: usize,
+    /// Entries dropped from the front for lack of space.
+    discarded: u64,
+    /// `entries` as the snapshots share them; `None` once they changed.
+    shared: RefCell<Option<Arc<[LogEntry]>>>,
+}
+
+impl LogHistory {
+    /// Keeps `capacity` entries, and at least one.
+    pub fn new(capacity: usize) -> Self {
+        LogHistory {
+            entries: VecDeque::new(),
+            capacity: capacity.max(1),
+            discarded: 0,
+            shared: RefCell::default(),
+        }
+    }
+
+    pub fn push(&mut self, entry: LogEntry) {
+        while self.entries.len() >= self.capacity {
+            self.entries.pop_front();
+            self.discarded += 1;
+        }
+        self.entries.push_back(entry);
+        *self.shared.get_mut() = None;
+    }
+
+    /// The history as the snapshot shows it; rebuilt only after it changed.
+    pub fn view(&self) -> LogView {
+        let mut shared = self.shared.borrow_mut();
+        let entries = shared
+            .get_or_insert_with(|| self.entries.iter().cloned().collect())
+            .clone();
+        LogView {
+            entries,
+            discarded: self.discarded,
+        }
+    }
+}
+
 /// One line of a saved log: `{ISO 8601 UTC, ms} {app|telescope} {kind or level} {text}`.
 pub fn log_file_line(entry: &LogEntry) -> String {
     let (source, kind) = match entry.kind {
@@ -159,7 +205,7 @@ pub(super) fn unix_data_dir(xdg: Option<OsString>, home: Option<OsString>) -> Op
 impl Controller {
     pub(super) fn logs_arrived(&mut self, arrived: Arrived<ReceivedLogLine>) {
         if arrived.closed {
-            self.logs = None;
+            self.link.logs = None;
         }
         if arrived.lagged > 0 {
             self.log(
@@ -168,23 +214,7 @@ impl Controller {
             );
         }
         for line in arrived.items {
-            self.push_telescope(line);
-        }
-    }
-
-    pub(super) fn push_telescope(&mut self, line: ReceivedLogLine) {
-        self.push_entry(LogEntry::telescope(&line));
-    }
-
-    /// The history as the snapshot shows it; rebuilt only after it changed.
-    pub(super) fn log_view(&self) -> LogView {
-        let mut shared = self.log_shared.borrow_mut();
-        let entries = shared
-            .get_or_insert_with(|| self.log.iter().cloned().collect())
-            .clone();
-        LogView {
-            entries,
-            discarded: self.log_discarded,
+            self.history.push(LogEntry::telescope(&line));
         }
     }
 
@@ -204,7 +234,7 @@ impl Controller {
     fn write_log(&self, dir: &std::path::Path) -> Result<PathBuf, String> {
         let path = dir.join(file_name(SystemTime::now()));
         let mut text = String::new();
-        for entry in &self.log {
+        for entry in &self.history.entries {
             text.push_str(&log_file_line(entry));
             text.push('\n');
         }

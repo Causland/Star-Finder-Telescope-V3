@@ -190,6 +190,72 @@ pub(crate) fn build_series(store: &TelemetryStore, path: &PathValues) -> PlotSer
     series
 }
 
+/// The plots' series, and the paths followed that they show beside the telemetry history.
+#[derive(Default)]
+pub(super) struct Plots {
+    series: Arc<PlotSeries>,
+    /// The paths followed over the telemetry history, oldest first; kept after a track
+    /// ends until they leave the window.
+    segments: Vec<PathSegment>,
+    /// `segments` evaluated at the telemetry history's samples.
+    values: PathValues,
+    /// Telemetry or the path changed since the series were built.
+    dirty: bool,
+}
+
+impl Plots {
+    /// The series as last built.
+    pub fn series(&self) -> Arc<PlotSeries> {
+        self.series.clone()
+    }
+
+    /// Telemetry or the track changed: the next `refresh` builds the series again.
+    pub fn changed(&mut self) {
+        self.dirty = true;
+    }
+
+    /// Forgets the paths followed, for a new session's history.
+    pub fn clear(&mut self) {
+        self.segments.clear();
+        self.values.changed_from(0);
+        self.dirty = true;
+    }
+
+    /// Plots `path` from telescope time `since_us` on.
+    pub fn open_segment(&mut self, path: Arc<dyn Path>, since_us: u64) {
+        self.segments.push(PathSegment {
+            path,
+            since_us,
+            until_us: None,
+        });
+        self.values.changed_from(since_us);
+        self.dirty = true;
+    }
+
+    /// Ends the open path segment, if any, at `at_us`.
+    pub fn close_segment(&mut self, at_us: u64) {
+        if let Some(open) = self.segments.last_mut().filter(|s| s.until_us.is_none()) {
+            let until_us = at_us.max(open.since_us);
+            open.until_us = Some(until_us);
+            self.values.changed_from(until_us);
+        }
+    }
+
+    /// Builds the series again if telemetry or the path changed.
+    pub fn refresh(&mut self, store: &TelemetryStore, time_sync: Option<&TimeSyncEstimate>) {
+        if !self.dirty {
+            return;
+        }
+        self.dirty = false;
+        // Segments that ended before the oldest sample have left the window.
+        if let Some(oldest_us) = store.samples().next().map(|t| t.telescope_time_us) {
+            trim_segments(&mut self.segments, oldest_us);
+        }
+        self.values.update(store, time_sync, &self.segments);
+        self.series = Arc::new(build_series(store, &self.values));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

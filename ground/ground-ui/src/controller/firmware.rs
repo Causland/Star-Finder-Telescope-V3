@@ -111,7 +111,8 @@ impl Controller {
     }
 
     pub(super) fn firmware_update(&mut self) {
-        let (Some(session), Some(telescope)) = (self.session.clone(), self.telescope) else {
+        let (Some(session), Some(telescope)) = (self.link.session.clone(), self.link.telescope)
+        else {
             return self.firmware_refused("not connected");
         };
         if self.firmware.progress.is_some() && self.firmware_running() {

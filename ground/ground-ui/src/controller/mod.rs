@@ -21,7 +21,7 @@ use self::camera::{CameraEvent, CameraState, next_frame};
 pub use self::camera::{CameraLimits, CameraView, DecodedImage, PhotoStatus};
 use self::config::{ConfigEvent, ConfigState};
 pub use self::config::{ConfigFile, ConfigOp, ConfigView};
-use self::connection::StopEvent;
+use self::connection::{Link, StopEvent, StopState};
 use self::firmware::{FirmwareState, next_progress};
 pub use self::firmware::{FirmwareView, ImageSummary};
 pub use self::focus::{FocusDir, FocusView, StepSize};
@@ -29,12 +29,14 @@ use self::focus::{FocusEvent, FocusState};
 pub use self::interlock::{Interlocks, Motion, Refusal};
 use self::jog::Jog;
 pub use self::jog::JogView;
+use self::logs::LogHistory;
 #[cfg(all(test, not(any(windows, target_os = "macos"))))]
 use self::logs::unix_data_dir;
 pub use self::logs::{LogView, TelescopeLevel, config_dir, data_dir, log_dir, log_file_line};
 use self::motion::{MotionTask, MoveEvent};
 pub use self::pointing::{OrientationView, PointingView, TargetRow};
 use self::pointing::{Pointing, PointingEvent};
+use self::series::Plots;
 pub use self::series::{AxisSeries, PlotSeries};
 use self::track::{Track, TrackEvent, TrackerSlot};
 use crate::sim::SimProcess;
@@ -44,15 +46,11 @@ use ground_core::config_fields::Value;
 use ground_core::pointing::OrientConfig;
 #[cfg(test)]
 use ground_core::pointing::{AxisOffset, Oriented, PointingLimits};
-use ground_core::session::{
-    ReceivedLogLine, ReceivedTelemetry, Session, SessionError, SessionState,
-};
+use ground_core::session::{Session, SessionError, SessionState};
 use ground_core::telemetry_store::TelemetryStore;
 use ground_core::time_sync::TimeSyncEstimate;
 use ground_core::tracker::{TrackEnd, TrackerStatus};
 use starfinder_proto::Telemetry;
-use std::cell::RefCell;
-use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
@@ -381,20 +379,8 @@ struct Controller {
     snapshot: watch::Sender<Arc<Snapshot>>,
     repaint: Arc<Mutex<Option<Repaint>>>,
 
-    connection: ConnectionView,
-    /// The telescope address of the session, for `ConnectionView::Connected`.
-    telescope: Option<SocketAddr>,
-    /// The session's reconnects reported in the log so far.
-    reconnects_seen: u32,
-    /// When the session was last seen back after a drop.
-    reconnected_at: Option<SystemTime>,
-    session: Option<Session>,
-    session_state: Option<watch::Receiver<SessionState>>,
-    /// Every telemetry sample of the session, in order.
-    samples: Option<broadcast::Receiver<ReceivedTelemetry>>,
-    /// The telescope's log lines of the session.
-    logs: Option<broadcast::Receiver<ReceivedLogLine>>,
-    connecting: Option<JoinHandle<ConnectResult>>,
+    /// The session with the telescope, or getting one.
+    link: Link,
     /// The simulator this app started; killed when dropped.
     sim: Option<SimProcess>,
 
@@ -413,16 +399,11 @@ struct Controller {
     motion_generation: u64,
     events: MotionEvents,
     events_rx: mpsc::UnboundedReceiver<(u64, MotionEvent)>,
-    stop_unconfirmed: Option<String>,
+    /// The last stop, while it is not confirmed.
+    stop: StopState,
     /// A manual move of this app may be in effect: set when one is sent, cleared when a
     /// stop is accepted. Picks `ManualMove` stop while telemetry lags behind the move.
     manual_moved: bool,
-    /// The last stop could not be sent now and waits for the link: it stays unconfirmed until
-    /// telemetry from after the reconnect shows the telescope stopped.
-    stop_queued: bool,
-    /// The session's reconnects when that stop was asked for.
-    stop_reconnects: u32,
-
     jog: Jog,
     /// When the UI last sent an intent; any intent shows that it is alive.
     last_heartbeat: Instant,
@@ -431,19 +412,8 @@ struct Controller {
     telemetry: Option<Telemetry>,
     time_sync: Option<TimeSyncEstimate>,
     counters: Counters,
-    log: VecDeque<LogEntry>,
-    /// Entries dropped from the front of `log` for lack of space.
-    log_discarded: u64,
-    /// `log` as the snapshot shares it; `None` once it changed.
-    log_shared: RefCell<Option<Arc<[LogEntry]>>>,
-    series: Arc<PlotSeries>,
-    /// The paths followed over the telemetry history, oldest first; kept after a track
-    /// ends until they leave the window.
-    segments: Vec<series::PathSegment>,
-    /// `segments` evaluated at the telemetry history's samples.
-    path_values: series::PathValues,
-    /// Telemetry or the path changed since the series were built.
-    series_dirty: bool,
+    history: LogHistory,
+    plots: Plots,
 
     pointing: Pointing,
 
@@ -478,15 +448,11 @@ impl Controller {
         let (camera_events, camera_events_rx) = mpsc::unbounded_channel();
         Controller {
             store: TelemetryStore::new(config.history_window),
+            history: LogHistory::new(config.log_capacity),
             config,
             snapshot,
             repaint,
-            connection: ConnectionView::Disconnected,
-            session: None,
-            session_state: None,
-            samples: None,
-            logs: None,
-            connecting: None,
+            link: Link::default(),
             sim: None,
             tracker: TrackerSlot::default(),
             track: None,
@@ -496,25 +462,14 @@ impl Controller {
             motion_generation: 0,
             events,
             events_rx,
-            stop_unconfirmed: None,
+            stop: StopState::default(),
             manual_moved: false,
-            stop_queued: false,
-            stop_reconnects: 0,
-            telescope: None,
-            reconnects_seen: 0,
-            reconnected_at: None,
             jog: Jog::default(),
             last_heartbeat: Instant::now(),
             telemetry: None,
             time_sync: None,
             counters: Counters::default(),
-            log: VecDeque::new(),
-            log_discarded: 0,
-            log_shared: RefCell::default(),
-            series: Arc::default(),
-            segments: Vec::new(),
-            path_values: series::PathValues::default(),
-            series_dirty: false,
+            plots: Plots::default(),
             pointing: Pointing::default(),
             telescope_config: ConfigState::default(),
             config_events,
@@ -556,17 +511,17 @@ impl Controller {
                     // Every handle is gone: dropping the session closes it.
                     None => return,
                 },
-                result = join(&mut self.connecting), if self.connecting.is_some() => {
-                    self.connecting = None;
+                result = join(&mut self.link.connecting), if self.link.connecting.is_some() => {
+                    self.link.connecting = None;
                     self.connect_finished(result);
                 }
-                changed = changed(&mut self.session_state), if self.session_state.is_some() => {
+                changed = changed(&mut self.link.state), if self.link.state.is_some() => {
                     self.session_changed(changed);
                 }
-                arrived = next_items(&mut self.samples), if self.samples.is_some() => {
+                arrived = next_items(&mut self.link.samples), if self.link.samples.is_some() => {
                     self.samples_arrived(arrived);
                 }
-                arrived = next_items(&mut self.logs), if self.logs.is_some() => {
+                arrived = next_items(&mut self.link.logs), if self.link.logs.is_some() => {
                     self.logs_arrived(arrived);
                 }
                 Some((generation, event)) = self.events_rx.recv() => match event {
@@ -594,7 +549,7 @@ impl Controller {
                 }
                 () = watchdog, if jogging => self.watchdog_fired(),
             }
-            self.refresh_series();
+            self.plots.refresh(&self.store, self.time_sync.as_ref());
             self.publish();
         }
     }
@@ -663,18 +618,18 @@ impl Controller {
 
     fn publish(&self) {
         let snapshot = Snapshot {
-            connection: self.connection.clone(),
+            connection: self.link.view.clone(),
             sim_running: self.sim.is_some(),
             telemetry: self.telemetry.clone(),
             time_sync: self.time_sync,
             counters: self.counters,
             jog: self.jog.view.clone(),
-            stop_unconfirmed: self.stop_unconfirmed.clone(),
+            stop_unconfirmed: self.stop.unconfirmed.clone(),
             track: self.track.as_ref().map(Track::status),
             last_track_end: self.last_track_end.clone(),
-            series: self.series.clone(),
+            series: self.plots.series(),
             pointing: self.pointing.view(self.tracking_target()),
-            log: self.log_view(),
+            log: self.history.view(),
             config: self.telescope_config.view(),
             focus: self.focus_view(),
             firmware: self.firmware_view(),
@@ -688,20 +643,11 @@ impl Controller {
     }
 
     fn log(&mut self, kind: LogKind, text: impl Into<String>) {
-        self.push_entry(LogEntry {
+        self.history.push(LogEntry {
             at: SystemTime::now(),
             kind,
             text: text.into(),
         });
-    }
-
-    fn push_entry(&mut self, entry: LogEntry) {
-        while self.log.len() >= self.config.log_capacity.max(1) {
-            self.log.pop_front();
-            self.log_discarded += 1;
-        }
-        self.log.push_back(entry);
-        *self.log_shared.get_mut() = None;
     }
 }
 
