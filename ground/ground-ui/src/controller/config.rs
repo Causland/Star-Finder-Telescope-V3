@@ -291,7 +291,8 @@ impl Controller {
             if path.exists() && !overwrite {
                 return Err(format!("{name}.toml exists"));
             }
-            let text = config_file::export(&telescope, &iso8601(now))?;
+            let text = config_file::export(&telescope, &iso8601(now))
+                .map_err(|error| error.to_string())?;
             if let Some(dir) = path.parent() {
                 std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
             }
@@ -320,7 +321,7 @@ impl Controller {
             .and_then(|path| {
                 std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
             })
-            .and_then(|text| config_file::import(&text));
+            .and_then(|text| config_file::import(&text).map_err(|error| error.to_string()));
         let imported = match imported {
             Ok(imported) => imported,
             Err(error) => {

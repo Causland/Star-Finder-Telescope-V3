@@ -2,7 +2,7 @@
 //! update, streams the image over the OTA connection, and watches the session for the
 //! outcome (a reboot that comes back confirmed, or a failure reported in telemetry).
 
-use crate::session::{LinkState, Session, SessionError};
+use crate::session::{LinkState, Session, SessionError, refusal_text};
 use sha2::{Digest, Sha256};
 use starfinder_proto::{Mode, OtaBegin, OtaFailure, RejectReason, request, response};
 use std::net::SocketAddr;
@@ -113,20 +113,33 @@ pub enum OtaProgress {
 pub enum OtaError {
     #[error("the telescope must be in Hold to update")]
     NotInHold,
-    #[error("the telescope refused the update: {0:?}")]
-    Refused(RejectReason),
+    #[error("the telescope refused the update: {}", refusal_text(*reason, detail))]
+    Refused {
+        reason: RejectReason,
+        detail: String,
+    },
     #[error("cannot open the OTA connection: {0}")]
     Connect(String),
     #[error("sending the image failed: {0}")]
     Send(String),
-    #[error("the update failed on the telescope: {0:?}")]
+    #[error("{}", failure_text(*.0))]
     Telescope(OtaFailure),
-    #[error("the telescope did not report an outcome in time")]
+    #[error("the telescope reported no outcome in time")]
     Timeout,
-    #[error("the telescope rebooted into {running}, not the new image: it rolled back")]
+    #[error("rolled back: telescope still runs {running}")]
     RolledBack { running: String },
     #[error("{0}")]
     Session(SessionError),
+}
+
+/// What a failure reported by the telescope means; the telescope is back in Hold after any.
+fn failure_text(failure: OtaFailure) -> String {
+    match failure {
+        OtaFailure::Hash => "hash mismatch (telescope back in Hold)".into(),
+        OtaFailure::Timeout => "the telescope got no data in time (back in Hold)".into(),
+        OtaFailure::TooLong => "more bytes arrived than announced (telescope back in Hold)".into(),
+        other => format!("{other:?} failed on the telescope (back in Hold)"),
+    }
 }
 
 /// The outcome of a reboot that came back confirmed. The new image boots pending
@@ -153,7 +166,10 @@ impl Clone for OtaError {
     fn clone(&self) -> Self {
         match self {
             OtaError::NotInHold => OtaError::NotInHold,
-            OtaError::Refused(reason) => OtaError::Refused(*reason),
+            OtaError::Refused { reason, detail } => OtaError::Refused {
+                reason: *reason,
+                detail: detail.clone(),
+            },
             OtaError::Connect(text) => OtaError::Connect(text.clone()),
             OtaError::Send(text) => OtaError::Send(text.clone()),
             OtaError::Telescope(reason) => OtaError::Telescope(*reason),
@@ -171,7 +187,7 @@ impl Clone for OtaError {
 impl From<SessionError> for OtaError {
     fn from(error: SessionError) -> Self {
         match error {
-            SessionError::Rejected { reason, .. } => OtaError::Refused(reason),
+            SessionError::Rejected { reason, detail } => OtaError::Refused { reason, detail },
             other => OtaError::Session(other),
         }
     }

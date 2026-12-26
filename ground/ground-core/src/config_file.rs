@@ -12,6 +12,22 @@ use crate::config_fields::{Field, Kind, Value, field, fields};
 /// The file format version written to and required from `starfinder_config`.
 pub const FORMAT_VERSION: i64 = 1;
 
+/// Why a config cannot be written to a file or read from one.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ConfigFileError {
+    #[error("exported `{exported}`: {error}")]
+    ExportTime { exported: String, error: String },
+    /// A value TOML cannot hold.
+    #[error("{path}: {why}")]
+    Value { path: &'static str, why: String },
+    #[error("not valid TOML: {0}")]
+    Toml(String),
+    #[error("not a starfinder config file")]
+    NotAConfig,
+    #[error("config file is version {0}, this reader understands up to version {FORMAT_VERSION}")]
+    TooNew(i64),
+}
+
 /// What a file held: the values it set and one line per entry it could not use.
 #[derive(Debug, PartialEq)]
 pub struct Imported {
@@ -28,12 +44,13 @@ fn float_text(shown: String) -> String {
     }
 }
 
-fn toml_text(f: &Field, value: Value) -> Result<String, String> {
+fn toml_text(f: &Field, value: Value) -> Result<String, ConfigFileError> {
+    let error = |why: String| ConfigFileError::Value { path: f.path, why };
     let finite = |ok: bool, shown: String| {
         if ok {
             Ok(float_text(shown))
         } else {
-            Err(format!("{}: {shown} cannot be written to a file", f.path))
+            Err(error(format!("{shown} cannot be written to a file")))
         }
     };
     match value {
@@ -42,15 +59,15 @@ fn toml_text(f: &Field, value: Value) -> Result<String, String> {
         Value::U32(v) => Ok(v.to_string()),
         Value::U64(v) => i64::try_from(v)
             .map(|v| v.to_string())
-            .map_err(|_| format!("{}: {v} is too large for a TOML integer", f.path)),
+            .map_err(|_| error(format!("{v} is too large for a TOML integer"))),
         Value::Bool(v) => Ok(v.to_string()),
         Value::Enum(n) => match f.kind {
             Kind::Enum(names) => names
                 .iter()
                 .find(|(_, v)| *v == n)
                 .map(|(name, _)| format!("\"{name}\""))
-                .ok_or_else(|| format!("{}: {n} is not a known name", f.path)),
-            _ => Err(format!("{}: not an enum", f.path)),
+                .ok_or_else(|| error(format!("{n} is not a known name"))),
+            _ => Err(error("not an enum".into())),
         },
     }
 }
@@ -59,10 +76,16 @@ fn toml_text(f: &Field, value: Value) -> Result<String, String> {
 ///
 /// Fails when `exported` is not a datetime, or on a value TOML cannot hold (a `u64` above
 /// `i64::MAX`, NaN, infinity).
-pub fn export(config: &Config, exported: &str) -> Result<String, String> {
-    let exported: toml_edit::Datetime = exported
-        .parse()
-        .map_err(|e| format!("exported `{exported}`: {e}"))?;
+pub fn export(config: &Config, exported: &str) -> Result<String, ConfigFileError> {
+    let exported: toml_edit::Datetime =
+        exported
+            .parse()
+            .map_err(
+                |e: toml_edit::DatetimeParseError| ConfigFileError::ExportTime {
+                    exported: exported.into(),
+                    error: e.to_string(),
+                },
+            )?;
     let mut out = format!("starfinder_config = {FORMAT_VERSION}\nexported = {exported}\n");
     let mut group = "";
     for f in fields() {
@@ -164,16 +187,16 @@ fn visit(path: &str, item: &Item, out: &mut Imported) {
 
 /// Read the values a config file sets. Entries that do not fit the field table are listed in
 /// `skipped`; a file that is not a starfinder config, or is newer than this reader, is an error.
-pub fn import(text: &str) -> Result<Imported, String> {
-    let doc: DocumentMut = text.parse().map_err(|e| format!("not valid TOML: {e}"))?;
+pub fn import(text: &str) -> Result<Imported, ConfigFileError> {
+    let doc: DocumentMut = text
+        .parse()
+        .map_err(|e: toml_edit::TomlError| ConfigFileError::Toml(e.to_string()))?;
     let version = doc
         .get("starfinder_config")
         .and_then(Item::as_integer)
-        .ok_or("not a starfinder config file")?;
+        .ok_or(ConfigFileError::NotAConfig)?;
     if version > FORMAT_VERSION {
-        return Err(format!(
-            "config file is version {version}, this reader understands up to version {FORMAT_VERSION}"
-        ));
+        return Err(ConfigFileError::TooNew(version));
     }
     let mut out = Imported {
         values: BTreeMap::new(),
@@ -269,6 +292,7 @@ mod tests {
         assert!(
             export(&c, WHEN)
                 .unwrap_err()
+                .to_string()
                 .contains("az.feedback.stale_timeout_us")
         );
     }
@@ -318,9 +342,9 @@ mod tests {
     fn import_refuses_missing_or_newer_version_and_bad_syntax() {
         assert_eq!(
             import("[az.pid]\nkp = 0.8\n").unwrap_err(),
-            "not a starfinder config file"
+            ConfigFileError::NotAConfig
         );
-        let newer = import("starfinder_config = 2\n").unwrap_err();
+        let newer = import("starfinder_config = 2\n").unwrap_err().to_string();
         assert!(newer.contains('2') && newer.contains('1'));
         assert!(import("starfinder_config = 1\n[az\n").is_err());
     }

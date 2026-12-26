@@ -3,7 +3,7 @@
 //! with the session it was sent on; nudges pressed meanwhile add up into one pending nudge.
 //! Stop and Orient stop focus when a focus move may be active.
 
-use super::{Controller, LogKind};
+use super::{Controller, LogKind, Refusal};
 use ground_core::focus::{FocusError, FocusLimit, FocusStatus, Focuser};
 use ground_core::session::{LinkState, Session, SessionError};
 use std::sync::{Arc, Mutex};
@@ -221,14 +221,14 @@ impl Controller {
     }
 
     /// The telescope rebooted: its focus angle counts from a new zero.
-    pub(super) fn focus_rebooted(&mut self) {
+    pub(super) fn focus_rebooted(&self) {
         if let Some(focuser) = &self.focus.focuser {
             focuser.forget();
         }
     }
 
     /// Takes in the latest telemetry sample.
-    pub(super) fn focus_telemetry(&mut self) {
+    pub(super) fn focus_telemetry(&self) {
         if let Some(focuser) = &self.focus.focuser {
             focuser.observe(self.telemetry.as_ref());
         }
@@ -255,11 +255,11 @@ impl Controller {
     /// Nudges focus `step` towards `dir`; added to the pending nudge while one is in flight.
     pub(super) fn focus_nudge(&mut self, dir: FocusDir, step: StepSize) {
         if self.focus.focuser.is_none() {
-            self.focus_failed("focus: not connected".into());
+            self.focus_failed(format!("focus: {}", Refusal::NotConnected.text()));
             return;
         }
         if self.pointing_orienting() {
-            self.focus_failed("focus: Orient is running — Stop it first".into());
+            self.focus_failed(format!("focus: {}", Refusal::Orienting.text()));
             return;
         }
         let step_deg = match dir {

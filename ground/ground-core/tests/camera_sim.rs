@@ -135,7 +135,13 @@ async fn unclaimed_photo_fails_and_next_succeeds() {
     assert_eq!(reply.port, u32::from(sim.capture_port()));
     let error = capture(&session, sim.command).await.unwrap_err();
     assert!(
-        matches!(error, CameraError::Refused(RejectReason::CameraBusy)),
+        matches!(
+            error,
+            CameraError::Refused {
+                reason: RejectReason::CameraBusy,
+                ..
+            }
+        ),
         "{error:?}"
     );
 
@@ -176,7 +182,13 @@ async fn camera_refused_while_updating() {
             .unwrap_err(),
     ] {
         assert!(
-            matches!(error, CameraError::Refused(RejectReason::WrongMode)),
+            matches!(
+                error,
+                CameraError::Refused {
+                    reason: RejectReason::WrongMode,
+                    ..
+                }
+            ),
             "{error:?}"
         );
     }

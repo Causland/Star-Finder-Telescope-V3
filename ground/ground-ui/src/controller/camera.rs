@@ -174,7 +174,10 @@ fn decode(jpeg: &[u8]) -> Result<Arc<DecodedImage>, String> {
 fn refused_for_now(error: &CameraError) -> bool {
     matches!(
         error,
-        CameraError::Refused(RejectReason::CameraBusy | RejectReason::WrongMode)
+        CameraError::Refused {
+            reason: RejectReason::CameraBusy | RejectReason::WrongMode,
+            ..
+        }
     )
 }
 

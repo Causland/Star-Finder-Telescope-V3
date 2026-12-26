@@ -267,12 +267,12 @@ mod tests {
         };
         let sim = TrackerConfig {
             step: Duration::from_millis(500),
-            ..unit.clone()
+            ..unit
         };
         let short = TrackerConfig {
             lead: Duration::from_secs(1),
             refill_below: Duration::from_millis(500),
-            ..unit.clone()
+            ..unit
         };
         for config in [unit, sim, short] {
             assert!(validate(&config).is_ok(), "{config:?}");

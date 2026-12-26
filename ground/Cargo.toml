@@ -10,7 +10,14 @@ rust-version = "1.100"
 prost = "0.14.6"
 prost-build = "0.14.6"
 protox = "0.10.0"
-tokio = { version = "1.55", features = ["full"] }
+tokio = { version = "1.55", features = [
+    "io-util",
+    "macros",
+    "net",
+    "rt-multi-thread",
+    "sync",
+    "time",
+] }
 thiserror = "2.0"
 sha2 = "0.10"
 tempfile = "3.27"
@@ -23,4 +30,6 @@ egui_plot = "0.39"
 egui_kittest = "0.38"
 
 [workspace.lints.clippy]
-all = "warn"
+all = { level = "warn", priority = -1 }
+needless_pass_by_ref_mut = "warn"
+redundant_clone = "warn"

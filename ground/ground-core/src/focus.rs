@@ -1,7 +1,7 @@
 //! The one way focus is moved: nudges from a ground-side target, stop, and a status read
 //! from telemetry. Camera autofocus will build on this.
 
-use crate::session::{Session, SessionError};
+use crate::session::{Session, SessionError, refusal_text};
 use starfinder_proto::{AxisState, Telemetry, focus};
 use std::sync::{Arc, Mutex};
 
@@ -203,7 +203,7 @@ impl Focuser {
                 if matches!(error, SessionError::Rejected { .. }) {
                     self.state().cancel();
                 }
-                Err(map_error(error))
+                Err(error.into())
             }
         }
     }
@@ -215,7 +215,7 @@ impl Focuser {
             .focus(focus::Move::JogDeg(0.0))
             .await
             .map(|_| ())
-            .map_err(map_error)
+            .map_err(FocusError::from)
     }
 
     pub fn status(&self, telemetry: Option<&Telemetry>) -> FocusStatus {
@@ -247,12 +247,14 @@ impl Focuser {
     }
 }
 
-fn map_error(error: SessionError) -> FocusError {
-    match error {
-        SessionError::Rejected { reason, detail } => FocusError::Refused {
-            detail: format!("{reason:?}: {detail}"),
-        },
-        other => FocusError::Session(other),
+impl From<SessionError> for FocusError {
+    fn from(error: SessionError) -> Self {
+        match error {
+            SessionError::Rejected { reason, detail } => FocusError::Refused {
+                detail: refusal_text(reason, &detail),
+            },
+            other => FocusError::Session(other),
+        }
     }
 }
 
@@ -562,7 +564,10 @@ mod tests {
     #[tokio::test]
     async fn clones_share_one_target() {
         let (focuser, _fake) = held_target().await;
-        assert!(focuser.clone().holds_target());
+        let clone = focuser.clone();
+        assert!(clone.holds_target());
+        clone.forget();
+        assert!(!focuser.holds_target());
     }
 
     #[tokio::test]

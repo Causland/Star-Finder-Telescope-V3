@@ -9,7 +9,7 @@ mod save;
 
 pub use save::{PhotoMeta, SaveError, save};
 
-use crate::session::{Session, SessionError, expect_accepted};
+use crate::session::{Session, SessionError, expect_accepted, refusal_text};
 use starfinder_proto::{
     CameraConfig, CameraConfigReply, Capture, CaptureHeader, LiveView, Message, RejectReason,
     request, response,
@@ -57,8 +57,11 @@ pub struct Photo {
 
 #[derive(Debug, thiserror::Error)]
 pub enum CameraError {
-    #[error("the telescope refused: {0:?}")]
-    Refused(RejectReason),
+    #[error("the telescope refused: {}", refusal_text(*reason, detail))]
+    Refused {
+        reason: RejectReason,
+        detail: String,
+    },
     #[error("{0}")]
     Session(SessionError),
     #[error("cannot open the photo connection: {0}")]
@@ -76,7 +79,7 @@ pub enum CameraError {
 impl From<SessionError> for CameraError {
     fn from(error: SessionError) -> Self {
         match error {
-            SessionError::Rejected { reason, .. } => CameraError::Refused(reason),
+            SessionError::Rejected { reason, detail } => CameraError::Refused { reason, detail },
             other => CameraError::Session(other),
         }
     }
@@ -286,7 +289,13 @@ mod tests {
         .await;
         let error = photo.unwrap_err();
         assert!(
-            matches!(error, CameraError::Refused(RejectReason::CameraBusy)),
+            matches!(
+                error,
+                CameraError::Refused {
+                    reason: RejectReason::CameraBusy,
+                    ..
+                }
+            ),
             "{error:?}"
         );
     }

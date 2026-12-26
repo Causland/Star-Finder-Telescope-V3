@@ -5,37 +5,14 @@ use super::widgets::{ERROR, yes_no};
 use super::{live, value};
 use crate::controller::{ConnectionView, FirmwareView, Intent, Snapshot};
 use eframe::egui::{self, RichText};
-use ground_core::ota::{OtaError, OtaProgress};
-use starfinder_proto::{Mode, OtaFailure};
+use ground_core::ota::OtaProgress;
+use starfinder_proto::Mode;
 use std::path::PathBuf;
 
 #[derive(Clone, Debug, Default)]
 pub struct FirmwareState {
     /// The image path as typed; remembered between runs.
     pub path: String,
-}
-
-/// The text shown for a failed update.
-pub fn error_text(error: &OtaError) -> String {
-    match error {
-        OtaError::NotInHold => "the telescope must be in Hold to update".into(),
-        OtaError::Refused(reason) => format!("the telescope refused the update ({reason:?})"),
-        OtaError::Connect(text) => format!("cannot open the OTA connection: {text}"),
-        OtaError::Send(text) => format!("sending the image failed: {text}"),
-        OtaError::Telescope(OtaFailure::Hash) => "hash mismatch (telescope back in Hold)".into(),
-        OtaError::Telescope(OtaFailure::Timeout) => {
-            "the telescope got no data in time (back in Hold)".into()
-        }
-        OtaError::Telescope(OtaFailure::TooLong) => {
-            "more bytes arrived than announced (telescope back in Hold)".into()
-        }
-        OtaError::Telescope(reason) => format!("{reason:?} failed on the telescope (back in Hold)"),
-        OtaError::Timeout => "the telescope reported no outcome in time".into(),
-        OtaError::RolledBack { running } => {
-            format!("rolled back: telescope still runs {running}")
-        }
-        OtaError::Session(error) => error.to_string(),
-    }
 }
 
 fn kib(bytes: usize) -> String {
@@ -142,7 +119,7 @@ fn progress_rows(ui: &mut egui::Ui, firmware: &FirmwareView) {
             ui.label(format!("Reconnected, running {version}, confirmed"));
         }
         Some(OtaProgress::Failed(error)) => {
-            ui.colored_label(ERROR, format!("Failed: {}", error_text(error)));
+            ui.colored_label(ERROR, format!("Failed: {}", error));
         }
     }
 }

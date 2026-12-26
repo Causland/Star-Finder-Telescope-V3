@@ -225,7 +225,7 @@ pub enum SessionError {
     UnexpectedReply,
     #[error("Hello is sent by the session itself, on every connect and redial")]
     HelloNotAllowed,
-    #[error("rejected: {reason:?} {detail}")]
+    #[error("rejected: {}", refusal_text(*reason, detail))]
     Rejected {
         reason: RejectReason,
         detail: String,
@@ -236,6 +236,15 @@ pub enum SessionError {
     Reconnecting,
     #[error("session closed: {reason}")]
     Closed { reason: String },
+}
+
+/// Why the telescope refused a request, as shown: the reason, then its detail if it gave one.
+pub(crate) fn refusal_text(reason: RejectReason, detail: &str) -> String {
+    if detail.is_empty() {
+        format!("{reason:?}")
+    } else {
+        format!("{reason:?}: {detail}")
+    }
 }
 
 /// Shared by every clone; dropping the last clone stops the session. A running track
@@ -835,6 +844,32 @@ mod tests {
             }
             other => panic!("expected Rejected, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn every_error_says_why_the_telescope_refused() {
+        let rejected = |detail: &str| SessionError::Rejected {
+            reason: RejectReason::CameraBusy,
+            detail: detail.into(),
+        };
+        let texts = |detail| {
+            [
+                rejected(detail).to_string(),
+                crate::camera::CameraError::from(rejected(detail)).to_string(),
+                crate::ota::OtaError::from(rejected(detail)).to_string(),
+                crate::focus::FocusError::from(rejected(detail)).to_string(),
+            ]
+        };
+        assert_eq!(
+            texts("a photo is being taken"),
+            [
+                "rejected: CameraBusy: a photo is being taken",
+                "the telescope refused: CameraBusy: a photo is being taken",
+                "the telescope refused the update: CameraBusy: a photo is being taken",
+                "the telescope refused the focus move: CameraBusy: a photo is being taken",
+            ]
+        );
+        assert_eq!(texts("")[0], "rejected: CameraBusy");
     }
 
     #[tokio::test]

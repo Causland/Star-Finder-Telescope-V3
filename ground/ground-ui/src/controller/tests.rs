@@ -49,8 +49,16 @@ async fn wait_snapshot(
     controller: &ControllerHandle,
     f: impl FnMut(&Arc<Snapshot>) -> bool,
 ) -> Arc<Snapshot> {
+    wait_snapshot_for(WAIT, controller, f).await
+}
+
+async fn wait_snapshot_for(
+    wait: Duration,
+    controller: &ControllerHandle,
+    f: impl FnMut(&Arc<Snapshot>) -> bool,
+) -> Arc<Snapshot> {
     let mut snapshot = controller.snapshot();
-    match timeout(WAIT, snapshot.wait_for(f)).await {
+    match timeout(wait, snapshot.wait_for(f)).await {
         Ok(Ok(snapshot)) => snapshot.clone(),
         _ => panic!(
             "snapshot never matched; last: {:?}",
@@ -2126,7 +2134,7 @@ mod reconnect {
         /// Lets the session back in, to a telescope whose clock is `clock_us`; returns the
         /// new connection, which answers the controller's reload (`ConfigGet`) with
         /// `telescope_config` on the way.
-        pub(super) async fn restore(&mut self, clock_us: u64) -> Fake {
+        pub(super) async fn restore(&self, clock_us: u64) -> Fake {
             self.relay.refuse(false);
             let (mut fake, _) = timeout(
                 Duration::from_secs(5),
@@ -2139,7 +2147,7 @@ mod reconnect {
         }
 
         /// `restore` to a telescope that kept running.
-        pub(super) async fn restore_running(&mut self) -> Fake {
+        pub(super) async fn restore_running(&self) -> Fake {
             let clock = self.clock_now_us();
             self.restore(clock).await
         }
@@ -2184,7 +2192,7 @@ mod reconnect {
 
     #[tokio::test]
     async fn reconnecting_blocks_motion_but_not_stop() {
-        let mut rig = rig().await;
+        let rig = rig().await;
         let _alive = alive(&rig.controller);
         rig.cut();
         let snapshot = rig.wait_reconnecting().await;
@@ -2213,7 +2221,7 @@ mod reconnect {
 
     #[tokio::test]
     async fn stop_while_reconnecting_queues_the_stop() {
-        let mut rig = rig().await;
+        let rig = rig().await;
         rig.cut();
         rig.wait_reconnecting().await;
         rig.controller.send(Intent::Stop);
@@ -2242,7 +2250,7 @@ mod reconnect {
     #[tokio::test]
     async fn stop_just_after_the_cut_is_still_queued() {
         // Asked for before the session has noticed the drop.
-        let mut rig = rig().await;
+        let rig = rig().await;
         rig.cut();
         rig.controller.send(Intent::Stop);
         let mut fake = rig.restore_running().await;
@@ -2280,7 +2288,7 @@ mod reconnect {
     #[tokio::test]
     async fn orientation_survives_a_reconnect_without_reboot() {
         let site = site();
-        let mut rig = rig().await;
+        let rig = rig().await;
         send_telemetry_to(
             rig.port,
             fixed(telescope_now(&rig.controller), site.observer),
@@ -2315,7 +2323,7 @@ mod reconnect {
     #[tokio::test]
     async fn reboot_on_reconnect_drops_orientation_with_message() {
         let site = site();
-        let mut rig = rig().await;
+        let rig = rig().await;
         send_telemetry_to(
             rig.port,
             fixed(telescope_now(&rig.controller), site.observer),
@@ -3472,7 +3480,7 @@ mod logs {
         let xdg = Some(OsString::from("/x/data"));
         let home = Some(OsString::from("/home/u"));
         assert_eq!(
-            super::super::unix_data_dir(xdg.clone(), home.clone()),
+            super::super::unix_data_dir(xdg, home.clone()),
             Some(PathBuf::from("/x/data/starfinder"))
         );
         assert_eq!(
@@ -3913,7 +3921,9 @@ mod firmware {
         .await;
         assert!(matches!(
             snapshot.firmware.progress,
-            Some(OtaProgress::Failed(ground_core::ota::OtaError::Refused(_)))
+            Some(OtaProgress::Failed(
+                ground_core::ota::OtaError::Refused { .. }
+            ))
         ));
     }
 
@@ -4249,7 +4259,9 @@ mod camera {
         apply_settings(&mut fake, MANUAL).await;
         serve_photo(&mut fake, JPEG).await;
 
-        let snapshot = wait_snapshot(&controller, |s| {
+        // Saving waits for the disk, which may be busy.
+        let saving = Duration::from_secs(20);
+        let snapshot = wait_snapshot_for(saving, &controller, |s| {
             matches!(s.camera.photo, PhotoStatus::Saved(_))
         })
         .await;
