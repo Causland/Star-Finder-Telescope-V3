@@ -445,12 +445,9 @@ impl Controller {
                 let trajectory_id = status.borrow().trajectory_id;
                 if let Some(track) = self.track.as_mut() {
                     track.status = Some(status);
-                    self.segments.push(PathSegment {
-                        path: track.followed.lock().unwrap().base.clone(),
-                        since_us: track.since_us,
-                        until_us: None,
-                    });
-                    self.series_dirty = true;
+                    let path = track.followed.lock().unwrap().base.clone();
+                    let since_us = track.since_us;
+                    self.open_segment(path, since_us);
                 }
                 self.log(
                     LogKind::Info,
@@ -601,11 +598,17 @@ impl Controller {
         }
         let at_us = at_us.unwrap_or_else(|| self.telescope_now_us());
         self.close_segment(at_us);
+        self.open_segment(path, at_us);
+    }
+
+    /// Plots `path` from telescope time `since_us` on.
+    fn open_segment(&mut self, path: Arc<dyn Path>, since_us: u64) {
         self.segments.push(PathSegment {
             path,
-            since_us: at_us,
+            since_us,
             until_us: None,
         });
+        self.path_values.changed_from(since_us);
         self.series_dirty = true;
     }
 
@@ -619,7 +622,9 @@ impl Controller {
     /// Ends the open path segment, if any, at `at_us`.
     fn close_segment(&mut self, at_us: u64) {
         if let Some(open) = self.segments.last_mut().filter(|s| s.until_us.is_none()) {
-            open.until_us = Some(at_us.max(open.since_us));
+            let until_us = at_us.max(open.since_us);
+            open.until_us = Some(until_us);
+            self.path_values.changed_from(until_us);
         }
     }
 
@@ -674,7 +679,9 @@ impl Controller {
         if let Some(oldest_us) = self.store.samples().next().map(|t| t.telescope_time_us) {
             trim_segments(&mut self.segments, oldest_us);
         }
-        self.series = build_series(&self.store, self.time_sync.as_ref(), &self.segments);
+        self.path_values
+            .update(&self.store, self.time_sync.as_ref(), &self.segments);
+        self.series = build_series(&self.store, &self.path_values);
     }
 }
 

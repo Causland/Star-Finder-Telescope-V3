@@ -3,8 +3,9 @@
 
 use ground_core::telemetry_store::TelemetryStore;
 use ground_core::time_sync::TimeSyncEstimate;
-use ground_core::tracker::path::Path;
+use ground_core::tracker::path::{AxisTarget, Path};
 use starfinder_proto::AxisState;
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 /// Both axes' series.
@@ -15,7 +16,7 @@ pub struct PlotSeries {
 }
 
 /// One axis's series: points `[x, y]`, x in seconds relative to the newest sample (≤ 0),
-/// y in degrees. A gap is a point `[x, NaN]`, which `egui_plot` draws as a break.
+/// y in degrees. A gap is a point `[x, NaN]`; the plots draw the runs between gaps as lines.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AxisSeries {
     pub path: Vec<[f64; 2]>,
@@ -89,14 +90,72 @@ pub(crate) fn trim_segments(segments: &mut Vec<PathSegment>, oldest_us: u64) {
     segments.retain(|segment| segment.until_us.is_none_or(|until| until > oldest_us));
 }
 
-/// Builds the series from the telemetry history. Each sample's path value comes from the
-/// segment that covers it (oldest first), within the path's end; none between segments.
-/// The path is plotted only with a time sync `estimate`, to map telescope time to UTC.
-pub(crate) fn build_series(
-    store: &TelemetryStore,
-    estimate: Option<&TimeSyncEstimate>,
-    segments: &[PathSegment],
-) -> PlotSeries {
+/// The path's value at each sample of the telemetry history, worked out once per sample: a
+/// path is costly to evaluate, and the history is plotted again at every new sample.
+#[derive(Debug, Default)]
+pub(crate) struct PathValues {
+    /// Telescope time and value (`None` where no path was followed), oldest first: the
+    /// history's samples from its oldest on.
+    values: VecDeque<(u64, Option<AxisTarget>)>,
+}
+
+impl PathValues {
+    /// The segments changed from telescope time `since_us` on: the values from there are
+    /// worked out again.
+    pub fn changed_from(&mut self, since_us: u64) {
+        while self.values.back().is_some_and(|(t, _)| *t >= since_us) {
+            self.values.pop_back();
+        }
+    }
+
+    /// Follows the history: drops the values of samples that left it and adds those of new
+    /// ones. A value comes from the segment that covers its sample (oldest first), within
+    /// the path's end; none between segments. Without a time sync `estimate`, to map
+    /// telescope time to UTC, the new samples wait for one.
+    pub fn update(
+        &mut self,
+        store: &TelemetryStore,
+        estimate: Option<&TimeSyncEstimate>,
+        segments: &[PathSegment],
+    ) {
+        let oldest_us = store.samples().next().map(|t| t.telescope_time_us);
+        while self
+            .values
+            .front()
+            .is_some_and(|(t, _)| oldest_us.is_some_and(|oldest| *t < oldest))
+        {
+            self.values.pop_front();
+        }
+        // The history only grows at its end, unless it restarted (a telescope reboot).
+        let last = self.values.len().checked_sub(1);
+        let last_us = last.and_then(|i| store.samples().nth(i).map(|t| t.telescope_time_us));
+        if self.values.front().map(|(t, _)| *t) != oldest_us
+            || self.values.back().map(|(t, _)| *t) != last_us
+        {
+            self.values.clear();
+        }
+        let Some(estimate) = estimate else {
+            return;
+        };
+        let known = self.values.len();
+        for sample in store.samples().skip(known) {
+            let t_us = sample.telescope_time_us;
+            let value = segments
+                .iter()
+                .find(|segment| segment.covers(t_us))
+                .and_then(|segment| {
+                    let utc = estimate.to_utc(t_us);
+                    let ended = segment.path.end().is_some_and(|end| utc > end);
+                    (!ended).then(|| segment.path.at(utc))
+                });
+            self.values.push_back((t_us, value));
+        }
+    }
+}
+
+/// Builds the series from the telemetry history and the path's values at its samples, as
+/// `PathValues::update` left them.
+pub(crate) fn build_series(store: &TelemetryStore, path: &PathValues) -> PlotSeries {
     let Some(newest_us) = store.latest().map(|t| t.telescope_time_us) else {
         return PlotSeries::default();
     };
@@ -106,6 +165,7 @@ pub(crate) fn build_series(
         el: AxisSeries::with_capacity(n),
     };
     let mut previous_us = None;
+    let mut path = path.values.iter();
     for sample in store.samples() {
         let t_us = sample.telescope_time_us;
         let x = -((newest_us - t_us) as f64) / 1e6;
@@ -115,12 +175,7 @@ pub(crate) fn build_series(
             series.el.push(x, None, None, None);
         }
         previous_us = Some(t_us);
-        let target = estimate.and_then(|estimate| {
-            let segment = segments.iter().find(|segment| segment.covers(t_us))?;
-            let utc = estimate.to_utc(t_us);
-            let ended = segment.path.end().is_some_and(|end| utc > end);
-            (!ended).then(|| segment.path.at(utc))
-        });
+        let target = path.next().and_then(|(_, value)| *value);
         let axis = |series: &mut AxisSeries, state: Option<&AxisState>, path: Option<f64>| {
             series.push(
                 x,
@@ -138,8 +193,9 @@ pub(crate) fn build_series(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ground_core::tracker::path::{AxisTarget, Sweep};
+    use ground_core::tracker::path::Sweep;
     use starfinder_proto::Telemetry;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, SystemTime};
 
     fn t0() -> SystemTime {
@@ -179,6 +235,17 @@ mod tests {
         store
     }
 
+    /// The series of a history plotted for the first time.
+    fn series_of(
+        store: &TelemetryStore,
+        estimate: Option<&TimeSyncEstimate>,
+        segments: &[PathSegment],
+    ) -> PlotSeries {
+        let mut path = PathValues::default();
+        path.update(store, estimate, segments);
+        build_series(store, &path)
+    }
+
     fn xs(series: &[[f64; 2]]) -> Vec<f64> {
         series.iter().map(|p| p[0]).collect()
     }
@@ -190,13 +257,13 @@ mod tests {
     #[test]
     fn empty_store_gives_empty_series() {
         let store = TelemetryStore::new(Duration::from_secs(1));
-        assert_eq!(build_series(&store, None, &[]), PlotSeries::default());
+        assert_eq!(series_of(&store, None, &[]), PlotSeries::default());
     }
 
     #[test]
     fn x_ends_at_zero_and_steps_a_tenth_at_10_hz() {
         let store = store(5, |i| Some((i as f32 + 0.5, 0.0)));
-        let series = build_series(&store, None, &[]);
+        let series = series_of(&store, None, &[]);
         let x = xs(&series.az.setpoint);
         assert_eq!(x.len(), 5);
         assert!(close(*x.last().unwrap(), 0.0));
@@ -217,7 +284,7 @@ mod tests {
         for t_ms in [0, 100, 200, 2_300, 2_400] {
             store.push(sample(t_ms * 1000, (t_ms as f32, 0.0), None));
         }
-        let series = build_series(&store, None, &[]);
+        let series = series_of(&store, None, &[]);
         for line in [&series.az.measured, &series.el.measured] {
             let breaks: Vec<usize> = line
                 .iter()
@@ -232,14 +299,14 @@ mod tests {
         for t_ms in [0, 1_000, 1_900] {
             store.push(sample(t_ms * 1000, (0.0, 0.0), None));
         }
-        let series = build_series(&store, None, &[]);
+        let series = series_of(&store, None, &[]);
         assert!(series.az.measured.iter().all(|p| !p[1].is_nan()));
     }
 
     #[test]
     fn a_sample_without_setpoint_breaks_the_setpoint_line() {
         let store = store(5, |i| (i != 2).then_some((1.0, 2.0)));
-        let series = build_series(&store, None, &[]);
+        let series = series_of(&store, None, &[]);
         let setpoint = &series.az.setpoint;
         let gap_x = -0.2;
         // No setpoint value at the gap, but a break there.
@@ -296,7 +363,7 @@ mod tests {
             segment(sweep(), 200_000, Some(500_000)),
             open(nudged, 500_000),
         ];
-        let series = build_series(&store, Some(&estimate), &segments);
+        let series = series_of(&store, Some(&estimate), &segments);
         let path = &series.az.path;
         // Samples 2–4 on the first segment, 5–9 on the second: no break at the seam.
         assert_eq!(path.len(), 8);
@@ -331,7 +398,7 @@ mod tests {
             segment(sweep(), 0, Some(300_000)),
             segment(sweep(), 600_000, Some(800_000)),
         ];
-        let series = build_series(&store, Some(&estimate), &segments);
+        let series = series_of(&store, Some(&estimate), &segments);
         let path = &series.az.path;
         // 0–2, a break at 3, 6–7, a break at 8.
         let ys: Vec<bool> = path.iter().map(|p| p[1].is_nan()).collect();
@@ -346,7 +413,7 @@ mod tests {
         let store = store(10, |_| None);
         let estimate = estimate();
         let sweep = sweep();
-        let series = build_series(&store, Some(&estimate), &[open(sweep, 500_000)]);
+        let series = series_of(&store, Some(&estimate), &[open(sweep, 500_000)]);
         let path = &series.az.path;
         assert_eq!(path.len(), 5);
         // Sample 5 (0.5 s) is the first: x = 0.5 − 0.9.
@@ -354,7 +421,7 @@ mod tests {
         assert!(close(path[0][1], 100.5));
         assert!(close(series.el.path[0][1], 50.0));
         // Without a time sync estimate there is no path.
-        let series = build_series(&store, None, &[open(sweep, 0)]);
+        let series = series_of(&store, None, &[open(sweep, 0)]);
         assert!(series.az.path.is_empty());
     }
 
@@ -366,7 +433,7 @@ mod tests {
             end: Some(t0() + Duration::from_millis(300)),
             ..sweep()
         };
-        let series = build_series(&store, Some(&estimate), &[open(sweep, 0)]);
+        let series = series_of(&store, Some(&estimate), &[open(sweep, 0)]);
         // 0.0 to 0.3 s, then one break.
         assert_eq!(series.az.path.len(), 5);
         assert!(series.az.path[4][1].is_nan());
@@ -377,12 +444,126 @@ mod tests {
         let store = store(10, |_| None);
         let estimate = estimate();
         let sweep = sweep();
-        let series = build_series(&store, Some(&estimate), &[open(sweep, 500_000)]);
+        let series = series_of(&store, Some(&estimate), &[open(sweep, 500_000)]);
         let error = &series.az.error;
         assert_eq!(error.len(), 5);
         // Sample 7: measured az 7, path 100.7.
         assert!(close(error[2][0], -0.2));
         assert!(close(error[2][1], 7.0 - 100.7));
         assert!(close(series.el.error[2][1], 14.0 - 50.0));
+    }
+
+    /// A path at a fixed azimuth that counts how often it is evaluated.
+    struct Counted {
+        az_deg: f64,
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl Path for Counted {
+        fn at(&self, _utc: SystemTime) -> AxisTarget {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            AxisTarget {
+                az_deg: self.az_deg,
+                el_deg: 0.0,
+            }
+        }
+
+        fn end(&self) -> Option<SystemTime> {
+            None
+        }
+    }
+
+    fn counted(az_deg: f64) -> (Counted, Arc<AtomicUsize>) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let path = Counted {
+            az_deg,
+            calls: calls.clone(),
+        };
+        (path, calls)
+    }
+
+    fn ys(series: &[[f64; 2]]) -> Vec<f64> {
+        series.iter().map(|p| p[1]).collect()
+    }
+
+    #[test]
+    fn a_new_sample_evaluates_the_path_once() {
+        // However long the history is: this runs on the task that also sends Stop.
+        let mut store = store(10, |_| None);
+        let (path, calls) = counted(5.0);
+        let segments = [open(path, 0)];
+        let mut values = PathValues::default();
+        values.update(&store, Some(&estimate()), &segments);
+        assert_eq!(calls.load(Ordering::Relaxed), 10);
+        store.push(sample(1_000_000, (0.0, 0.0), None));
+        values.update(&store, Some(&estimate()), &segments);
+        values.update(&store, Some(&estimate()), &segments);
+        assert_eq!(calls.load(Ordering::Relaxed), 11);
+        assert_eq!(ys(&build_series(&store, &values).az.path), [5.0; 11]);
+    }
+
+    #[test]
+    fn values_leave_with_their_samples() {
+        let mut store = TelemetryStore::new(Duration::from_millis(300));
+        let (path, calls) = counted(5.0);
+        let segments = [open(path, 200_000)];
+        let mut values = PathValues::default();
+        for i in 0..6 {
+            store.push(sample(i * 100_000, (0.0, 0.0), None));
+            values.update(&store, Some(&estimate()), &segments);
+        }
+        // Samples 2 to 5 are left, all on the path.
+        assert_eq!(ys(&build_series(&store, &values).az.path), [5.0; 4]);
+        assert_eq!(calls.load(Ordering::Relaxed), 4);
+    }
+
+    #[test]
+    fn a_changed_path_is_evaluated_again_from_the_change_on() {
+        let store = store(5, |_| None);
+        let (before, calls_before) = counted(5.0);
+        let (after, calls_after) = counted(6.0);
+        let mut segments = vec![open(before, 0)];
+        let mut values = PathValues::default();
+        values.update(&store, Some(&estimate()), &segments);
+        segments[0].until_us = Some(300_000);
+        segments.push(open(after, 300_000));
+        values.changed_from(300_000);
+        values.update(&store, Some(&estimate()), &segments);
+        let path = ys(&build_series(&store, &values).az.path);
+        assert_eq!(path, [5.0, 5.0, 5.0, 6.0, 6.0]);
+        assert_eq!(calls_before.load(Ordering::Relaxed), 5);
+        assert_eq!(calls_after.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn a_restarted_history_starts_the_values_again() {
+        let mut store = store(20, |_| None);
+        let (path, _) = counted(5.0);
+        let segments = [segment(path, 0, Some(100_000))];
+        let mut values = PathValues::default();
+        values.update(&store, Some(&estimate()), &segments);
+        // The telescope rebooted: its clock starts again and the store with it.
+        store.push(sample(50_000, (0.0, 0.0), None));
+        store.push(sample(150_000, (0.0, 0.0), None));
+        values.update(&store, Some(&estimate()), &segments);
+        let path = build_series(&store, &values).az.path;
+        assert_eq!(path.len(), 2);
+        assert!(close(path[0][1], 5.0) && path[1][1].is_nan());
+    }
+
+    #[test]
+    fn samples_without_a_time_sync_get_their_path_once_there_is_one() {
+        let mut store = store(3, |_| None);
+        let (path, calls) = counted(5.0);
+        let segments = [open(path, 0)];
+        let mut values = PathValues::default();
+        values.update(&store, Some(&estimate()), &segments);
+        store.push(sample(300_000, (0.0, 0.0), None));
+        values.update(&store, None, &segments);
+        let path = build_series(&store, &values).az.path;
+        assert!(path.len() == 4 && path[3][1].is_nan());
+        values.update(&store, Some(&estimate()), &segments);
+        assert_eq!(ys(&build_series(&store, &values).az.path), [5.0; 4]);
+        assert_eq!(calls.load(Ordering::Relaxed), 4);
     }
 }

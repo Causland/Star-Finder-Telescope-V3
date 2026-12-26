@@ -1,7 +1,7 @@
 //! Sky paths: a target's apparent place turned into mount axis angles over time, with the sync
 //! offset and the user's nudge added, and the azimuth axis angle kept continuous.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use ephemeris::{Ephemeris, Horizontal, Observer, Target};
@@ -39,6 +39,10 @@ pub struct SkyPath {
     start: SystemTime,
     /// The model's azimuth axis angle at `start`, on the turn chosen by `new`.
     az_ref_deg: f64,
+    /// The model's azimuth axis angle at each grid point after `start`, as far as it was
+    /// asked for: following it from `start` every time would cost more the longer a track
+    /// runs. The angles do not depend on the nudge, so every clone shares them.
+    grid_az_deg: Arc<Mutex<Vec<f64>>>,
     end: Option<SystemTime>,
 }
 
@@ -67,6 +71,7 @@ impl SkyPath {
             nudge: AxisOffset::default(),
             start,
             az_ref_deg,
+            grid_az_deg: Arc::default(),
             end,
         }
     }
@@ -107,11 +112,24 @@ impl SkyPath {
         };
         let mut done = Duration::ZERO;
         let mut az = self.az_ref_deg;
+        let mut grid = ahead.then(|| self.grid_az_deg.lock().unwrap());
+        let mut steps = 0;
         while offset - done > UNWRAP_STEP {
             let next = done + UNWRAP_STEP;
-            az = self.follow(at(done), at(next), az).az_deg;
+            az = match grid.as_ref().and_then(|grid| grid.get(steps)) {
+                Some(&known) => known,
+                None => {
+                    let az = self.follow(at(done), at(next), az).az_deg;
+                    if let Some(grid) = &mut grid {
+                        grid.push(az);
+                    }
+                    az
+                }
+            };
             done = next;
+            steps += 1;
         }
+        drop(grid);
         self.follow_to(at(done), at(done + UNWRAP_STEP), az, utc)
     }
 
@@ -592,5 +610,34 @@ mod tests {
         // Too few samples.
         assert_eq!(settled_axes(&settled[..4], 0.5), None);
         assert_eq!(settled_axes(&[], 0.5), None);
+    }
+
+    #[test]
+    fn an_instant_late_in_a_track_costs_no_more_than_an_early_one() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let eph = Arc::new(FnEphemeris::new(move |s| {
+            counter.fetch_add(1, Ordering::Relaxed);
+            Horizontal {
+                az_deg: s / 240.0,
+                el_deg: 40.0,
+            }
+        }));
+        let p = path(eph, tilted(), 0.0);
+        let cost = |s: f64| {
+            let before = calls.load(Ordering::Relaxed);
+            p.at(secs(s));
+            calls.load(Ordering::Relaxed) - before
+        };
+        let early = cost(1.0);
+        cost(36_100.0);
+        assert_eq!(cost(36_200.0), early);
+        assert_eq!(cost(35_000.0), early);
+        // A clone (the path under a nudge or in the tracker) shares what was worked out.
+        let clone = p.clone();
+        let before = calls.load(Ordering::Relaxed);
+        clone.at(secs(36_300.0));
+        assert_eq!(calls.load(Ordering::Relaxed) - before, early);
     }
 }

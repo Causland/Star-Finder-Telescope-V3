@@ -249,6 +249,7 @@ impl Controller {
                 self.stop_queued = false;
                 self.store.clear();
                 self.segments.clear();
+                self.path_values.changed_from(0);
                 self.series_dirty = true;
                 // A start that raced the close of the last session may have left one.
                 drop(take(&self.tracker));
