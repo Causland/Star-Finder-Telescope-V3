@@ -11,7 +11,7 @@ import gears
 import vendor
 from params import (AXLE_Z, CHEEK_Y0, EL_CONTACT, IMU_TOP, IMU_X, PLATE_TOP, SETBACK, Params,
                     tube_ends)
-from parts import fork, tube_group, turntable
+from parts import fork, tray, tube_group, turntable
 from shapes import DOWN, at, span
 
 Group = Literal["tube", "turntable", "fixed"]
@@ -40,14 +40,6 @@ class Placed:
     center: Vector  # center of mass
 
 
-# Stand-ins for parts that are not designed yet, in the frame the part will use.
-def _rough(p: Params) -> dict[str, tuple[Group, Shape]]:
-    return {
-        "tray": ("turntable", span((-5, 21), (-34, 34), (PLATE_TOP, 60))
-                 + span((21, 72), (-54, 54), (PLATE_TOP, 60))),
-    }
-
-
 # Pieces of the telescope, which is one solid thing.
 TELESCOPE = {"tube", "front", "focuser", "knob", "drawtube", "eyepiece", "camera"}
 
@@ -74,10 +66,11 @@ def _build_parts(p: Params) -> dict[str, tuple[Group, Shape]]:
     for name in ("arm_left", "arm_right", "brace"):
         turning[name] = ("turntable", axle * getattr(fork, name)(p))
     turning |= {"turntable": ("turntable", turntable.turntable(p)),
-                "rollers": ("turntable", turntable.rollers(p))}
+                "rollers": ("turntable", turntable.rollers(p)),
+                "tray": ("turntable", tray.tray(p))}
     fixed = {"base": ("fixed", turntable.base(p)),
              "center_post": ("fixed", turntable.center_post(p))}
-    return tube | turning | fixed | _rough(p)
+    return tube | turning | fixed
 
 
 _ring = cache(turntable.azimuth_ring)
@@ -119,16 +112,16 @@ def build(p: Params, az: float = 0, el: float = 0, slide: float = 0, focus: floa
         shape = along_rail * shape
         add(name, "tube", shape, p.mass_tube if name == "tube" else 0,
             balance if name == "tube" else None)
-    camera = Pos(rear - p.rear_len + 23, 0, 0) * Rot(camera_roll, 0, 0) * Pos(0, 0, p.camera_height - 10)
-    camera = along_rail * camera * Box(20, 20, 20)
+    camera = (along_rail * Pos(rear - p.rear_len + 23, 0, 0) * Rot(camera_roll, 0, 0)
+              * Pos(0, 0, p.camera_height - 10) * Box(20, 20, 20))
     add("camera", "tube", camera, p.mass_camera)
 
     knob = Pos(rear - p.knob_behind_tube, p.focus_horn_side, -p.knob_below_axis)
     # Horn toward the tube, case toward the rear.
     add("focus servo", "tube", along_rail * knob * Rot(90, 0, 0) * Rot(0, 0, 180) * _servo(p),
         p.mass_servo)
-    add("imu", "tube", along_rail * span((IMU_X - 12, IMU_X + 12), (-22, 22), (IMU_TOP, IMU_TOP + 6)),
-        10)
+    imu = span((IMU_X - 12, IMU_X + 12), (-22, 22), (IMU_TOP, IMU_TOP + 6))
+    add("imu", "tube", along_rail * imu, 10)
 
     sector = fork.sector(p, detail)
     add("sector", "tube", tilt * sector, sector.volume * PETG)
@@ -150,10 +143,12 @@ def build(p: Params, az: float = 0, el: float = 0, slide: float = 0, focus: floa
     add("azimuth pinion", "turntable", Pos(0, 0, bottom) * spot * pinion, pinion.volume * PETG)
     # Upside down: the case stands above the turntable and reaches toward the center.
     add("azimuth servo", "turntable",
-        Pos(-gears.C_AZ, 0, PLATE_TOP - p.servo_flange_to_horn) * Rot(180, 0, 0) * _servo(p), p.mass_servo)
+        Pos(-gears.C_AZ, 0, PLATE_TOP - p.servo_flange_to_horn) * Rot(180, 0, 0) * _servo(p),
+        p.mass_servo)
 
-    add("esp32", "turntable", Pos(6, 0, PLATE_TOP + 4) * Rot(0, 0, 90) * vendor.esp32(p), p.mass_esp32)
-    add("battery", "turntable", Pos(45, 0, PLATE_TOP + 4) * vendor.battery(p), p.mass_battery)
+    add("esp32", "turntable", tray.esp32_place(p) * vendor.esp32(p), p.mass_esp32)
+    add("battery", "turntable", tray.battery_place(p) * vendor.battery(p), p.mass_battery)
+    add("ballast", "turntable", tray.ballast(p), p.mass_ballast)
     add("stand pipe", "fixed", Pos(0, 0, turntable.pipe_stop(p)) * vendor.stand_pipe(p), 0)
     return placed
 

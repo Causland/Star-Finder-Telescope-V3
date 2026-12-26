@@ -98,6 +98,6 @@ def test_pinion_clears_the_base_floor(p):
 
 
 def test_turntable_parts_do_not_overlap(p):
-    placed = {name: part for name, part in build(p).items() if name != "tray"}
+    placed = build(p)
     assert overlaps(placed, "turntable") == []
     assert overlaps(placed, "fixed") == []

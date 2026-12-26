@@ -112,7 +112,7 @@ def _servo_cut(p: Params) -> Shape:
 
 
 # Four screws that hold the tray.
-TRAY_SCREWS = ((12.0, 27.0), (12.0, -27.0), (50.0, 13.0), (50.0, -13.0))
+TRAY_SCREWS = ((14.0, 27.0), (14.0, -27.0), (77.0, 9.0), (77.0, -9.0))
 
 
 def cuts(p: Params) -> dict[str, Shape]:
@@ -142,7 +142,7 @@ def turntable(p: Params) -> Shape:
 
 
 def azimuth_ring(p: Params, detail: bool = True) -> Shape:
-    """The fixed gear and the track above it. The teeth start on the base so that they print flat."""
+    """The fixed gear and the track above it. The teeth start on the base, to print flat."""
     bottom = floor_top(p)
     body = _tube(PLATE_R, TRACK_R0, bottom, 0)
     body += Pos(0, 0, bottom) * gears.ring_teeth(p, detail, gears.WIDTH + FLOOR_GAP)

@@ -58,7 +58,8 @@ def test_camera_roll_limits(p):
 
 def test_overlaps_finds_shared_space():
     box = Box(10, 10, 10)
-    placed = {"a": Placed(box, "tube", 1, Vector()), "b": Placed(Pos(9, 0, 0) * box, "tube", 1, Vector()),
+    placed = {"a": Placed(box, "tube", 1, Vector()),
+              "b": Placed(Pos(9, 0, 0) * box, "tube", 1, Vector()),
               "c": Placed(Pos(0, 10, 0) * box, "tube", 1, Vector())}
     assert overlaps(placed, "tube") == [("a", "b", 100.0)]
 

@@ -32,8 +32,8 @@ def weighing(mass_tube):
 @pytest.mark.parametrize("el", [-5, 40, 80])
 @pytest.mark.parametrize("mass_tube", [500, 700, 1200])
 def test_turntable_weight_stays_inside_the_rollers(mass_tube, el):
-    """At least 5 mm inside the straight line between two neighboring rollers, for a light, a
-    likely and a heavy telescope."""
+    """With the ballast, at least 5 mm inside the straight line between two neighboring rollers,
+    for a light, a likely and a heavy telescope."""
     p = weighing(mass_tube)
     x = center_of_mass(build(p, el=el, slide=balancing_slide(p)), ROTATING).X
     print(f"center of mass at x = {x:.1f}")

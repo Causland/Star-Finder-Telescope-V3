@@ -80,6 +80,7 @@ You need calipers (mm) and a kitchen scale (grams).
 | One servo with its horn | `mass_servo` | 40 | guess |
 | Battery | `mass_battery` | 100 | guess |
 | ESP32 board | `mass_esp32` | 10 | guess |
+| Weight in the channel at the front of the tray, for example a roll of 40 US nickels; nothing magnetic | `mass_ballast` | 200 | guess |
 
 ## Count from the kits
 

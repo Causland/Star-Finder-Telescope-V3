@@ -95,3 +95,4 @@ mass_camera = { value = 40.0, source = "guess", how = "Camera with its printed m
 mass_servo = { value = 40.0, source = "guess", how = "One servo with its horn" }
 mass_battery = { value = 100.0, source = "guess", how = "Battery" }
 mass_esp32 = { value = 10.0, source = "guess", how = "ESP32 board" }
+mass_ballast = { value = 200.0, source = "guess", how = "Weight in the channel at the front of the tray, for example a roll of 40 US nickels; nothing magnetic" }
