@@ -5,19 +5,19 @@ from functools import cache
 from itertools import combinations
 from typing import Literal
 
-from build123d import (Align, Box, Cylinder, Location, Polyline, Pos, Rot, Shape, Vector, extrude,
+from build123d import (Box, Cylinder, Location, Polyline, Pos, Rot, Shape, Vector, extrude,
                        make_face)
 
 import gears
 import vendor
 from params import (ARM_Y0, AXLE_Z, CHEEK_Y0, CHEEK_Y1, CRADLE_X0, CRADLE_X1, EL_CONTACT, IMU_TOP,
                     IMU_X, PLATE_R, PLATE_T, PLATE_TOP, PLATE_Z0, RAIL_W, RAIL_X0, RAIL_X1,
-                    RAIL_Z0, RAIL_Z1, RING_FRONT_X, RING_REAR_X, RING_W, SETBACK, Params)
+                    RAIL_Z0, RAIL_Z1, RING_FRONT_X, RING_REAR_X, RING_W, SETBACK, Params, tube_ends)
+from shapes import DOWN, span
 
 Group = Literal["tube", "turntable", "fixed"]
 
 PETG = 1.27e-3 * 0.5  # g/mm^3, printed about half full
-DOWN = (Align.CENTER, Align.CENTER, Align.MAX)
 
 # Pairs that touch on purpose.
 ALLOWED = {
@@ -35,14 +35,8 @@ class Placed:
     center: Vector  # center of mass
 
 
-def _span(x: tuple[float, float], y: tuple[float, float], z: tuple[float, float]) -> Shape:
-    """A box between two values on each axis."""
-    center = Pos(*(sum(pair) / 2 for pair in (x, y, z)))
-    return center * Box(*(pair[1] - pair[0] for pair in (x, y, z)))
-
-
 def _ring_box(x: float) -> Shape:
-    return _span((x - RING_W / 2, x + RING_W / 2), (-35, 35), (-34, 40))
+    return span((x - RING_W / 2, x + RING_W / 2), (-35, 35), (-34, 40))
 
 
 def _rough_arm(y0: float, y1: float) -> Shape:
@@ -57,18 +51,18 @@ def _rough(p: Params) -> dict[str, tuple[Group, Shape]]:
     outside, floor = gears.arm_outside(p), gears.ring_z0(p) - 2
     return {
         "ring_front": ("tube", _ring_box(RING_FRONT_X)
-                       + _span((RING_FRONT_X, IMU_X + 14), (-25, 25), (40, IMU_TOP))),
-        "ring_rear": ("tube", _ring_box(RING_REAR_X) + _span((-108, -46), (22, 32), (-31, 30))),
-        "rail": ("tube", _span((RAIL_X0, RAIL_X1), (-RAIL_W / 2, RAIL_W / 2), (RAIL_Z0, RAIL_Z1))),
-        "cradle": ("tube", _span((CRADLE_X0, CRADLE_X1), (-CHEEK_Y1, CHEEK_Y1), (-57, -28))
-                   + _span((CRADLE_X0, CRADLE_X1), (CHEEK_Y0, CHEEK_Y1), (-40, 12))
-                   + _span((CRADLE_X0, CRADLE_X1), (-CHEEK_Y1, -CHEEK_Y0), (-40, 12))),
+                       + span((RING_FRONT_X, IMU_X + 14), (-25, 25), (40, IMU_TOP))),
+        "ring_rear": ("tube", _ring_box(RING_REAR_X) + span((-108, -46), (22, 32), (-31, 30))),
+        "rail": ("tube", span((RAIL_X0, RAIL_X1), (-RAIL_W / 2, RAIL_W / 2), (RAIL_Z0, RAIL_Z1))),
+        "cradle": ("tube", span((CRADLE_X0, CRADLE_X1), (-CHEEK_Y1, CHEEK_Y1), (-57, -28))
+                   + span((CRADLE_X0, CRADLE_X1), (CHEEK_Y0, CHEEK_Y1), (-40, 12))
+                   + span((CRADLE_X0, CRADLE_X1), (-CHEEK_Y1, -CHEEK_Y0), (-40, 12))),
         "arm_left": ("turntable", _rough_arm(ARM_Y0, outside)),
         "arm_right": ("turntable", _rough_arm(-outside, -ARM_Y0)),
-        "brace": ("turntable", _span((-30, -20), (-ARM_Y0, ARM_Y0), (48, 64))),
+        "brace": ("turntable", span((-30, -20), (-ARM_Y0, ARM_Y0), (48, 64))),
         "turntable": ("turntable", Pos(0, 0, PLATE_Z0 + PLATE_T / 2) * Cylinder(PLATE_R, PLATE_T)),
-        "tray": ("turntable", _span((-5, 21), (-34, 34), (PLATE_TOP, 60))
-                 + _span((21, 72), (-54, 54), (PLATE_TOP, 60))),
+        "tray": ("turntable", span((-5, 21), (-34, 34), (PLATE_TOP, 60))
+                 + span((21, 72), (-54, 54), (PLATE_TOP, 60))),
         "base": ("fixed", Pos(0, 0, floor) * Cylinder(PLATE_R, 8, align=DOWN)
                  + Pos(0, 0, floor - 8) * Cylinder(32, 50, align=DOWN)),
     }
@@ -111,7 +105,7 @@ def build(p: Params, az: float = 0, el: float = 0, slide: float = 0, focus: floa
         add(name, group, where * shape, shape.volume * PETG)
 
     # The telescope's weight acts where it balances; the camera's at the end of the eyepiece.
-    rear, _ = vendor.tube_ends(p)
+    rear, _ = tube_ends(p)
     balance = (along_rail * Pos(rear + p.tube_balance, 0, 0)).position
     for name, shape in vendor.telescope(p, focus, camera_roll).items():
         shape = along_rail * shape
@@ -125,7 +119,7 @@ def build(p: Params, az: float = 0, el: float = 0, slide: float = 0, focus: floa
     # Horn toward the tube, case toward the rear.
     add("focus servo", "tube", along_rail * knob * Rot(90, 0, 0) * Rot(0, 0, 180) * vendor.servo(p),
         p.mass_servo)
-    add("imu", "tube", along_rail * _span((IMU_X - 12, IMU_X + 12), (-22, 22), (IMU_TOP, IMU_TOP + 6)),
+    add("imu", "tube", along_rail * span((IMU_X - 12, IMU_X + 12), (-22, 22), (IMU_TOP, IMU_TOP + 6)),
         10)
 
     sector = gears.sector_teeth(p, detail)

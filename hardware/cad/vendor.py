@@ -1,20 +1,13 @@
 """Simple models of the bought and existing parts, for checking fits and clearances."""
 
-from build123d import Align, Box, Cylinder, Pos, Rot, Shape
+from build123d import Box, Cylinder, Pos, Rot, Shape
 
-from params import TUBE_X, Params
-
-UP = (Align.CENTER, Align.CENTER, Align.MIN)
-DOWN = (Align.CENTER, Align.CENTER, Align.MAX)
+from params import Params, tube_ends
+from shapes import DOWN, UP
 
 
 def _along_x(x0: float, x1: float, diameter: float) -> Shape:
     return Pos((x0 + x1) / 2, 0, 0) * Rot(0, 90, 0) * Cylinder(diameter / 2, x1 - x0)
-
-
-def tube_ends(p: Params) -> tuple[float, float]:
-    """Rear and front end of the straight tube along the tube frame's x axis."""
-    return TUBE_X - p.tube_straight_len / 2, TUBE_X + p.tube_straight_len / 2
 
 
 def telescope(p: Params, focus: float = 0.5, camera_roll: float = 0) -> dict[str, Shape]:

@@ -39,6 +39,11 @@ ARM_Y0 = 51.0  # inner face of the left arm; the right one mirrors it
 ROLLER_R = 76.0
 ROLLER_ANGLES = tuple(22.5 + 45 * i for i in range(8))
 
+# --- Fits, set from the test prints ---
+FIT_BEARING = 0.1  # added to a bearing pocket's diameter
+FIT_SLIDE = 0.3  # added to a hole something slides into
+LINER_T = 1.0  # TPU liner between the rings and the tube
+
 DEFAULT = Path(__file__).with_name("measurements.toml")
 CONFIRMED = {"measured", "standard"}
 SOURCES = CONFIRMED | {"v2", "guess"}
@@ -81,3 +86,8 @@ def load(path: Path = DEFAULT, **override: float) -> Params:
         raise KeyError(f"no measurement named {sorted(unknown)}")
     values = {name: float(entry["value"]) for name, entry in entries.items()} | override
     return Params(values, entries)
+
+
+def tube_ends(p: Params) -> tuple[float, float]:
+    """Rear and front end of the straight tube along the tube frame's x axis."""
+    return TUBE_X - p.tube_straight_len / 2, TUBE_X + p.tube_straight_len / 2

@@ -3,12 +3,12 @@
 from functools import cache
 from math import cos, radians, sin
 
-from build123d import Align, Cylinder, Polyline, Pos, Rot, Shape, extrude, make_face
+from build123d import Cylinder, Polyline, Pos, Rot, Shape, extrude, make_face
 from py_gearworks import SpurGear, SpurRingGear
 
 from params import PLATE_TOP, Params
+from shapes import UP
 
-UP = (Align.CENTER, Align.CENTER, Align.MIN)
 
 MODULE = 1.5
 PINION_TEETH = 15

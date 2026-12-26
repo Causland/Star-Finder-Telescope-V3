@@ -2,7 +2,8 @@ import pytest
 from build123d import Box, Rot, import_step
 
 from export import export_part
-from registry import PARTS, PrintedPart
+from parts import PARTS
+from registry import PrintedPart
 
 
 def cube(needs):

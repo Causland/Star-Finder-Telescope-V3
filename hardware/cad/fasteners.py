@@ -5,12 +5,12 @@ Every cutter has its axis on z and its open end at z = 0, and reaches down.
 
 from math import sqrt
 
-from build123d import (Align, Box, Cylinder, GridLocations, Pos, RegularPolygon, Rot,
+from build123d import (Box, Cylinder, GridLocations, Pos, RegularPolygon, Rot,
                        Shape, SlotCenterToCenter, extrude)
 
-from params import Params
+from params import FIT_BEARING, Params
+from shapes import DOWN
 
-DOWN = (Align.CENTER, Align.CENTER, Align.MAX)
 
 CLEARANCE = {"M3": 3.4, "M4": 4.5, "M5": 5.5}
 NUT_FLATS = {"M3": 5.5, "M4": 7.0, "M5": 8.0}
@@ -58,6 +58,10 @@ def insert_hole(p: Params, size: str, fit: float = FIT_INSERT) -> Shape:
     od = getattr(p, f"insert_{size.lower()}_od")
     depth = getattr(p, f"insert_{size.lower()}_len") + 1
     return Cylinder((od - 0.4 + fit) / 2, depth, align=DOWN)
+
+
+def bearing_pocket(p: Params, kind: str, depth: float, fit: float = FIT_BEARING) -> Shape:
+    return Cylinder((getattr(p, f"b{kind}_od") + fit) / 2, depth, align=DOWN)
 
 
 def servo_cutout(p: Params, depth: float, slide_x: float = 0, slide_y: float = 0) -> Shape:
