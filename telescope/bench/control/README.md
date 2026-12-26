@@ -9,7 +9,7 @@ The accelerometer and magnetometer on I2C feed the loop through the firmware's r
 the console can override the tube elevation and the link state. It is not part of the
 firmware image.
 
-It runs on the same runtime as the firmware (`esp32::Runtime`): the control loop on
+It runs on the same runtime as the firmware (`esp32::Runtime` over `runtime::TaskLoops`): the control loop on
 core 1, the Wi-Fi access point and TCP command link on core 0. The serial console and
 a network client therefore drive the same loop. The bench has no camera and takes no firmware
 update: those requests are refused, and boot logs `no OTA update partition`.

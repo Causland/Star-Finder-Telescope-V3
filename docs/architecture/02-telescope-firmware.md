@@ -235,8 +235,10 @@ Five hand-offs connect them:
   network task when telemetry is due.
 
 The loops themselves (`runtime`: socket shell, network loop,
-telemetry publisher, control runner, camera runner, capture server) are
-portable; the tasks, queues, and core pinning are a platform concern (`platform_esp32`).
+telemetry publisher, control runner, camera runner, capture server) are portable, and so is
+one pass of each task (`runtime::TaskLoops`). The tasks, queues, locks and core pinning are a
+platform concern: `esp32::Runtime` on the telescope, `sim::Runtime` (threads) in
+`telescope-sim`.
 
 Constraints that any change to this model must keep:
 
@@ -257,6 +259,7 @@ telescope/
   main/                 ESP32 composition root (app_main)
   components/
     core/               application core + hardware interfaces (builds under both)
+    runtime/            portable task loops and socket servers (builds under both)
     platform_esp32/     ESP-IDF drivers
     proto/              nanopb code generated from ../proto (builds under both)
   host/                 host-only build: test/ (unit tests), sim/ (telescope-sim)

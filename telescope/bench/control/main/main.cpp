@@ -13,6 +13,7 @@
 #include "core/axis_id.hpp"
 #include "core/config/config.hpp"
 #include "core/config/config_store.hpp"
+#include "core/config/default_config.hpp"
 #include "core/control/control_loop.hpp"
 #include "core/dispatch/command_dispatcher.hpp"
 #include "core/gps/gps.hpp"
@@ -74,7 +75,6 @@ using bench::AXIS_CONFIG;
 using bench::nowUs;
 using bench::parseDouble;
 using bench::parseU32;
-using bench::SHAPER_CONFIG;
 
 /// GPIO wired to the elevation low limit switch (normally open, to ground).
 constexpr int EL_LOW_SWITCH_GPIO{32};
@@ -87,29 +87,6 @@ constexpr int GPS_RX_GPIO{16};
 
 /// Feedback 360 period (datasheet), in µs.
 constexpr uint32_t FEEDBACK_PERIOD_US{1100};
-
-/// Bench defaults: every axis is the bench servo. Caps are shaft degrees: az as the
-/// servo bench default; el and focus slower, so they are easy to tell apart in the CSV.
-constexpr core::ControlLoopConfig_t CONFIG{
-    .supervisor = {.horizonLimitDeg = 10.0,
-                   .horizonHysteresisDeg = 2.0,
-                   .caps = {{{.maxRateDps = 90.0, .maxAccelDps2 = 180.0},
-                             {.maxRateDps = 30.0, .maxAccelDps2 = 60.0},
-                             {.maxRateDps = 30.0, .maxAccelDps2 = 60.0}}},
-                   .imuImplausibleTimeoutUs = 500'000,
-                   .settleTimeoutUs = 5'000'000},
-    .imu = {.gravityToleranceG = 0.1, .filterTimeConstantUs = 100'000, .staleTimeoutUs = 200'000},
-    .axes = {AXIS_CONFIG, AXIS_CONFIG, AXIS_CONFIG},
-    .shapers = {SHAPER_CONFIG, SHAPER_CONFIG, SHAPER_CONFIG},
-};
-
-/// Every tunable's default: the control loop's, plus the network's and GPS's boot values.
-constexpr core::Config_t DEFAULTS{
-    .control = CONFIG,
-    .network = {.telemetryRateHz = 10.0F, .linkSilenceTimeoutUs = 3'000'000},
-    .gps = {.staleTimeoutUs = 5'000'000},
-    .logForwarder = {.minLevel = starfinder_LogLevel_LOG_LEVEL_INFO, .linesPerStep = 16},
-};
 
 /// Start of a `track` or `point` trajectory after the command, in µs: time for the
 /// uploads to land and for the axes to slew to the first point.
@@ -442,7 +419,7 @@ constexpr const char* CSV_HEADER{
 /// The bench: drivers, a virtual focus servo, the control loop on the shared runtime (which also
 /// serves the Wi-Fi command link), a printer, and console commands. Its hooks add the
 /// console's inputs and print every tick's results.
-class Bench final : public esp32::ControlHooks
+class Bench final : public runtime::ControlHooks
 {
 public:
   /// @param[in] servos the az and el servo drivers.
@@ -466,17 +443,17 @@ public:
         m_gps{config.current().gps, m_nmeaTee},
         m_forwarder{m_logCapture, core::toCoreLevel(config.current().logForwarder.minLevel),
                     config.current().logForwarder.linesPerStep},
-        m_runtime{m_loop,
-                  *this,
-                  m_dispatcher,
-                  m_telemetry,
-                  config,
-                  m_gps,
-                  m_ota,
-                  {.forwarder = m_forwarder,
+        m_runtime{{.loop = m_loop,
+                   .hooks = *this,
+                   .dispatcher = m_dispatcher,
+                   .telemetry = m_telemetry,
+                   .config = config,
+                   .gps = m_gps,
+                   .ota = m_ota,
+                   .forwarder = m_forwarder,
                    .tickEvents = m_tickEvents,
-                   .networkEvents = m_networkEvents},
-                  m_cameraRunner}
+                   .networkEvents = m_networkEvents,
+                   .camera = m_cameraRunner}}
   {
   }
 
@@ -505,7 +482,7 @@ public:
 
   // --- Hooks (control task) ---
 
-  core::TickInputs_t inputs(uint64_t atUs, core::LinkState link) override
+  core::LinkState beforeTick(uint64_t atUs, core::LinkState link) override
   {
     m_tickStartUs = atUs;
     switch (m_linkMode.load())
@@ -522,7 +499,7 @@ public:
       link = core::LinkState::DISCONNECTED;
       break;
     }
-    return {.link = link};
+    return link;
   }
 
   void ticked(const core::ControlSnapshot_t& snap,
@@ -983,7 +960,7 @@ extern "C" void app_main()
 {
   esp32::startNvs();
   static esp32::NvsSettingsStore settings;
-  static core::ConfigStore config{DEFAULTS, settings};
+  static core::ConfigStore config{core::DEFAULT_CONFIG, settings};
   if (const auto& field{config.invalidField()})
   {
     std::printf("config: %s (%s), booting on defaults\n",

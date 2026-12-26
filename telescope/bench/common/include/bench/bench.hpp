@@ -4,6 +4,7 @@
 #pragma once
 
 #include "core/axis/axis.hpp"
+#include "core/config/default_config.hpp"
 #include "core/setpoint/shaper.hpp"
 #include "esp32/mcpwm_pulse_capture.hpp"
 #include "esp32/mcpwm_pwm_output.hpp"
@@ -39,30 +40,11 @@ inline constexpr uint32_t LOOP_HZ{100};
 /// Control loop period.
 inline constexpr TickType_t LOOP_PERIOD{pdMS_TO_TICKS(1000 / LOOP_HZ)};
 
-/// The bench servo: bare shaft (gear ratio 1), datasheet calibration, and the PD gains,
-/// speed curve, and hold band measured on the servo bench (servo/README.md).
-inline constexpr core::AxisConfig_t AXIS_CONFIG{
-    .feedback = {.dutyMin = 0.029,
-                 .dutyMax = 0.971,
-                 .periodMinUs = 950,
-                 .periodMaxUs = 1250,
-                 .staleTimeoutUs = 60'000,
-                 .maxShaftSpeedDps = 900.0},
-    .pid = {.kP = 0.01, .kD = 0.0005, .integralLimit = 0.2, .derivativeFilterUs = 20'000},
-    // No motion from 1478 to 1534 µs; ≈ 45°/s just past the deadband, rising ≈ 3.5°/s per
-    // µs (≈ 710°/s at the 220 µs offset).
-    .output = {.centerUs = 1506,
-               .deadbandUs = 30,
-               .maxOffsetUs = 220,
-               .minSpeedDps = 45.0,
-               .maxSpeedDps = 710.0},
-    .gearRatio = 1.0,
-    .reversed = false,
-    .holdBandDeg = 3.0,
-};
+/// The bench servo; the firmware's default axis, measured on the servo bench (servo/README.md).
+inline constexpr core::AxisConfig_t AXIS_CONFIG{core::DEFAULT_AXIS_CONFIG};
 
 /// Shaper settle tolerance: the hold band.
-inline constexpr core::ShaperConfig_t SHAPER_CONFIG{.settleToleranceDeg = AXIS_CONFIG.holdBandDeg};
+inline constexpr core::ShaperConfig_t SHAPER_CONFIG{core::DEFAULT_SHAPER_CONFIG};
 
 /// One bench servo's drivers.
 struct ServoDrivers

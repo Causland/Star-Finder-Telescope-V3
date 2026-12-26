@@ -4,6 +4,7 @@
 #include "core/axis_id.hpp"
 #include "core/config/config.hpp"
 #include "core/config/config_store.hpp"
+#include "core/config/default_config.hpp"
 #include "core/control/control_loop.hpp"
 #include "core/dispatch/command_dispatcher.hpp"
 #include "core/gps/gps.hpp"
@@ -58,53 +59,6 @@ constexpr const char* VERSION{"sim"};
 /// Settings file used when `--settings` is not given.
 constexpr const char* DEFAULT_SETTINGS{"telescope-sim-settings.bin"};
 
-// Firmware defaults, as in main/main.cpp: the servo bench calibration on every axis (gear
-// ratio 1). The simulated servos below match them.
-
-/// Every axis: the bench servo.
-constexpr core::AxisConfig_t AXIS_CONFIG{
-    .feedback = {.dutyMin = 0.029,
-                 .dutyMax = 0.971,
-                 .periodMinUs = 950,
-                 .periodMaxUs = 1250,
-                 .staleTimeoutUs = 60'000,
-                 .maxShaftSpeedDps = 900.0},
-    .pid = {.kP = 0.01, .kD = 0.0005, .integralLimit = 0.2, .derivativeFilterUs = 20'000},
-    .output = {.centerUs = 1506,
-               .deadbandUs = 30,
-               .maxOffsetUs = 220,
-               .minSpeedDps = 45.0,
-               .maxSpeedDps = 710.0},
-    .gearRatio = 1.0,
-    .reversed = false,
-    .holdBandDeg = 3.0,
-};
-
-/// Shaper settle tolerance: the hold band.
-constexpr core::ShaperConfig_t SHAPER_CONFIG{.settleToleranceDeg = AXIS_CONFIG.holdBandDeg};
-
-/// Control loop defaults.
-constexpr core::ControlLoopConfig_t CONTROL_CONFIG{
-    .supervisor = {.horizonLimitDeg = 10.0,
-                   .horizonHysteresisDeg = 2.0,
-                   .caps = {{{.maxRateDps = 90.0, .maxAccelDps2 = 180.0},
-                             {.maxRateDps = 30.0, .maxAccelDps2 = 60.0},
-                             {.maxRateDps = 30.0, .maxAccelDps2 = 60.0}}},
-                   .imuImplausibleTimeoutUs = 500'000,
-                   .settleTimeoutUs = 5'000'000},
-    .imu = {.gravityToleranceG = 0.1, .filterTimeConstantUs = 100'000, .staleTimeoutUs = 200'000},
-    .axes = {AXIS_CONFIG, AXIS_CONFIG, AXIS_CONFIG},
-    .shapers = {SHAPER_CONFIG, SHAPER_CONFIG, SHAPER_CONFIG},
-};
-
-/// Every tunable's default.
-constexpr core::Config_t DEFAULTS{
-    .control = CONTROL_CONFIG,
-    .network = {.telemetryRateHz = 10.0F, .linkSilenceTimeoutUs = 3'000'000},
-    .gps = {.staleTimeoutUs = 5'000'000},
-    .logForwarder = {.minLevel = starfinder_LogLevel_LOG_LEVEL_INFO, .linesPerStep = 16},
-};
-
 /// UDP port on 127.0.0.1 that gets the truth channel when `--truth-port` is not given. Not 8002:
 /// that is the log port, and both go to the same machine here.
 constexpr uint16_t DEFAULT_TRUTH_PORT{8003};
@@ -113,7 +67,7 @@ constexpr uint16_t DEFAULT_TRUTH_PORT{8003};
 struct Options_t
 {
   std::string settingsPath{DEFAULT_SETTINGS}; ///< The settings file.
-  sim::RuntimePorts_t ports;                  ///< Where to listen and send.
+  runtime::RuntimePorts_t ports;              ///< Where to listen and send.
   uint16_t truthPort{DEFAULT_TRUTH_PORT};     ///< UDP port of the truth channel; 0 disables it.
   std::optional<std::string> scenarioPath;    ///< The scenario file, or none for the defaults.
   std::optional<std::string> otaDir; ///< The firmware slot's directory, or none for the default.
@@ -267,17 +221,14 @@ const char* modeName(core::Mode mode)
 }
 
 /// The simulator's per-tick hooks: mode changes are logged, and every tick goes to the event
-/// detector. The OTA session is ticked by `sim::Runtime`, so none is reported here.
-class SimHooks final : public sim::ControlHooks
+/// detector.
+class SimHooks final : public runtime::ControlHooks
 {
 public:
   /// @param[in] events the detector that records events from each tick's snapshot.
   explicit SimHooks(core::TickEventDetector& events) : m_events{events} {}
 
-  core::TickInputs_t inputs(uint64_t /*nowUs*/, core::LinkState link) override
-  {
-    return {.link = link};
-  }
+  core::LinkState beforeTick(uint64_t /*nowUs*/, core::LinkState link) override { return link; }
 
   void ticked(const core::ControlSnapshot_t& snapshot,
               std::span<const core::IntentResult_t> /*results*/) override
@@ -362,7 +313,7 @@ int main(int argc, char** argv)
 
   const sim::Clock clock;
   sim::FileSettingsStore settings{options->settingsPath};
-  core::ConfigStore config{DEFAULTS, settings};
+  core::ConfigStore config{core::DEFAULT_CONFIG, settings};
   if (const auto& field{config.invalidField()})
   {
     (void)std::printf("config: %s (%s), booting on defaults\n",
@@ -413,22 +364,24 @@ int main(int argc, char** argv)
   sim::SimCamera camera;
   runtime::CameraRunner cameraRunner{camera};
   core::CommandDispatcher dispatcher{VERSION, telemetry, config, &cameraRunner};
-  sim::Runtime runtime{
-      clock,
-      loop,
-      hooks,
-      dispatcher,
-      telemetry,
-      config,
-      gps,
-      ota,
-      {.forwarder = forwarder, .tickEvents = tickEvents, .networkEvents = networkEvents},
-      cameraRunner,
-      options->ports};
+  sim::Runtime runtime{clock,
+                       {.loop = loop,
+                        .hooks = hooks,
+                        .dispatcher = dispatcher,
+                        .telemetry = telemetry,
+                        .config = config,
+                        .gps = gps,
+                        .ota = ota,
+                        .forwarder = forwarder,
+                        .tickEvents = tickEvents,
+                        .networkEvents = networkEvents,
+                        .camera = cameraRunner},
+                       options->ports};
 
-  if (const std::expected<void, int> started{runtime.start()}; !started)
+  if (const std::expected<void, runtime::OpenError_t> started{runtime.start()}; !started)
   {
-    (void)std::fprintf(stderr, "cannot start: %s\n", std::strerror(started.error()));
+    (void)std::fprintf(stderr, "cannot start: %s: %s\n", started.error().socket,
+                       std::strerror(started.error().error));
     return 1;
   }
   (void)std::printf("listening on port %u\n", static_cast<unsigned>(runtime.commandPort()));

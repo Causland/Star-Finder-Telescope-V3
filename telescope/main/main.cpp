@@ -1,9 +1,9 @@
 /// @file
 /// ESP32 entry point and composition root.
 
-#include "core/axis/axis.hpp"
 #include "core/config/config.hpp"
 #include "core/config/config_store.hpp"
+#include "core/config/default_config.hpp"
 #include "core/control/control_loop.hpp"
 #include "core/dispatch/command_dispatcher.hpp"
 #include "core/gps/gps.hpp"
@@ -83,66 +83,15 @@ constexpr esp32::ArducamConfig_t CAMERA_CONFIG{
 /// MCPWM group shared by every axis.
 constexpr int MCPWM_GROUP{0};
 
-// Provisional defaults: the servo bench calibration on every axis (gear ratio 1). The config
-// store boots from what was saved, or from these when nothing valid is stored.
-
-/// Every axis: the bench servo (see bench/common/include/bench/bench.hpp).
-constexpr core::AxisConfig_t AXIS_CONFIG{
-    .feedback = {.dutyMin = 0.029,
-                 .dutyMax = 0.971,
-                 .periodMinUs = 950,
-                 .periodMaxUs = 1250,
-                 .staleTimeoutUs = 60'000,
-                 .maxShaftSpeedDps = 900.0},
-    .pid = {.kP = 0.01, .kD = 0.0005, .integralLimit = 0.2, .derivativeFilterUs = 20'000},
-    .output = {.centerUs = 1506,
-               .deadbandUs = 30,
-               .maxOffsetUs = 220,
-               .minSpeedDps = 45.0,
-               .maxSpeedDps = 710.0},
-    .gearRatio = 1.0,
-    .reversed = false,
-    .holdBandDeg = 3.0,
-};
-
-/// Shaper settle tolerance: the hold band.
-constexpr core::ShaperConfig_t SHAPER_CONFIG{.settleToleranceDeg = AXIS_CONFIG.holdBandDeg};
-
-/// Control loop defaults (bench values, provisional).
-constexpr core::ControlLoopConfig_t CONFIG{
-    .supervisor = {.horizonLimitDeg = 10.0,
-                   .horizonHysteresisDeg = 2.0,
-                   .caps = {{{.maxRateDps = 90.0, .maxAccelDps2 = 180.0},
-                             {.maxRateDps = 30.0, .maxAccelDps2 = 60.0},
-                             {.maxRateDps = 30.0, .maxAccelDps2 = 60.0}}},
-                   .imuImplausibleTimeoutUs = 500'000,
-                   .settleTimeoutUs = 5'000'000},
-    .imu = {.gravityToleranceG = 0.1, .filterTimeConstantUs = 100'000, .staleTimeoutUs = 200'000},
-    .axes = {AXIS_CONFIG, AXIS_CONFIG, AXIS_CONFIG},
-    .shapers = {SHAPER_CONFIG, SHAPER_CONFIG, SHAPER_CONFIG},
-};
-
-/// Every tunable's default: the control loop's, plus the network's and GPS's boot values.
-constexpr core::Config_t DEFAULTS{
-    .control = CONFIG,
-    .network = {.telemetryRateHz = 10.0F, .linkSilenceTimeoutUs = 3'000'000},
-    .gps = {.staleTimeoutUs = 5'000'000},
-    .logForwarder = {.minLevel = starfinder_LogLevel_LOG_LEVEL_INFO, .linesPerStep = 16},
-};
-
 /// The application's per-tick hooks: state changes are recorded for the log forwarder, which
-/// formats and sends them from the network task. The OTA session is ticked by `esp32::Runtime`,
-/// so none is reported here.
-class MainHooks final : public esp32::ControlHooks
+/// formats and sends them from the network task.
+class MainHooks final : public runtime::ControlHooks
 {
 public:
   /// @param[in] events records what changed from tick to tick; must outlive the hooks.
   explicit MainHooks(core::TickEventDetector& events) : m_events{events} {}
 
-  core::TickInputs_t inputs(uint64_t /*nowUs*/, core::LinkState link) override
-  {
-    return {.link = link};
-  }
+  core::LinkState beforeTick(uint64_t /*nowUs*/, core::LinkState link) override { return link; }
 
   void ticked(const core::ControlSnapshot_t& snapshot,
               std::span<const core::IntentResult_t> /*results*/) override
@@ -167,7 +116,7 @@ extern "C" void app_main()
 
   esp32::startNvs();
   static esp32::NvsSettingsStore settings;
-  static core::ConfigStore config{DEFAULTS, settings};
+  static core::ConfigStore config{core::DEFAULT_CONFIG, settings};
   if (const auto& field{config.invalidField()})
   {
     ESP_LOGW(TAG, "config: %s (%s), booting on defaults",
@@ -263,16 +212,17 @@ extern "C" void app_main()
   static MainHooks hooks{tickEvents};
   static core::Telemetry telemetry{version, config.current().network.telemetryRateHz};
   static core::CommandDispatcher dispatcher{version, telemetry, config, &cameraRunner};
-  static esp32::Runtime runtime{
-      loop,
-      hooks,
-      dispatcher,
-      telemetry,
-      config,
-      gps,
-      ota,
-      {.forwarder = forwarder, .tickEvents = tickEvents, .networkEvents = networkEvents},
-      cameraRunner};
+  static esp32::Runtime runtime{{.loop = loop,
+                                 .hooks = hooks,
+                                 .dispatcher = dispatcher,
+                                 .telemetry = telemetry,
+                                 .config = config,
+                                 .gps = gps,
+                                 .ota = ota,
+                                 .forwarder = forwarder,
+                                 .tickEvents = tickEvents,
+                                 .networkEvents = networkEvents,
+                                 .camera = cameraRunner}};
 
   esp32::startWifiAp();
   runtime.start();
