@@ -55,6 +55,14 @@ struct AxisEnd_t
   std::optional<double> switchDeg;
 };
 
+/// The side a constant load, such as an unbalanced tube, keeps an axis's gears pressed to.
+enum class GearLoad : int8_t
+{
+  LOW = -1, ///< The load pulls the axis toward its low-angle end.
+  NONE = 0, ///< Balanced: the axis stays where the gears last pushed it.
+  HIGH = 1, ///< The load pulls the axis toward its high-angle end.
+};
+
 /// One axis of the mount: a servo, its gearing to the axis, and its mechanical ends.
 struct AxisParams_t
 {
@@ -65,6 +73,10 @@ struct AxisParams_t
   double startShaftDeg{}; ///< Shaft angle within its turn at startup, in degrees.
   AxisEnd_t low;          ///< The low-angle end of travel.
   AxisEnd_t high;         ///< The high-angle end of travel.
+  /// Total free play of the gears, in degrees of the axis: the axis stays within half of it
+  /// either side of where the gears are. The servo's feedback does not show it. Not below 0.
+  double backlashDeg{};
+  GearLoad gearLoad{GearLoad::NONE}; ///< The side of the play that a load keeps the axis on.
 };
 
 /// The whole mount.
@@ -77,7 +89,7 @@ struct MountParams_t
 /// True state of one axis.
 struct AxisTruth_t
 {
-  double axisDeg{};                    ///< True axis angle, in degrees.
+  double axisDeg{};                    ///< True axis angle, gear play included, in degrees.
   double shaftDeg{};                   ///< Shaft angle since startup, multi-turn, in degrees.
   double shaftSpeedDps{};              ///< Shaft speed, in °/s.
   std::optional<uint32_t> pulseUs;     ///< Pulse width driving the servo, or none when unpowered.
@@ -171,6 +183,8 @@ private:
   {
     double shaftDeg{};                 ///< Shaft angle since startup, multi-turn, in degrees.
     double shaftSpeedDps{};            ///< Shaft speed, in °/s.
+    double axisDeg{};                  ///< True axis angle, in degrees.
+    double gearStartDeg{};             ///< Where the gears are at startup, in axis degrees.
     std::optional<uint32_t> pulseUs;   ///< Pulse width driving the servo, or none.
     std::optional<double> minShaftDeg; ///< Lowest shaft angle the stops allow, or none.
     std::optional<double> maxShaftDeg; ///< Highest shaft angle the stops allow, or none.
@@ -206,9 +220,11 @@ private:
   /// @return whether the switch reads pressed now. The caller holds `m_mutex`.
   [[nodiscard]] bool switchLocked(std::size_t axis, LimitEnd end) const;
 
+  /// Move the axis to where the gears, the load, and the stops put it, after the shaft has
+  /// moved. The caller holds `m_mutex`.
+  ///
   /// @param[in] axis an axis index.
-  /// @return the axis's true angle now, in degrees. The caller holds `m_mutex`.
-  [[nodiscard]] double axisDegLocked(std::size_t axis) const;
+  void moveAxisLocked(std::size_t axis);
 
   /// @param[in] axis an axis index.
   /// @return the axis's true state. The caller holds `m_mutex`.

@@ -3,6 +3,7 @@
 
 #include "core/axis_id.hpp"
 #include "sim/key_value_file.hpp"
+#include "sim/mount.hpp"
 #include "sim/scenario.hpp"
 #include "sim/sim_command.hpp"
 
@@ -52,6 +53,8 @@ void expectSameAxis(const sim::AxisParams_t& actual, const sim::AxisParams_t& ex
   EXPECT_EQ(actual.low.switchDeg, expected.low.switchDeg);
   EXPECT_EQ(actual.high.stopDeg, expected.high.stopDeg);
   EXPECT_EQ(actual.high.switchDeg, expected.high.switchDeg);
+  EXPECT_EQ(actual.backlashDeg, expected.backlashDeg);
+  EXPECT_EQ(actual.gearLoad, expected.gearLoad);
 }
 
 TEST(Scenario, DefaultsAreTheSimulatorsMount)
@@ -108,6 +111,7 @@ TEST(Scenario, AxisSectionsOverrideTheirAxis)
                    "high_switch_deg = 85\nservo_center_us = 1500\nservo_deadband_us = 20\n"
                    "servo_full_speed_offset_us = 200\nservo_max_speed_dps = 600\n"
                    "servo_lag_us = 0\nservo_noise_dps = 0\nfeedback_jitter_us = 0\n"
+                   "backlash_deg = 0.3\ngear_load = low\n"
                    "[focus]\nstart_deg = -170\n")};
   if (!scenario)
   {
@@ -131,10 +135,22 @@ TEST(Scenario, AxisSectionsOverrideTheirAxis)
   EXPECT_EQ(el.servo.lagTimeConstantUs, 0U);
   EXPECT_EQ(el.servo.speedNoiseDps, 0.0);
   EXPECT_EQ(el.servo.feedbackJitterUs, 0U);
+  EXPECT_EQ(el.backlashDeg, 0.3);
+  EXPECT_EQ(el.gearLoad, sim::GearLoad::LOW);
   EXPECT_EQ(scenario->mount.axes.at(core::FOCUS).startDeg, -170.0);
   // The other axes keep their defaults.
   expectSameAxis(scenario->mount.axes.at(core::AZ), sim::defaultScenario().mount.axes.at(core::AZ));
   EXPECT_EQ(scenario->mount.axes.at(core::FOCUS).low.switchDeg, std::optional<double>{-190.0});
+}
+
+TEST(Scenario, AnUnknownGearLoadIsAnError)
+{
+  const std::expected<sim::Scenario_t, sim::KeyValueError_t> scenario{
+      scenarioFrom("[el]\ngear_load = down\n")};
+
+  ASSERT_FALSE(scenario.has_value());
+  EXPECT_EQ(scenario.error().line, 2U);
+  EXPECT_THAT(scenario.error().what, HasSubstr("none, low or high"));
 }
 
 TEST(Scenario, ImuSectionOverridesTheImuAndTheBase)

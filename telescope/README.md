@@ -186,7 +186,7 @@ at = 15 feedback_lost el off
 | Section | Keys |
 | --- | --- |
 | `[mount]` | `seed` (speed noise and feedback jitter; same seed, same run) |
-| `[az]`, `[el]`, `[focus]` | `start_deg` (true axis angle at startup), `start_shaft_deg`, `gear_ratio` (shaft turns per axis turn), `reversed` (`true`/`false`), `low_stop_deg`, `low_switch_deg`, `high_stop_deg`, `high_switch_deg` (true axis angles; `none` removes the stop or switch), `servo_center_us`, `servo_deadband_us`, `servo_full_speed_offset_us`, `servo_max_speed_dps`, `servo_lag_us` (speed lag time constant), `servo_noise_dps`, `feedback_jitter_us` |
+| `[az]`, `[el]`, `[focus]` | `start_deg` (true axis angle at startup), `start_shaft_deg`, `gear_ratio` (shaft turns per axis turn), `reversed` (`true`/`false`), `low_stop_deg`, `low_switch_deg`, `high_stop_deg`, `high_switch_deg` (true axis angles; `none` removes the stop or switch), `servo_center_us`, `servo_deadband_us`, `servo_full_speed_offset_us`, `servo_max_speed_dps`, `servo_lag_us` (speed lag time constant), `servo_noise_dps`, `feedback_jitter_us`, `backlash_deg` (total free play of the gears, in axis degrees; the feedback does not show it), `gear_load` (`none`, `low` or `high`: the end a load, such as an unbalanced tube, pulls the axis toward, which keeps the gears on one side of their play) |
 | `[imu]` | `base_heading_deg` (heading of azimuth axis angle 0, clockwise from true north), `base_pitch_deg` (forward side up), `base_roll_deg` (left side up), `field_ut`, `inclination_deg`, `declination_deg` (the Earth's field), `accel_bias_g = x y z`, `accel_noise_g`, `mag_bias_ut = x y z`, `mag_noise_ut` (tube frame; noise is a standard deviation), `sample_period_us`, `seed` |
 | `[gps]` | `lat_deg`, `lon_deg`, `alt_m`, `time_to_fix_s` (first fix after startup), `never_fix` (`true`/`false`) |
 | `[events]` | `at = SECONDS COMMAND`, repeatable: apply a runtime command (below) once telescope time reaches SECONDS |
@@ -239,7 +239,8 @@ turns it off), holding one line of JSON:
 true north in [0, 360), and elevation above the horizon, from the true axis angles and the base's
 heading and tilt. `gps_fix` is whether the receiver has a fix now (its sentences from now on
 report one; telemetry follows within about a second). Per axis: `axis_deg` is the true axis
-angle, `shaft_deg` the servo shaft angle since startup (multi-turn), `shaft_speed_dps` the shaft
+angle, `shaft_deg` the servo shaft angle since startup (multi-turn; it differs from `axis_deg` by
+the gear play as well as the ratio), `shaft_speed_dps` the shaft
 speed in °/s, `pulse_us` the pulse width driving the servo or `null` while it is unpowered,
 `commanded_speed_dps` the speed that pulse asks for, `low_switch`/`high_switch` what the limit
 switches read (stuck or not), `low_switch_stuck`/`high_switch_stuck` an injected stuck value or

@@ -81,12 +81,21 @@ double dutyAt(const ServoParams_t& servo, double shaftDeg)
 }
 
 /// @param[in] params the axis.
-/// @param[in] axisDeg a true axis angle, in degrees.
-/// @return the shaft angle at that axis angle, multi-turn, in degrees.
-double shaftDegAt(const AxisParams_t& params, double axisDeg)
+/// @param[in] gearStartDeg where the gears are at startup, in degrees of the axis.
+/// @param[in] gearDeg where the gears are, in degrees of the axis.
+/// @return the shaft angle there, multi-turn, in degrees.
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): two gear angles, named so.
+double shaftDegAt(const AxisParams_t& params, double gearStartDeg, double gearDeg)
 {
   const double sign{params.reversed ? -1.0 : 1.0};
-  return params.startShaftDeg + (sign * (axisDeg - params.startDeg) * params.gearRatio);
+  return params.startShaftDeg + (sign * (gearDeg - gearStartDeg) * params.gearRatio);
+}
+
+/// @param[in] params the axis.
+/// @return how far a load holds the axis from where the gears are, in degrees; 0 for no load.
+double loadOffsetDeg(const AxisParams_t& params)
+{
+  return static_cast<double>(std::to_underlying(params.gearLoad)) * params.backlashDeg / 2.0;
 }
 
 /// @param[in] value a time, in µs.
@@ -121,8 +130,9 @@ double commandedSpeedDps(const ServoParams_t& servo, std::optional<uint32_t> pul
   return fraction * servo.maxSpeedDps;
 }
 
-/// @details The stops are turned into shaft limits once, so the physics runs on the shaft
-/// alone. A start outside the stops is moved to the nearest stop.
+/// @details The stops are turned into shaft limits once: a stop holds the axis, so the shaft
+/// can turn on past it by half the gear play. A start outside the stops is moved to the nearest
+/// stop.
 Mount::Mount(const MountParams_t& params) : m_params{params}
 {
   for (std::size_t axis{}; axis < core::AXIS_COUNT; ++axis)
@@ -139,15 +149,20 @@ Mount::Mount(const MountParams_t& params) : m_params{params}
 
     AxisState_t& state{m_axes.at(axis)};
     state.shaftDeg = axisParams.startShaftDeg;
+    state.axisDeg = axisParams.startDeg;
+    state.gearStartDeg = axisParams.startDeg - loadOffsetDeg(axisParams);
+    const double halfPlayDeg{axisParams.backlashDeg / 2.0};
     std::optional<double> lowShaftDeg;
     std::optional<double> highShaftDeg;
     if (axisParams.low.stopDeg)
     {
-      lowShaftDeg = shaftDegAt(axisParams, *axisParams.low.stopDeg);
+      lowShaftDeg =
+          shaftDegAt(axisParams, state.gearStartDeg, *axisParams.low.stopDeg - halfPlayDeg);
     }
     if (axisParams.high.stopDeg)
     {
-      highShaftDeg = shaftDegAt(axisParams, *axisParams.high.stopDeg);
+      highShaftDeg =
+          shaftDegAt(axisParams, state.gearStartDeg, *axisParams.high.stopDeg + halfPlayDeg);
     }
     if (axisParams.reversed)
     {
@@ -248,6 +263,7 @@ uint64_t Mount::advanceLocked(uint64_t nowUs)
         toUs = std::min(toUs, nextMultiple(fromUs, servo.speedNoiseIntervalUs));
       }
       stepAxisLocked(axis, fromUs, toUs);
+      moveAxisLocked(axis);
       fromUs = toUs;
     }
   }
@@ -345,7 +361,7 @@ bool Mount::switchLocked(std::size_t axis, LimitEnd end) const
     return *stuck;
   }
   const AxisParams_t& params{m_params.axes.at(axis)};
-  const double axisDeg{axisDegLocked(axis)};
+  const double axisDeg{m_axes.at(axis).axisDeg};
   if (end == LimitEnd::LOW)
   {
     return params.low.switchDeg && axisDeg <= *params.low.switchDeg;
@@ -353,12 +369,32 @@ bool Mount::switchLocked(std::size_t axis, LimitEnd end) const
   return params.high.switchDeg && axisDeg >= *params.high.switchDeg;
 }
 
-double Mount::axisDegLocked(std::size_t axis) const
+/// @details With a load the axis rests against one side of the play. Without, it stays where it
+/// is until a side of the play reaches it and pushes it along.
+void Mount::moveAxisLocked(std::size_t axis)
 {
   const AxisParams_t& params{m_params.axes.at(axis)};
+  AxisState_t& state{m_axes.at(axis)};
   const double sign{params.reversed ? -1.0 : 1.0};
-  return params.startDeg +
-         (sign * (m_axes.at(axis).shaftDeg - params.startShaftDeg) / params.gearRatio);
+  const double gearDeg{state.gearStartDeg +
+                       (sign * (state.shaftDeg - params.startShaftDeg) / params.gearRatio)};
+  if (params.gearLoad == GearLoad::NONE)
+  {
+    const double halfPlayDeg{params.backlashDeg / 2.0};
+    state.axisDeg = std::clamp(state.axisDeg, gearDeg - halfPlayDeg, gearDeg + halfPlayDeg);
+  }
+  else
+  {
+    state.axisDeg = gearDeg + loadOffsetDeg(params);
+  }
+  if (params.low.stopDeg)
+  {
+    state.axisDeg = std::max(state.axisDeg, *params.low.stopDeg);
+  }
+  if (params.high.stopDeg)
+  {
+    state.axisDeg = std::min(state.axisDeg, *params.high.stopDeg);
+  }
 }
 
 AxisTruth_t Mount::truthLocked(std::size_t axis) const
@@ -367,7 +403,9 @@ AxisTruth_t Mount::truthLocked(std::size_t axis) const
   const AxisState_t& state{m_axes.at(axis)};
   const bool atMinShaft{state.minShaftDeg && state.shaftDeg <= *state.minShaftDeg};
   const bool atMaxShaft{state.maxShaftDeg && state.shaftDeg >= *state.maxShaftDeg};
-  return {.axisDeg = axisDegLocked(axis),
+  const bool onLowStop{params.low.stopDeg && state.axisDeg <= *params.low.stopDeg};
+  const bool onHighStop{params.high.stopDeg && state.axisDeg >= *params.high.stopDeg};
+  return {.axisDeg = state.axisDeg,
           .shaftDeg = state.shaftDeg,
           .shaftSpeedDps = state.shaftSpeedDps,
           .pulseUs = state.pulseUs,
@@ -376,8 +414,8 @@ AxisTruth_t Mount::truthLocked(std::size_t axis) const
           .highSwitch = switchLocked(axis, LimitEnd::HIGH),
           .lowSwitchStuck = state.switchStuck.at(endIndex(LimitEnd::LOW)),
           .highSwitchStuck = state.switchStuck.at(endIndex(LimitEnd::HIGH)),
-          .atLowStop = params.reversed ? atMaxShaft : atMinShaft,
-          .atHighStop = params.reversed ? atMinShaft : atMaxShaft,
+          .atLowStop = onLowStop || (params.reversed ? atMaxShaft : atMinShaft),
+          .atHighStop = onHighStop || (params.reversed ? atMinShaft : atMaxShaft),
           .feedbackLost = state.feedbackLost};
 }
 

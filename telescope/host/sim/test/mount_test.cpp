@@ -86,6 +86,29 @@ uint32_t fullSpeedDownUs()
   return servo.centerUs - servo.fullSpeedOffsetUs;
 }
 
+/// @param[in] backlashDeg the elevation's gear play, in degrees of the axis.
+/// @param[in] load the side the elevation's load keeps the gears on.
+/// @return `idealServos()` with the elevation geared 6:1 and a 600 °/s servo: at full speed the
+///         gear turns 1° every 10 ms.
+sim::MountParams_t gearedAxis(double backlashDeg, sim::GearLoad load)
+{
+  sim::MountParams_t params{idealServos()};
+  sim::AxisParams_t& el{params.axes.at(core::EL)};
+  el.servo.maxSpeedDps = 600.0;
+  el.gearRatio = 6.0;
+  el.backlashDeg = backlashDeg;
+  el.gearLoad = load;
+  return params;
+}
+
+/// @param[in] mount the mount.
+/// @param[in] nowUs the time, in µs.
+/// @return the elevation's true state at that time.
+sim::AxisTruth_t elAt(sim::Mount& mount, uint64_t nowUs)
+{
+  return mount.truth(nowUs).axes.at(core::EL);
+}
+
 /// @param[in] mount the mount.
 /// @param[in] nowUs the time, in µs.
 /// @return the shaft angle within its turn in the az feedback, decoded as the Feedback 360
@@ -490,6 +513,111 @@ TEST(Mount, FeedbackPeriodEndsAtTheLatestFallingEdge)
     FAIL() << "no sample";
   }
   EXPECT_EQ(sample->atUs, 10 * periodUs);
+}
+
+TEST(Mount, TheAxisWaitsUntilTheGearPlayIsTakenUp)
+{
+  sim::Mount mount{gearedAxis(1.0, sim::GearLoad::NONE)};
+
+  mount.setPulseUs(0, core::AxisId::EL, fullSpeedUpUs());
+  EXPECT_NEAR(elAt(mount, 5 * MS_US).axisDeg, 0.0, 1e-9);
+  EXPECT_NEAR(elAt(mount, 10 * MS_US).axisDeg, 0.5, 1e-9);
+
+  mount.setPulseUs(10 * MS_US, core::AxisId::EL, fullSpeedDownUs());
+  EXPECT_NEAR(elAt(mount, 20 * MS_US).axisDeg, 0.5, 1e-9);
+  EXPECT_NEAR(elAt(mount, 30 * MS_US).axisDeg, -0.5, 1e-9);
+}
+
+TEST(Mount, ALoadKeepsTheGearsOnOneSide)
+{
+  sim::MountParams_t params{gearedAxis(1.0, sim::GearLoad::LOW)};
+  params.axes.at(core::EL).startDeg = 10.0;
+  sim::Mount mount{params};
+
+  mount.setPulseUs(0, core::AxisId::EL, fullSpeedUpUs());
+  EXPECT_NEAR(elAt(mount, 0).axisDeg, 10.0, 1e-9);
+  EXPECT_NEAR(elAt(mount, 10 * MS_US).axisDeg, 11.0, 1e-9);
+
+  mount.setPulseUs(10 * MS_US, core::AxisId::EL, fullSpeedDownUs());
+  EXPECT_NEAR(elAt(mount, 20 * MS_US).axisDeg, 10.0, 1e-9);
+}
+
+TEST(Mount, TheFeedbackDoesNotShowTheGearPlay)
+{
+  sim::Mount loose{gearedAxis(1.0, sim::GearLoad::NONE)};
+  sim::Mount tight{gearedAxis(0.0, sim::GearLoad::NONE)};
+  loose.setPulseUs(0, core::AxisId::EL, fullSpeedUpUs());
+  tight.setPulseUs(0, core::AxisId::EL, fullSpeedUpUs());
+
+  EXPECT_EQ(loose.feedback(20 * MS_US, core::AxisId::EL),
+            tight.feedback(20 * MS_US, core::AxisId::EL));
+  EXPECT_NEAR(elAt(tight, 20 * MS_US).axisDeg - elAt(loose, 20 * MS_US).axisDeg, 0.5, 1e-9);
+}
+
+TEST(Mount, AReversedAxisHasTheSamePlay)
+{
+  sim::MountParams_t params{gearedAxis(1.0, sim::GearLoad::NONE)};
+  params.axes.at(core::EL).reversed = true;
+  sim::Mount mount{params};
+
+  mount.setPulseUs(0, core::AxisId::EL, fullSpeedDownUs());
+
+  EXPECT_NEAR(elAt(mount, 10 * MS_US).axisDeg, 0.5, 1e-9);
+}
+
+TEST(Mount, ASwitchFollowsTheAxisNotTheShaft)
+{
+  sim::MountParams_t params{gearedAxis(2.0, sim::GearLoad::NONE)};
+  params.axes.at(core::EL).startDeg = 89.0;
+  params.axes.at(core::EL).high.switchDeg = 90.0;
+  sim::Mount mount{params};
+
+  mount.setPulseUs(0, core::AxisId::EL, fullSpeedUpUs());
+
+  EXPECT_FALSE(mount.limitSwitch(15 * MS_US, core::AxisId::EL, sim::LimitEnd::HIGH));
+  EXPECT_TRUE(mount.limitSwitch(25 * MS_US, core::AxisId::EL, sim::LimitEnd::HIGH));
+}
+
+TEST(Mount, AStopHoldsTheAxisWhileTheShaftTakesUpThePlay)
+{
+  sim::MountParams_t params{gearedAxis(1.0, sim::GearLoad::NONE)};
+  params.axes.at(core::EL).startDeg = 1.0;
+  params.axes.at(core::EL).low.stopDeg = 0.0;
+  sim::Mount mount{params};
+
+  mount.setPulseUs(0, core::AxisId::EL, fullSpeedDownUs());
+  const sim::AxisTruth_t truth{elAt(mount, SECOND_US)};
+
+  EXPECT_NEAR(truth.axisDeg, 0.0, 1e-9);
+  EXPECT_TRUE(truth.atLowStop);
+  EXPECT_NEAR(truth.shaftDeg, -9.0, 1e-9);
+  EXPECT_NEAR(truth.shaftSpeedDps, 0.0, 1e-9);
+}
+
+TEST(Mount, GearPlayDoesNotDependOnHowOftenTheMountIsRead)
+{
+  sim::MountParams_t params{};
+  params.axes.at(core::EL).gearRatio = 6.0;
+  params.axes.at(core::EL).backlashDeg = 0.5;
+  sim::Mount often{params};
+  sim::Mount once{params};
+  const uint64_t turnUs{SECOND_US / 2};
+
+  often.setPulseUs(0, core::AxisId::EL, fullSpeedUpUs());
+  once.setPulseUs(0, core::AxisId::EL, fullSpeedUpUs());
+  for (uint64_t nowUs{}; nowUs < turnUs; nowUs += 777)
+  {
+    (void)often.truth(nowUs);
+  }
+  often.setPulseUs(turnUs, core::AxisId::EL, fullSpeedDownUs());
+  once.setPulseUs(turnUs, core::AxisId::EL, fullSpeedDownUs());
+  for (uint64_t nowUs{turnUs}; nowUs < SECOND_US; nowUs += 777)
+  {
+    (void)often.truth(nowUs);
+  }
+
+  EXPECT_NEAR(elAt(often, SECOND_US).axisDeg, elAt(once, SECOND_US).axisDeg, 0.01);
+  EXPECT_NEAR(elAt(often, SECOND_US).shaftDeg, elAt(once, SECOND_US).shaftDeg, 1e-6);
 }
 
 } // namespace

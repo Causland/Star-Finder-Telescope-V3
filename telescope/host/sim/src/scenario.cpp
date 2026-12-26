@@ -125,6 +125,30 @@ SetResult setBool(bool& field, std::string_view value)
 }
 
 /// @param[out] field the field to set.
+/// @param[in] value `none`, `low` or `high`.
+/// @return nothing, or why not.
+SetResult setGearLoad(GearLoad& field, std::string_view value)
+{
+  if (value == "none")
+  {
+    field = GearLoad::NONE;
+  }
+  else if (value == "low")
+  {
+    field = GearLoad::LOW;
+  }
+  else if (value == "high")
+  {
+    field = GearLoad::HIGH;
+  }
+  else
+  {
+    return bad("none, low or high", value);
+  }
+  return {};
+}
+
+/// @param[out] field the field to set.
 /// @param[in] value a number, or `none` for none.
 /// @return nothing, or why not.
 SetResult setOptionalDouble(std::optional<double>& field, std::string_view value)
@@ -200,7 +224,7 @@ struct Field
 };
 
 /// The keys of an axis section (`[az]`, `[el]`, `[focus]`).
-constexpr std::array<Field<AxisParams_t>, 15> AXIS_FIELDS{{
+constexpr std::array<Field<AxisParams_t>, 17> AXIS_FIELDS{{
     {.key = "start_deg",
      .set = [](AxisParams_t& a, std::string_view v) { return setDouble(a.startDeg, v); }},
     {.key = "start_shaft_deg",
@@ -241,6 +265,10 @@ constexpr std::array<Field<AxisParams_t>, 15> AXIS_FIELDS{{
     {.key = "feedback_jitter_us",
      .set = [](AxisParams_t& a, std::string_view v)
      { return setUnsigned(a.servo.feedbackJitterUs, v); }},
+    {.key = "backlash_deg",
+     .set = [](AxisParams_t& a, std::string_view v) { return setNonNegative(a.backlashDeg, v); }},
+    {.key = "gear_load",
+     .set = [](AxisParams_t& a, std::string_view v) { return setGearLoad(a.gearLoad, v); }},
 }};
 
 /// The keys of `[mount]`.
