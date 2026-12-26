@@ -16,10 +16,11 @@ TRACK_R0 = 70.0  # the rollers run between this radius and the edge
 FLOOR_GAP = 2.0  # under the pinion
 FLOOR_T = 8.0
 RING_SCREWS_R = 76.0
+RING_SCREW = "M3x10"  # M3x12 would touch the bottom of its hole before it clamps
 RING_SCREW_ANGLES = tuple(30 + 60 * i for i in range(6))
 
 POST_R = 12.0
-POST_SUNK = 1.0
+POST_SUNK = 0.6
 CENTER_SHOULDER = PLATE_T - 10.0  # between the two bearings in the turntable
 PRELOAD = 0.1  # the post is this much too short, so that the nut presses the rollers down
 
@@ -62,9 +63,11 @@ def post_seat(p: Params) -> float:
     return floor_top(p) - POST_SUNK
 
 
-def bolt_seat(p: Params) -> float:
-    """Under the head of the M5x40 that is the azimuth axis; its other end just fills the nut."""
-    return PLATE_TOP + fasteners.WASHER["M5"][1] + fasteners.NUT_HEIGHT["M5"] + 0.8 - 40
+def center_nut_z(p: Params) -> float:
+    """Face the nut under the base is pulled against."""
+    end = PLATE_TOP + CENTER_SHOULDER - 40  # of the M5x40 that comes from the top
+    height = fasteners.NUT_HEIGHT["M5"]
+    return max(end + height, pipe_stop(p) + height + 0.3)
 
 
 def _tube(outer: float, inner: float, z0: float, z1: float) -> Shape:
@@ -160,7 +163,7 @@ def base(p: Params) -> Shape:
     body -= Pos(0, 0, top) * Cylinder(POST_R + 0.15, POST_SUNK, align=DOWN)
     under = at(0, 0, bottom, "-z")
     body -= under * fasteners.clearance_hole("M5", FLOOR_T)
-    body -= under * fasteners.head_recess("M5", max(bolt_seat(p) - bottom, 0.5))
+    body -= under * fasteners.nut_pocket("M5", center_nut_z(p) - bottom)
     for angle in RING_SCREW_ANGLES:
         hole = Rot(0, 0, angle) * at(RING_SCREWS_R, 0, bottom, "-z")
         body -= hole * fasteners.clearance_hole("M3", FLOOR_T)
@@ -181,7 +184,7 @@ def center_post(p: Params) -> Shape:
 
 
 def center_spacer(p: Params) -> Shape:
-    """Between the inner rings of the turntable's two bearings."""
+    """Between the inner rings of the turntable's two bearings, and under the screw's head."""
     return _tube(3.9, 2.65, 0, CENTER_SHOULDER)
 
 
@@ -191,12 +194,12 @@ _SERVO = ("servo_len", "servo_width", "servo_axis_offset", "servo_hole_pitch_len
 
 register(PrintedPart("turntable", turntable, _LEVELS + _SERVO + (
     "insert_m3_od", "insert_m3_len", "b624_od", "b685_od", "b685_w"),
-    {"624": 8, "M4x20": 8, "M4 nut": 8, "685": 2, "M5 nut": 1, "M5 washer": 1, "M3 insert": 4,
+    {"624": 8, "M4x20": 8, "M4 nut": 8, "685": 2, "M3 insert": 4,
      "M3x14": 4, "M3 nut": 4, "M3 washer": 4}))
 register(PrintedPart("azimuth_ring", azimuth_ring, _LEVELS + ("insert_m3_od", "insert_m3_len"),
                      {"M3 insert": 6}))
 register(PrintedPart("base", base, _LEVELS + ("pipe_od",),
-                     {"M5x40": 1, "M3x12 socket": 6, "M5x30": 3, "M5 nut": 3, "M5 washer": 3},
+                     {"M5x40": 1, f"{RING_SCREW} socket": 6, "M5x30": 3, "M5 nut": 4, "M5 washer": 3},
                      (180, 0, 0)))
 register(PrintedPart("center_post", center_post, _LEVELS))
-register(PrintedPart("center_spacer", center_spacer, ()))
+register(PrintedPart("center_spacer", center_spacer, (), quantity=2))

@@ -41,7 +41,7 @@ PAD_AT = 47.2  # friction pad's distance from the axle
 PAD_T = 5.0
 PAD_POCKET = 6.0
 
-BRACE_X = (62.0, 72.0)
+BRACE_X = (76.0, 86.0)  # leaves the azimuth servo's screws and the center screw reachable
 BRACE_Z = (-117.0, -91.0)
 BRACE_SCREWS_Z = (-111.0, -97.0)
 
@@ -255,7 +255,8 @@ def axle_spacer(p: Params) -> Shape:
 
 
 def bearing_spacer(p: Params) -> Shape:
-    """Between the inner rings of two bearings, so that the nut can be tightened."""
+    """Between the inner rings of two bearings, and under the axle screw's head, where a washer
+    would rub on the outer ring."""
     return Cylinder(BOSS_R, SHOULDER_T) - Cylinder(2.65, SHOULDER_T)
 
 
@@ -267,7 +268,7 @@ def friction_pad(p: Params) -> Shape:
 _SERVO = ("servo_len", "servo_width", "servo_flange_len", "servo_flange_to_horn",
           "servo_axis_offset", "servo_hole_pitch_len", "servo_hole_pitch_width",
           "servo_horn_od")
-_ARM = {"685": 2, "M5 nut": 2, "M5 washer": 2, "M5x20": 1, "M6x20": 2, "M6 nut": 2, "M4x30": 2}
+_ARM = {"685": 2, "M5 nut": 2, "M5x20": 1, "M6x20": 2, "M6 nut": 2, "M4x30": 2}
 
 register(PrintedPart("arm_left", arm_left, ("servo_flange_to_horn", "b685_od", "b685_w"), _ARM,
                      (-90, 0, 0)))
@@ -279,5 +280,5 @@ register(PrintedPart("arm_right", arm_right, _SERVO + (
 register(PrintedPart("brace", brace, (), {"M4 nut": 4}, (0, 90, 0)))
 register(PrintedPart("sector", sector, (), {"M3x10": 4, "M5x20": 1}, (-90, 0, 0)))
 register(PrintedPart("axle_spacer", axle_spacer, (), {}, (90, 0, 0)))
-register(PrintedPart("bearing_spacer", bearing_spacer, (), quantity=2))
+register(PrintedPart("bearing_spacer", bearing_spacer, (), quantity=4))
 register(PrintedPart("friction_pad", friction_pad, (), material="TPU"))

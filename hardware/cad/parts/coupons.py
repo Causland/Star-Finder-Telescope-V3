@@ -16,7 +16,7 @@ PIN_R = 3.4
 
 def ring(p: Params) -> Shape:
     """Slice of a tube ring, left closed on one side so that it stays one piece."""
-    bridge = Pos(-EAR_Y, 0) * Rectangle(11, EAR_GAP)
+    bridge = Pos(-EAR_Y, 0) * Rectangle(10, EAR_GAP)
     screw = Pos(EAR_Y, 0, SLICE / 2) * Rot(90, 0, 0) * Cylinder(2.25, 40)
     return extrude(ring_profile(p) + bridge, SLICE) - screw
 

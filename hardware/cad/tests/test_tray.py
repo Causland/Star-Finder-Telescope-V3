@@ -1,7 +1,7 @@
 from math import hypot
 
 import pytest
-from build123d import Cylinder, Pos
+from build123d import Cylinder, Pos, Rectangle, Rot
 
 import vendor
 from assembly import build, overlaps
@@ -76,3 +76,17 @@ def test_tray_clears_the_arms_and_the_center_nut(p):
     corners = tray.tray(p).vertices()
     assert all(hypot(v.X, v.Y) > 6.5 for v in corners)
     assert all(abs(v.Y) < ARM_Y0 for v in corners if v.X < 20.5)
+
+
+def test_nothing_starts_in_mid_air_when_printed(p):
+    """Standing on its right end, each layer may reach only a little past the one below."""
+    body = tray.tray(p)
+    y0, y1 = body.bounding_box().min.Y, body.bounding_box().max.Y
+    step = 0.5
+    levels = [y0 + 0.1 + step * i for i in range(int((y1 - y0) / step))]
+    areas = [sum(face.area for face in (body & (Pos(0, y, 0) * Rot(90, 0, 0)
+                                                * Rectangle(400, 400))).faces()) for y in levels]
+    jumps = [y for y, a, b in zip(levels[1:], areas, areas[1:])
+             if b - a > 80]  # less than that is a bridge over the slot for the strap
+    # The end of the coins' channel is a bridge too, held on three sides.
+    assert jumps == [pytest.approx(tray._left(p) - tray.WALL, abs=step)]

@@ -9,7 +9,6 @@ from assembly import build, overlaps
 from params import (ARM_Y0, CHEEK_Y0, STOP_HIGH, STOP_LOW, SWITCH_HIGH,
                     SWITCH_LOW, load)
 from parts import PARTS, fork
-from parts.tube_group import HEAD_DEPTH
 
 NAMES = ("arm_left", "arm_right", "brace", "sector", "axle_spacer", "bearing_spacer",
          "friction_pad")
@@ -30,10 +29,10 @@ def test_builds_off_nominal(name, change):
 
 
 def test_axle_stack_fits_the_screw(p):
-    """From under the screw's head, inside the cheek, to the outside of the nut."""
-    seat = CHEEK_Y0 + HEAD_DEPTH
-    nut_end = ARM_Y0 + fork.BEARING_STACK + f.WASHER["M5"][1] + f.NUT_HEIGHT["M5"]
-    assert nut_end - seat + 1 <= 40
+    """From under the head, outside the arm, through the nut in the cheek, short of the tube."""
+    end = ARM_Y0 + fork.BEARING_STACK + fork.SHOULDER_T - 40
+    assert end <= CHEEK_Y0
+    assert end >= p.tube_od / 2 + 1.5
 
 
 @pytest.mark.parametrize("name", ["sector", "axle_spacer"])

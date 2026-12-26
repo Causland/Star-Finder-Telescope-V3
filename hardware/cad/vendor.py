@@ -1,6 +1,6 @@
 """Simple models of the bought and existing parts, for checking fits and clearances."""
 
-from build123d import Box, Cylinder, Pos, Rot, Shape
+from build123d import Box, Cylinder, GridLocations, Pos, Rot, Shape
 
 from params import Params, tube_ends
 from shapes import DOWN, UP
@@ -51,7 +51,9 @@ def servo(p: Params) -> Shape:
     ears = Pos(p.servo_axis_offset, 0, flange_top) * Box(
         p.servo_flange_len, p.servo_width, p.servo_flange_t, align=DOWN)
     horn = Cylinder(p.servo_horn_od / 2, 3, align=DOWN) + Cylinder(4, -case_top, align=DOWN)
-    return case + ears + horn
+    holes = [Pos(p.servo_axis_offset, 0, 0) * spot * Cylinder(1.7, 100)
+             for spot in GridLocations(p.servo_hole_pitch_len, p.servo_hole_pitch_width, 2, 2)]
+    return case + (ears - holes) + horn
 
 
 def bearing(p: Params, kind: str) -> Shape:
@@ -72,4 +74,8 @@ def battery(p: Params) -> Shape:
 
 def switch(p: Params) -> Shape:
     """KW12-3 body without lever and pins, long side along x, lever side at z = 0."""
-    return Box(p.switch_len, p.switch_width, p.switch_height, align=DOWN)
+    body = Box(p.switch_len, p.switch_width, p.switch_height, align=DOWN)
+    for side in (-1, 1):
+        hole = Pos(side * p.switch_hole_pitch / 2, 0, -p.switch_hole_from_top) * Rot(90, 0, 0)
+        body -= hole * Cylinder(p.switch_hole_dia / 2, 2 * p.switch_width)
+    return body

@@ -2,19 +2,19 @@
 
 from math import cos, radians, sin
 
-from build123d import (Circle, Cylinder, Plane, Polyline, Pos, Rectangle, Rot, Shape, Sketch,
+from build123d import (Circle, Cylinder, GridLocations, Plane, Polyline, Pos, Rectangle, Rot, Shape, Sketch,
                        SlotCenterToCenter, extrude, make_face)
 
 import fasteners
 from params import (CHEEK_Y0, CHEEK_Y1, CRADLE_X0, CRADLE_X1, FIT_SLIDE, IMU_TOP, IMU_X, LINER_T,
                     RAIL_W, RAIL_Z0, RAIL_Z1, RING_W, Params, tube_ends)
 from registry import PrintedPart, register
-from shapes import at, span
+from shapes import DOWN, at, span
 
 WALL = 6.0
 EAR_T = 8.5  # each of the two ears a clamping screw pulls together
 EAR_GAP = 1.0
-EAR_Y = 39.7  # clamping screw, left and right of the tube
+EAR_Y = 37.5  # clamping screw, left and right of the tube; the right one passes the sector
 FOOT_W = 36.0
 
 
@@ -25,8 +25,8 @@ def ring_radius(p: Params) -> float:
 def ring_profile(p: Params) -> Sketch:
     """Both halves of a tube ring seen from the front: x is left, y is up, tube at the origin."""
     inside = ring_radius(p)
-    outer = Circle(inside + WALL)
-    ears = Rectangle(2 * EAR_Y + 11, 2 * EAR_T + EAR_GAP)
+    outer = Circle(inside + WALL) & Pos(0, RAIL_Z1 + 100) * Rectangle(200, 200)
+    ears = Rectangle(2 * EAR_Y + 10, 2 * EAR_T + EAR_GAP)
     foot_h = -RAIL_Z1 - inside / 2
     foot = Pos(0, RAIL_Z1 + foot_h / 2) * Rectangle(FOOT_W, foot_h)
     split = Rectangle(200, EAR_GAP)
@@ -34,13 +34,18 @@ def ring_profile(p: Params) -> Sketch:
 
 
 FOOT_SCREW_Y = 7.0
-FOOT_FLOOR = 3.6  # plastic under the nuts in the rings' feet
+FOOT_FLOOR = 3.0  # plastic under the nuts in the rings' feet; the screws end inside the nuts
 PLATFORM_T = 8.0
 SERVO_PLATE_T = 5.0
-CRADLE_Z0, CRADLE_Z1 = -57.0, -28.0
+SERVO_GRIP = 3.0  # plastic between the focus servo's ears and the nuts
+SWITCH_WALL = 4.0
+CRADLE_Z0, CRADLE_Z1 = -59.0, -28.0
+CRADLE_CORNER = 5.0  # cut off the lower front edge, which passes close to the pinion
 AXLE_BOSS_R = 12.0
-HEAD_DEPTH = 4.0  # axle screw heads, flush with the inside of the cheeks
-SECTOR_SCREWS = [(-9.0, -33.0), (20.0, -33.0), (-11.0, -53.0), (22.0, -53.0)]  # tube frame x, z
+NUT_DEPTH = 4.9  # axle nuts, flush with the inside of the cheeks
+HEAD_DEPTH = 4.0  # head of the stop screw, flush too
+DRIVER_D = 7.0  # holes that a screwdriver goes through
+SECTOR_SCREWS = [(-9.0, -33.0), (20.0, -33.0), (-9.5, -53.0), (22.0, -53.0)]  # tube frame x, z
 STOP_PIN = (24.0, -98.5)  # M5 screw that ends the travel: distance and direction from the axle
 
 
@@ -113,6 +118,9 @@ def ring_rear(p: Params) -> Shape:
     # Open end outward, the servo's case toward the rear.
     cut = at(knob_x, ears, knob_z, "+y") * Rot(0, 0, 180)
     arm -= cut * fasteners.servo_cutout(p, SERVO_PLATE_T)
+    for hole in GridLocations(p.servo_hole_pitch_len, p.servo_hole_pitch_width, 2, 2):
+        arm -= (at(middle, ears - SERVO_PLATE_T, knob_z, "-y") * hole * Rot(0, 0, 90)
+                * fasteners.nut_pocket("M3", SERVO_PLATE_T - SERVO_GRIP))
     for x in switch_rail_screws(p):
         arm -= at(x, 40, 6, "+z") * fasteners.insert_hole(p, "M3")
     return _ring_half(p, ring_x, upper=False) + arm
@@ -121,6 +129,13 @@ def ring_rear(p: Params) -> Shape:
 def switch_rail_screws(p: Params) -> tuple[float, float]:
     middle = tube_ends(p)[0] - p.knob_behind_tube - p.servo_axis_offset
     return middle - 20, middle + 20
+
+
+def focus_switch_spots(p: Params) -> dict[str, tuple[float, float]]:
+    """Middle of the two switches' holes, x and z, roughly; the focuser's real travel decides."""
+    knob_x = tube_ends(p)[0] - p.knob_behind_tube
+    z = p.focus_block_top + 8
+    return {"rear": (knob_x - 57, z), "front": (knob_x - 21, z)}
 
 
 def switch_rail(p: Params) -> Shape:
@@ -136,11 +151,12 @@ def switch_rail(p: Params) -> Shape:
     body = span((screws[0] - 7, screws[1] + 7), (34, ears), (6, 10))
     body += span((screws[0] - 7, screws[1] + 7), (ears - 4, ears), (6, top))
     body += span((x0, x1), (side, ears), (top - 4, top))
-    body += span((x0, x1), (side, side + 4), (bottom, top))
+    body += span((x0, x1), (side, side + SWITCH_WALL), (bottom, top))
     slot = SlotCenterToCenter(x1 - x0 - 14, p.switch_hole_dia + 0.3)
-    body -= at((x0 + x1) / 2, side, slot_z, "-y") * extrude(slot, -4)
+    body -= at((x0 + x1) / 2, side, slot_z, "-y") * extrude(slot, -SWITCH_WALL)
     for x in screws:
         body -= at(x, 40, 10, "+z") * fasteners.clearance_hole("M3", 4)
+        body -= at(x, 40, top, "+z") * Cylinder(DRIVER_D / 2, 5, align=DOWN)
     return body
 
 
@@ -155,7 +171,7 @@ def rail(p: Params) -> Shape:
 
 
 def cradle(p: Params) -> Shape:
-    """U around the tube: the rail slides through its bottom, the axle screws sit in its sides."""
+    """U around the tube: the rail slides through its bottom, the axle screws' nuts sit in its sides."""
     play = FIT_SLIDE / 2
     body = span((CRADLE_X0, CRADLE_X1), (-CHEEK_Y1, CHEEK_Y1), (CRADLE_Z0, CRADLE_Z1))
     outline = Polyline((CRADLE_X0, CRADLE_Z1 - 1), (CRADLE_X1, CRADLE_Z1 - 1), (CRADLE_X1, -20),
@@ -168,9 +184,13 @@ def cradle(p: Params) -> Shape:
                  (RAIL_Z0 - play, RAIL_Z1 + play))
     for facing, y in (("-y", CHEEK_Y0), ("+y", -CHEEK_Y0)):  # open toward the tube
         body -= at(0, y, 0, facing) * fasteners.clearance_hole("M5", CHEEK_Y1 - CHEEK_Y0)
-        body -= at(0, y, 0, facing) * fasteners.head_recess("M5", HEAD_DEPTH)
+        body -= at(0, y, 0, facing) * fasteners.nut_pocket("M5", NUT_DEPTH)
     radius, angle = STOP_PIN
-    pin = at(radius * cos(radians(angle)), -CHEEK_Y0, radius * sin(radians(angle)), "+y")
+    x, z = radius * cos(radians(angle)), radius * sin(radians(angle))
+    pin = at(x, -CHEEK_Y0, z, "+y")
+    # The stop screw goes in from the left: room for its head over the floor, then the driver.
+    body -= at(x, CHEEK_Y0, z, "+y") * fasteners.head_recess("M5", 2 * CHEEK_Y0)
+    body -= at(x, CHEEK_Y1, z, "+y") * Cylinder(DRIVER_D / 2, 10, align=DOWN)
     body -= pin * fasteners.clearance_hole("M5", CHEEK_Y1 - CHEEK_Y0)
     body -= pin * fasteners.head_recess("M5", HEAD_DEPTH)
     for x, z in SECTOR_SCREWS:
@@ -179,7 +199,9 @@ def cradle(p: Params) -> Shape:
         floor = at(x, 0, RAIL_Z0 - play, "+z")
         body -= floor * fasteners.nut_pocket("M4", 3.5)
         body -= floor * fasteners.clearance_hole("M4", 20)
-    return body
+    corner = Polyline((CRADLE_X1, CRADLE_Z0), (CRADLE_X1 - CRADLE_CORNER, CRADLE_Z0),
+                      (CRADLE_X1, CRADLE_Z0 + CRADLE_CORNER), (CRADLE_X1, CRADLE_Z0))
+    return body - at(0, CHEEK_Y1, 0, "-y") * extrude(make_face(corner), 2 * CHEEK_Y1)
 
 
 def tube_liner(p: Params) -> Shape:

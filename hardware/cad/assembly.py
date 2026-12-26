@@ -9,6 +9,7 @@ from build123d import BoundBox, Box, Cylinder, Location, Pos, Rot, Shape, Vector
 
 import gears
 import vendor
+from details import details, frames
 from params import (AXLE_Z, CHEEK_Y0, EL_CONTACT, IMU_TOP, IMU_X, PLATE_TOP, SETBACK, Params,
                     tube_ends)
 from parts import fork, tray, tube_group, turntable
@@ -90,8 +91,8 @@ def build(p: Params, az: float = 0, el: float = 0, slide: float = 0, focus: floa
 
     `slide` moves the tube forward along the rail; `detail` draws real gear teeth.
     """
-    tilt = Pos(-SETBACK, 0, AXLE_Z) * Rot(0, -el, 0)
-    along_rail = tilt * Pos(slide, 0, 0)
+    level = frames(0, el, slide)  # `add` turns everything by the azimuth
+    tilt, along_rail = level["cradle"], level["rail"]
     turn = Rot(0, 0, az)
     placed: dict[str, Placed] = {}
 
@@ -125,9 +126,8 @@ def build(p: Params, az: float = 0, el: float = 0, slide: float = 0, focus: floa
 
     sector = fork.sector(p, detail)
     add("sector", "tube", tilt * sector, sector.volume * PETG)
-    x, z = fork.polar(*tube_group.STOP_PIN)
-    pin = at(x, -CHEEK_Y0 - tube_group.HEAD_DEPTH, z, "+y") * Cylinder(fork.PIN_R, 20, align=DOWN)
-    add("stop pin", "tube", tilt * pin, 3)
+    pin = details(p)["stop pin"]
+    add("stop pin", "tube", tilt * pin.place * pin.shape, 3)
     # The elevation wheel lies in the x-z plane with its z axis toward -y.
     wheel = Pos(-SETBACK, gears.SECTOR_Y, AXLE_Z) * Rot(90, 0, 0)
     spot = pinion_spot(EL_CONTACT, gears.C_EL, el, internal=False)

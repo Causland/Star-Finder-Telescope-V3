@@ -46,11 +46,11 @@ def test_plate_rides_on_the_rollers_not_on_the_track(p):
 
 @pytest.mark.parametrize("change", [-2, 0, 2])
 def test_center_bolt_length(change):
-    """M5x40 from its seat under the base to past the nut on top, with enough floor to hold."""
+    """M5x40 from above the turntable, through the nut under the base, with enough floor to hold."""
     p = load(servo_flange_to_horn=17 + change)
-    nut_end = PLATE_TOP + f.WASHER["M5"][1] + f.NUT_HEIGHT["M5"]
-    assert nut_end - turntable.bolt_seat(p) + 0.8 <= 40
-    assert turntable.post_seat(p) - turntable.bolt_seat(p) >= 1
+    end = PLATE_TOP + turntable.CENTER_SHOULDER - 40
+    assert end <= turntable.center_nut_z(p) - f.NUT_HEIGHT["M5"]
+    assert turntable.post_seat(p) - turntable.center_nut_z(p) >= 1
 
 
 def test_center_stack_has_no_gap(p):
@@ -60,8 +60,9 @@ def test_center_stack_has_no_gap(p):
     assert turntable.post_seat(p) + height == pytest.approx(PLATE_TOP - turntable.PRELOAD)
 
 
-def test_bolt_head_fits_in_the_pipe(p):
-    assert f.HEAD["M5"][0] + f.HEAD_PLAY <= p.pipe_id - 4
+def test_the_center_nut_is_held_all_around(p):
+    """Its pocket is as deep as the nut, so that it cannot turn or stick out into the pipe."""
+    assert turntable.center_nut_z(p) - turntable.pipe_stop(p) >= f.NUT_HEIGHT["M5"]
 
 
 def test_cuts_in_the_turntable_keep_apart(p):

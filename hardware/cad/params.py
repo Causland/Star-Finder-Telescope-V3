@@ -29,7 +29,7 @@ SLIDE_MIN, SLIDE_MAX = -15.0, 10.0  # how far the rail can move the tube to bala
 RING_W = 15.0
 RAIL_W = 24.0
 CRADLE_X0, CRADLE_X1 = -14.0, 28.0
-RAIL_Z0, RAIL_Z1 = -50.0, -34.0
+RAIL_Z0, RAIL_Z1 = -52.0, -34.0
 CHEEK_Y0, CHEEK_Y1 = 33.0, 40.0  # cradle sides, left and right
 IMU_X, IMU_TOP = 145.0, 46.0
 

@@ -4,7 +4,7 @@ Simple on purpose: any board and battery of about this size slide in from the le
 standing on its right end.
 """
 
-from build123d import Cylinder, Location, Polyline, Pos, Rot, Shape, extrude, make_face
+from build123d import Cylinder, Location, Plane, Polyline, Pos, Rot, Shape, extrude, make_face
 
 import fasteners
 from params import PLATE_TOP, Params
@@ -99,8 +99,13 @@ def tray(p: Params) -> Shape:
         lip = sorted((center + side * (half - LIP), center + side * (half + WALL)))
         body += span(tuple(wall), (stop - WALL, left), (deck - 0.5, top + 1.6))
         body += span(tuple(lip), (stop - WALL, left), (top, top + 1.6))
-    body += span((center - half - 1, center + half + 1), (stop - WALL, stop),
-                 (deck - 0.5, deck + 6))
+    # A slope under the stop and the walls, which would start in mid-air when it prints.
+    height = top + 1.6 - deck
+    slope = Polyline((stop, deck - 0.5), (stop, deck + height), (stop - WALL, deck + height),
+                     (stop - WALL - height, deck), (stop - WALL - height, deck - 0.5),
+                     (stop, deck - 0.5))
+    seen_from_front = Plane(origin=(center - half - WALL, 0, 0), x_dir=(0, 1, 0), z_dir=(1, 0, 0))
+    body += extrude(seen_from_front * make_face(slope), 2 * (half + WALL))
 
     coins = _coins_x(p)
     ends = (right - WALL, left)
