@@ -1,5 +1,7 @@
 """Everything that tilts with the telescope: rings, rail and cradle. Drawn in the tube frame."""
 
+from math import cos, radians, sin
+
 from build123d import (Circle, Cylinder, Plane, Polyline, Pos, Rectangle, Rot, Shape, Sketch,
                        SlotCenterToCenter, extrude, make_face)
 
@@ -38,7 +40,8 @@ SERVO_PLATE_T = 5.0
 CRADLE_Z0, CRADLE_Z1 = -57.0, -28.0
 AXLE_BOSS_R = 12.0
 HEAD_DEPTH = 4.0  # axle screw heads, flush with the inside of the cheeks
-SECTOR_SCREWS = [(x, z) for x in (-9.0, 23.0) for z in (-33.0, -52.0)]  # tube frame x, z
+SECTOR_SCREWS = [(-9.0, -33.0), (20.0, -33.0), (-11.0, -53.0), (22.0, -53.0)]  # tube frame x, z
+STOP_PIN = (24.0, -98.5)  # M5 screw that ends the travel: distance and direction from the axle
 
 
 def ring_rear_x(p: Params) -> float:
@@ -166,6 +169,10 @@ def cradle(p: Params) -> Shape:
     for facing, y in (("-y", CHEEK_Y0), ("+y", -CHEEK_Y0)):  # open toward the tube
         body -= at(0, y, 0, facing) * fasteners.clearance_hole("M5", CHEEK_Y1 - CHEEK_Y0)
         body -= at(0, y, 0, facing) * fasteners.head_recess("M5", HEAD_DEPTH)
+    radius, angle = STOP_PIN
+    pin = at(radius * cos(radians(angle)), -CHEEK_Y0, radius * sin(radians(angle)), "+y")
+    body -= pin * fasteners.clearance_hole("M5", CHEEK_Y1 - CHEEK_Y0)
+    body -= pin * fasteners.head_recess("M5", HEAD_DEPTH)
     for x, z in SECTOR_SCREWS:
         body -= at(x, -CHEEK_Y1, z, "-y") * fasteners.insert_hole(p, "M3")
     for x in (CRADLE_X0 + 9, CRADLE_X1 - 9):  # screws from below press on the rail

@@ -86,6 +86,8 @@ switch_width = { value = 6.4, source = "guess", how = "Limit switch body, thickn
 switch_height = { value = 10.3, source = "guess", how = "Limit switch body, height without lever and pins" }
 switch_hole_pitch = { value = 9.5, source = "guess", how = "Limit switch mounting holes, center to center" }
 switch_hole_dia = { value = 2.4, source = "guess", how = "Limit switch mounting hole diameter" }
+switch_hole_from_top = { value = 7.4, source = "guess", how = "Limit switch mounting holes to the face the lever is on" }
+switch_trip = { value = 14.5, source = "guess", how = "Limit switch mounting holes to the outer end of the lever or roller at the moment it clicks" }
 
 # --- Weights -----------------------------------------------------------------------------------
 mass_tube = { value = 700.0, source = "guess", how = "Telescope with eyepiece, without camera, on a kitchen scale" }

@@ -71,9 +71,9 @@ def test_rings_stay_off_the_cradle_over_the_slide(p):
 
 def test_axle_screws_cross_the_tube_axis(p):
     axes = [face.axis_of_rotation.position for face in cylinders(tg.cradle(p), 5.5)]
-    assert len(axes) == 2
-    for position in axes:
-        assert (position.X, position.Z) == pytest.approx((0, 0), abs=1e-6)
+    on_axis = [spot for spot in axes if abs(spot.X) < 1e-6 and abs(spot.Z) < 1e-6]
+    assert sorted(spot.Y > 0 for spot in on_axis) == [False, True]
+    assert len(axes) == 3  # and the stop pin
 
 
 def test_cradle_leaves_the_tube_free(p):

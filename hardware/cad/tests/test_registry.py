@@ -2,6 +2,7 @@ import pytest
 from build123d import Box, Rot, import_step
 
 from export import export_part
+from params import Params
 from parts import PARTS
 from registry import PrintedPart
 
@@ -41,9 +42,25 @@ def test_part_names_are_unique():
     assert len(names) == len(set(names))
 
 
+class Recorder(Params):
+    """Remembers which measurements were asked for."""
+
+    def __init__(self, p):
+        super().__init__(p._values, p._entries)
+        self._used = set()
+
+    def __getattr__(self, name):
+        value = super().__getattr__(name)
+        self._used.add(name)
+        return value
+
+
 @pytest.mark.parametrize("part", PARTS, ids=lambda part: part.name)
-def test_needs_name_real_measurements(part, p):
-    assert part.needs, "a printed part depends on at least one measurement"
+def test_needs_name_every_measurement_the_part_uses(part, p):
+    """A missing one would let a part built on a guess be exported without its mark."""
+    recorder = Recorder(p)
+    part.build(recorder)
+    assert recorder._used <= set(part.needs)
     for name in part.needs:
         p.source(name)
 

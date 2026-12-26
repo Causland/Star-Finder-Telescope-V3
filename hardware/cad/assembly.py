@@ -5,15 +5,14 @@ from functools import cache
 from itertools import combinations
 from typing import Literal
 
-from build123d import (Box, Cylinder, Location, Polyline, Pos, Rot, Shape, Vector, extrude,
-                       make_face)
+from build123d import Box, Cylinder, Location, Pos, Rot, Shape, Vector
 
 import gears
 import vendor
-from params import (ARM_Y0, AXLE_Z, EL_CONTACT, IMU_TOP, IMU_X, PLATE_R, PLATE_T, PLATE_TOP,
+from params import (AXLE_Z, CHEEK_Y0, EL_CONTACT, IMU_TOP, IMU_X, PLATE_R, PLATE_T, PLATE_TOP,
                     PLATE_Z0, SETBACK, Params, tube_ends)
-from parts import tube_group
-from shapes import DOWN, span
+from parts import fork, tube_group
+from shapes import DOWN, at, span
 
 Group = Literal["tube", "turntable", "fixed"]
 
@@ -23,6 +22,11 @@ PETG = 1.27e-3 * 0.5  # g/mm^3, printed about half full
 ALLOWED = {
     frozenset(pair) for pair in [
         ("sector", "elevation pinion"), ("azimuth_ring", "azimuth pinion"),
+        # Closer than the usual gap by design; tests/test_fork.py checks them.
+        ("sector", "arm_right"), ("stop pin", "arm_right"), ("axle_spacer", "arm_left"),
+        ("ring_rear", "switch low"), ("cap", "switch low"),
+        # The pin is a screw through these.
+        ("stop pin", "sector"),
     ]
 }
 
@@ -35,20 +39,10 @@ class Placed:
     center: Vector  # center of mass
 
 
-def _rough_arm(y0: float, y1: float) -> Shape:
-    """Rear edge kept forward, clear of the focus servo when the tube points up."""
-    outline = Polyline(*((x - SETBACK, z + AXLE_Z) for x, z in [
-        (-14, 2), (0, 14), (14, 10), (112, -150), (56, -150), (41, -62), (-4, -13), (-14, 2)]))
-    return Pos(0, y1, 0) * Rot(90, 0, 0) * extrude(make_face(outline), y1 - y0)
-
-
 # Stand-ins for parts that are not designed yet, in the frame the part will use.
 def _rough(p: Params) -> dict[str, tuple[Group, Shape]]:
-    outside, floor = gears.arm_outside(p), gears.ring_z0(p) - 2
+    floor = gears.ring_z0(p) - 2
     return {
-        "arm_left": ("turntable", _rough_arm(ARM_Y0, outside)),
-        "arm_right": ("turntable", _rough_arm(-outside, -ARM_Y0)),
-        "brace": ("turntable", span((-30, -20), (-ARM_Y0, ARM_Y0), (48, 64))),
         "turntable": ("turntable", Pos(0, 0, PLATE_Z0 + PLATE_T / 2) * Cylinder(PLATE_R, PLATE_T)),
         "tray": ("turntable", span((-5, 21), (-34, 34), (PLATE_TOP, 60))
                  + span((21, 72), (-54, 54), (PLATE_TOP, 60))),
@@ -67,7 +61,16 @@ SLIDING = {"ring_front", "ring_rear", "cap_imu", "cap", "switch_rail", "rail"}
 @cache
 def _parts(p: Params) -> dict[str, tuple[Group, Shape]]:
     tube = {name: ("tube", getattr(tube_group, name)(p)) for name in (*sorted(SLIDING), "cradle")}
-    return tube | _rough(p)
+    tube["axle_spacer"] = ("tube", fork.axle_spacer(p))
+    axle = Pos(-SETBACK, 0, AXLE_Z)
+    turning = {name: ("turntable", axle * shape) for name, shape in fork.switches(p).items()}
+    for name in ("arm_left", "arm_right", "brace"):
+        turning[name] = ("turntable", axle * getattr(fork, name)(p))
+    return tube | turning | _rough(p)
+
+
+_servo = cache(vendor.servo)
+_telescope = cache(vendor.telescope)
 
 
 def pinion_spot(contact: float, distance: float, wheel_angle: float, internal: bool) -> Location:
@@ -100,7 +103,7 @@ def build(p: Params, az: float = 0, el: float = 0, slide: float = 0, focus: floa
     # The telescope's weight acts where it balances; the camera's at the end of the eyepiece.
     rear, _ = tube_ends(p)
     balance = (along_rail * Pos(rear + p.tube_balance, 0, 0)).position
-    for name, shape in vendor.telescope(p, focus, camera_roll).items():
+    for name, shape in _telescope(p, focus, camera_roll).items():
         shape = along_rail * shape
         add(name, "tube", shape, p.mass_tube if name == "tube" else 0,
             balance if name == "tube" else None)
@@ -110,13 +113,16 @@ def build(p: Params, az: float = 0, el: float = 0, slide: float = 0, focus: floa
 
     knob = Pos(rear - p.knob_behind_tube, p.focus_horn_side, -p.knob_below_axis)
     # Horn toward the tube, case toward the rear.
-    add("focus servo", "tube", along_rail * knob * Rot(90, 0, 0) * Rot(0, 0, 180) * vendor.servo(p),
+    add("focus servo", "tube", along_rail * knob * Rot(90, 0, 0) * Rot(0, 0, 180) * _servo(p),
         p.mass_servo)
     add("imu", "tube", along_rail * span((IMU_X - 12, IMU_X + 12), (-22, 22), (IMU_TOP, IMU_TOP + 6)),
         10)
 
-    sector = gears.sector_teeth(p, detail)
+    sector = fork.sector(p, detail)
     add("sector", "tube", tilt * sector, sector.volume * PETG)
+    x, z = fork.polar(*tube_group.STOP_PIN)
+    pin = at(x, -CHEEK_Y0 - tube_group.HEAD_DEPTH, z, "+y") * Cylinder(fork.PIN_R, 20, align=DOWN)
+    add("stop pin", "tube", tilt * pin, 3)
     # The elevation wheel lies in the x-z plane with its z axis toward -y.
     wheel = Pos(-SETBACK, gears.SECTOR_Y, AXLE_Z) * Rot(90, 0, 0)
     spot = pinion_spot(EL_CONTACT, gears.C_EL, el, internal=False)
@@ -124,7 +130,7 @@ def build(p: Params, az: float = 0, el: float = 0, slide: float = 0, focus: floa
     add("elevation pinion", "turntable", wheel * spot * pinion, pinion.volume * PETG)
     elevation = (wheel * Rot(0, 0, EL_CONTACT) * Pos(gears.C_EL, 0, gears.WIDTH + gears.COLLAR)
                  * Rot(180, 0, 0) * Rot(0, 0, 90))
-    add("elevation servo", "turntable", elevation * vendor.servo(p), p.mass_servo)
+    add("elevation servo", "turntable", elevation * _servo(p), p.mass_servo)
 
     bottom = gears.ring_z0(p)
     ring = Pos(0, 0, bottom) * gears.ring_teeth(p, detail)
@@ -134,7 +140,7 @@ def build(p: Params, az: float = 0, el: float = 0, slide: float = 0, focus: floa
     add("azimuth pinion", "turntable", Pos(0, 0, bottom) * spot * pinion, pinion.volume * PETG)
     # Upside down: the case stands above the turntable and reaches toward the center.
     add("azimuth servo", "turntable",
-        Pos(-gears.C_AZ, 0, PLATE_TOP - p.servo_flange_to_horn) * Rot(180, 0, 0) * vendor.servo(p), p.mass_servo)
+        Pos(-gears.C_AZ, 0, PLATE_TOP - p.servo_flange_to_horn) * Rot(180, 0, 0) * _servo(p), p.mass_servo)
 
     add("esp32", "turntable", Pos(6, 0, PLATE_TOP + 4) * Rot(0, 0, 90) * vendor.esp32(p), p.mass_esp32)
     add("battery", "turntable", Pos(45, 0, PLATE_TOP + 4) * vendor.battery(p), p.mass_battery)

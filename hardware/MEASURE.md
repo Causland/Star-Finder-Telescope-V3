@@ -73,6 +73,8 @@ You need calipers (mm) and a kitchen scale (grams).
 | Limit switch body, height without lever and pins | `switch_height` | 10.3 | guess |
 | Limit switch mounting holes, center to center | `switch_hole_pitch` | 9.5 | guess |
 | Limit switch mounting hole diameter | `switch_hole_dia` | 2.4 | guess |
+| Limit switch mounting holes to the face the lever is on | `switch_hole_from_top` | 7.4 | guess |
+| Limit switch mounting holes to the outer end of the lever or roller at the moment it clicks | `switch_trip` | 14.5 | guess |
 | Telescope with eyepiece, without camera, on a kitchen scale | `mass_tube` | 700 | guess |
 | Camera with its printed mount | `mass_camera` | 40 | guess |
 | One servo with its horn | `mass_servo` | 40 | guess |

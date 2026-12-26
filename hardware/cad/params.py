@@ -35,6 +35,7 @@ IMU_X, IMU_TOP = 145.0, 46.0
 
 # --- Fork and turntable, in the mount frame ---
 ARM_Y0 = 51.0  # inner face of the left arm; the right one mirrors it
+FOOT_BOLTS = {"M6": (-37.0, 12.0), "M5": (-13.0,)}  # x of the screws up into each arm
 ROLLER_R = 76.0
 ROLLER_ANGLES = tuple(22.5 + 45 * i for i in range(8))
 

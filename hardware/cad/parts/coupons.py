@@ -63,6 +63,8 @@ def gears_sample(p: Params) -> Shape:
 
 register(PrintedPart("coupon_ring", ring, ("tube_od",)))
 register(PrintedPart("coupon_collar", collar, ("pipe_od",)))
-register(PrintedPart("coupon_holes", holes, ("insert_m3_od", "insert_m4_od", "insert_m5_od")))
-register(PrintedPart("coupon_gears", gears_sample, ("b685_od",)))
+register(PrintedPart("coupon_holes", holes, (
+    "insert_m3_od", "insert_m3_len", "insert_m4_od", "insert_m4_len", "insert_m5_od",
+    "insert_m5_len", "b685_od", "b624_od")))
+register(PrintedPart("coupon_gears", gears_sample, ()))
 register(PrintedPart("pinion", gears.pinion, ("servo_horn_screw_circle",), quantity=2))
