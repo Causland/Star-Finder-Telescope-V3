@@ -8,7 +8,6 @@
 namespace esp32
 {
 
-// NOLINTBEGIN(misc-const-correctness): ESP_ERROR_CHECK declares a non-const local.
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): called once, in the composition root.
 i2c_master_bus_handle_t startI2cBus(int sdaGpio, int sclGpio)
 {
@@ -23,6 +22,5 @@ i2c_master_bus_handle_t startI2cBus(int sdaGpio, int sclGpio)
   ESP_ERROR_CHECK(i2c_new_master_bus(&config, &bus));
   return bus;
 }
-// NOLINTEND(misc-const-correctness)
 
 } // namespace esp32

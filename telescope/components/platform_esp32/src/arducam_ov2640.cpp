@@ -152,7 +152,6 @@ ArducamOv2640::ArducamOv2640(const ArducamConfig_t& config, i2c_master_bus_handl
   m_config.sensorClockHz = std::max<uint32_t>(m_config.sensorClockHz, 1);
 }
 
-// NOLINTBEGIN(misc-const-correctness): ESP_RETURN_ON_ERROR declares a non-const local.
 esp_err_t ArducamOv2640::init()
 {
   spi_bus_config_t bus{};
@@ -209,7 +208,6 @@ esp_err_t ArducamOv2640::init()
   m_ready = true;
   return ESP_OK;
 }
-// NOLINTEND(misc-const-correctness)
 
 bool ArducamOv2640::configure(const core::CameraSettings_t& settings)
 {
@@ -417,7 +415,6 @@ std::size_t ArducamOv2640::fifoLimitBytes() const
   return m_config.fifoLimitBytes;
 }
 
-// NOLINTBEGIN(misc-const-correctness): ESP_RETURN_ON_ERROR declares a non-const local.
 esp_err_t ArducamOv2640::writeExposure()
 {
   if (m_settings.autoExposure)
@@ -472,7 +469,6 @@ esp_err_t ArducamOv2640::writeMode(core::Resolution resolution)
   ESP_RETURN_ON_ERROR(writeExposure(), TAG, "exposure");
   return ESP_OK;
 }
-// NOLINTEND(misc-const-correctness)
 
 esp_err_t ArducamOv2640::writeTable(std::span<const std::array<uint8_t, 2>> table)
 {
@@ -558,7 +554,6 @@ esp_err_t ArducamOv2640::readChip(uint8_t reg, uint8_t& value)
   return err;
 }
 
-// NOLINTBEGIN(misc-const-correctness): ESP_RETURN_ON_ERROR declares a non-const local.
 esp_err_t ArducamOv2640::triggerCapture()
 {
   ESP_RETURN_ON_ERROR(writeChip(CHIP_FIFO, FIFO_CLEAR_DONE | FIFO_RESET_WRITE | FIFO_RESET_READ),
@@ -566,7 +561,6 @@ esp_err_t ArducamOv2640::triggerCapture()
   ESP_RETURN_ON_ERROR(writeChip(CHIP_FIFO, FIFO_START), TAG, "start capture");
   return ESP_OK;
 }
-// NOLINTEND(misc-const-correctness)
 
 esp_err_t ArducamOv2640::beginBurst()
 {

@@ -156,7 +156,6 @@ private:
 } // namespace
 
 /// ESP-IDF application entry point, called once the scheduler is running.
-// NOLINTBEGIN(misc-const-correctness): ESP_ERROR_CHECK declares a non-const local.
 extern "C" void app_main()
 {
   const char* version = esp_app_get_description()->version;
@@ -278,4 +277,3 @@ extern "C" void app_main()
   esp32::startWifiAp();
   runtime.start();
 }
-// NOLINTEND(misc-const-correctness)

@@ -46,7 +46,6 @@ static_assert(PASSWORD.size() < sizeof(wifi_ap_config_t::password),
 
 } // namespace
 
-// NOLINTBEGIN(misc-const-correctness): ESP_ERROR_CHECK declares a non-const local.
 void startWifiAp()
 {
   ESP_ERROR_CHECK(esp_netif_init());
@@ -80,7 +79,5 @@ void startWifiAp()
   ESP_LOGI(TAG, "access point \"%s\" up on channel %u", CONFIG_TELESCOPE_WIFI_SSID,
            static_cast<unsigned>(CHANNEL));
 }
-
-// NOLINTEND(misc-const-correctness)
 
 } // namespace esp32

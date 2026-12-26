@@ -20,7 +20,6 @@ McpwmPulseCapture::McpwmPulseCapture(int gpioNum, mcpwm_cap_timer_handle_t timer
 {
 }
 
-// NOLINTBEGIN(misc-const-correctness): ESP_RETURN_ON_ERROR declares a non-const local.
 esp_err_t McpwmPulseCapture::init()
 {
   ESP_RETURN_ON_ERROR(mcpwm_capture_timer_get_resolution(m_timer, &m_resolutionHz), TAG,
@@ -39,7 +38,6 @@ esp_err_t McpwmPulseCapture::init()
                       TAG, "register callbacks");
   return mcpwm_capture_channel_enable(m_channel);
 }
-// NOLINTEND(misc-const-correctness)
 
 std::optional<core::PulseSample_t> McpwmPulseCapture::latest()
 {

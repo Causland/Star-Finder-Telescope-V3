@@ -40,7 +40,6 @@ void logIfError(esp_err_t err, const char* what)
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): built once, in the composition root.
 McpwmPwmOutput::McpwmPwmOutput(int gpioNum, int groupId) : m_gpioNum{gpioNum}, m_groupId{groupId} {}
 
-// NOLINTBEGIN(misc-const-correctness): ESP_RETURN_ON_ERROR declares a non-const local.
 esp_err_t McpwmPwmOutput::init()
 {
   mcpwm_timer_config_t timerConfig{};
@@ -82,7 +81,6 @@ esp_err_t McpwmPwmOutput::init()
   ESP_RETURN_ON_ERROR(mcpwm_timer_enable(m_timer), TAG, "enable timer");
   return mcpwm_timer_start_stop(m_timer, MCPWM_TIMER_START_NO_STOP);
 }
-// NOLINTEND(misc-const-correctness)
 
 /// @details Leaving stop: a one-shot low force first, then the hold is released. The line
 /// stays low until the next compare or frame-start event, so the first pulse is always whole;

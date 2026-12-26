@@ -25,7 +25,6 @@ constexpr const char* NAMESPACE{"telescope"};
 constexpr const char* CONFIG_KEY{"config"};
 } // namespace
 
-// NOLINTBEGIN(misc-const-correctness): ESP_ERROR_CHECK declares a non-const local.
 void startNvs()
 {
   esp_err_t err{nvs_flash_init()};
@@ -37,7 +36,6 @@ void startNvs()
   }
   ESP_ERROR_CHECK(err);
 }
-// NOLINTEND(misc-const-correctness)
 
 std::optional<std::size_t> NvsSettingsStore::load(std::span<std::byte> buffer)
 {

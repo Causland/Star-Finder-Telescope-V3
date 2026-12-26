@@ -97,7 +97,6 @@ esp_err_t readRegisters(i2c_master_dev_handle_t device, uint8_t reg, std::array<
 /// @param[in] device the sensor.
 /// @return `ESP_OK` if control 1, control 2 and the axis sign read back as written;
 ///         `ESP_ERR_INVALID_STATE` if any differs; or the I2C driver's error.
-// NOLINTBEGIN(misc-const-correctness): ESP_RETURN_ON_ERROR declares a non-const local.
 esp_err_t configure(i2c_master_dev_handle_t device)
 {
   ESP_RETURN_ON_ERROR(writeRegister(device, REG_CONTROL_1, CONTROL_1), TAG, "control 1");
@@ -114,7 +113,6 @@ esp_err_t configure(i2c_master_dev_handle_t device)
              ? ESP_OK
              : ESP_ERR_INVALID_STATE;
 }
-// NOLINTEND(misc-const-correctness)
 
 /// Decode a little-endian int16 field to µT.
 ///
@@ -132,7 +130,6 @@ double toUt(uint8_t low, uint8_t high)
 
 Qmc5883p::Qmc5883p(i2c_master_bus_handle_t bus) : m_bus{bus} {}
 
-// NOLINTBEGIN(misc-const-correctness): ESP_RETURN_ON_ERROR declares a non-const local.
 esp_err_t Qmc5883p::init()
 {
   ESP_RETURN_ON_ERROR(i2c_master_probe(m_bus, QMC5883P_ADDRESS, PROBE_TIMEOUT_MS), TAG, "probe");
@@ -161,7 +158,6 @@ esp_err_t Qmc5883p::init()
   m_device = device;
   return ESP_OK;
 }
-// NOLINTEND(misc-const-correctness)
 
 std::optional<core::Vec3_t> Qmc5883p::read()
 {

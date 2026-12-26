@@ -68,3 +68,5 @@ CheckOptions:
   readability-identifier-naming.MacroDefinitionCase: UPPER_CASE
   # ESP-IDF requires this name for the entry point.
   readability-identifier-naming.FunctionIgnoredRegexp: '^app_main$'
+  # ESP-IDF's error macros declare a non-const local esp_err_t.
+  misc-const-correctness.AllowedTypes: 'esp_err_t'

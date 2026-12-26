@@ -93,7 +93,6 @@ esp_err_t readRegisters(i2c_master_dev_handle_t device, uint8_t reg, std::array<
 /// @param[in] device the sensor.
 /// @return `ESP_OK` if every register reads back as written; `ESP_ERR_INVALID_STATE` if any
 ///         differs; or the I2C driver's error.
-// NOLINTBEGIN(misc-const-correctness): ESP_RETURN_ON_ERROR declares a non-const local.
 esp_err_t configure(i2c_master_dev_handle_t device)
 {
   for (const RegisterValue_t& setting : CONFIGURATION)
@@ -113,7 +112,6 @@ esp_err_t configure(i2c_master_dev_handle_t device)
   }
   return ESP_OK;
 }
-// NOLINTEND(misc-const-correctness)
 
 /// Decode a big-endian int16 acceleration to g.
 ///
@@ -131,7 +129,6 @@ double toG(uint8_t high, uint8_t low)
 
 Mpu6050::Mpu6050(i2c_master_bus_handle_t bus) : m_bus{bus} {}
 
-// NOLINTBEGIN(misc-const-correctness): ESP_RETURN_ON_ERROR declares a non-const local.
 esp_err_t Mpu6050::init()
 {
   ESP_RETURN_ON_ERROR(i2c_master_probe(m_bus, MPU6050_ADDRESS, PROBE_TIMEOUT_MS), TAG, "probe");
@@ -159,7 +156,6 @@ esp_err_t Mpu6050::init()
   m_configured = true;
   return ESP_OK;
 }
-// NOLINTEND(misc-const-correctness)
 
 /// @details
 /// Power management 1 is read after the data, so a power loss before or during the data read
