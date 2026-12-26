@@ -35,7 +35,6 @@
 #include <esp_check.h>
 #include <esp_err.h>
 #include <esp_log.h>
-#include <esp_timer.h>
 #include <sdkconfig.h>
 
 #include <cstddef>
@@ -129,7 +128,7 @@ extern "C" void app_main()
 
   static core::TickEventDetector tickEvents;
   static core::NetworkEventDetector networkEvents;
-  networkEvents.bootConfig(static_cast<uint64_t>(esp_timer_get_time()), config.snapshot());
+  networkEvents.bootConfig(config.snapshot());
   static core::LogForwarder forwarder{logSource,
                                       core::toCoreLevel(config.current().logForwarder.minLevel),
                                       config.current().logForwarder.linesPerStep};

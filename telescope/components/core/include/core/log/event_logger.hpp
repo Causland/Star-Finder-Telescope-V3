@@ -54,7 +54,7 @@ struct EventRecord_t
   uint32_t count{};                                ///< `OVERRUNS`: total overruns.
 };
 
-/// Events a ring holds before it drops the oldest.
+/// Events a detector holds before it drops the oldest.
 inline constexpr std::size_t EVENT_RING_CAPACITY{32};
 
 /// A lock-free ring of events for one producer thread and one consumer thread. When full the
@@ -79,16 +79,44 @@ public:
   [[nodiscard]] uint32_t dropped() const;
 
 private:
-  static constexpr std::size_t WORDS{5};
-  static constexpr uint32_t MASK{static_cast<uint32_t>(EVENT_RING_CAPACITY - 1)};
+  static constexpr std::size_t WORDS{5}; ///< 32-bit words in one packed event.
+  static constexpr uint32_t MASK{
+      static_cast<uint32_t>(EVENT_RING_CAPACITY - 1)}; ///< Index to slot.
   static_assert((EVENT_RING_CAPACITY & (EVENT_RING_CAPACITY - 1)) == 0, "power of two");
 
   /// A slot is plain 32-bit atomic words, so a producer overwrite racing a consumer read is
   /// not a data race; the consumer discards such a read (its claim of the slot fails).
   std::array<std::array<std::atomic<uint32_t>, WORDS>, EVENT_RING_CAPACITY> m_slots{};
-  std::atomic<uint32_t> m_head{0}; ///< Next index to write; producer only writes.
-  std::atomic<uint32_t> m_tail{0}; ///< Next index to read; either side advances it.
-  std::atomic<uint32_t> m_dropped{0};
+  std::atomic<uint32_t> m_head{0};    ///< Next index to write; producer only writes.
+  std::atomic<uint32_t> m_tail{0};    ///< Next index to read; either side advances it.
+  std::atomic<uint32_t> m_dropped{0}; ///< Events dropped; producer only writes.
+};
+
+/// A queue of events for one thread. When full it drops the oldest event and counts it.
+class EventQueue
+{
+public:
+  /// Record an event.
+  ///
+  /// @param[in] record the event.
+  void push(const EventRecord_t& record);
+
+  /// Take the oldest events.
+  ///
+  /// @param[out] out where to put them, oldest first.
+  /// @return how many were written.
+  std::size_t drain(std::span<EventRecord_t> out);
+
+  /// Events dropped because the queue was full.
+  ///
+  /// @return the count since construction.
+  [[nodiscard]] uint32_t dropped() const { return m_dropped; }
+
+private:
+  std::array<EventRecord_t, EVENT_RING_CAPACITY> m_events; ///< Ring of waiting events.
+  std::size_t m_head{};                                    ///< Index of the oldest event.
+  std::size_t m_count{};                                   ///< Events waiting.
+  uint32_t m_dropped{};                                    ///< Events dropped.
 };
 
 /// Detects events from the control snapshot with cheap compares, on the control task.
@@ -115,7 +143,7 @@ public:
   [[nodiscard]] uint32_t dropped() const { return m_ring.dropped(); }
 
 private:
-  EventRing m_ring;
+  EventRing m_ring;                     ///< Events not drained yet; the network task drains it.
   bool m_seen{};                        ///< A snapshot has been observed.
   Mode m_mode{Mode::HOLD};              ///< Mode of the previous snapshot.
   std::optional<FaultReason_t> m_fault; ///< Fault of the previous snapshot.
@@ -129,7 +157,7 @@ private:
     uint32_t suppressed{}; ///< Changes since the last event.
   };
   static constexpr std::size_t GATE_COUNT{(AXIS_COUNT * 2) + 1}; ///< Limits, then IMU.
-  std::array<ChangeGate_t, GATE_COUNT> m_gates{};
+  std::array<ChangeGate_t, GATE_COUNT> m_gates{};                ///< One per input, limits first.
   /// Update a gate; return the changes it suppressed when an event for `value` is due now.
   ///
   /// @param[in,out] gate the gate of the value.
@@ -156,20 +184,19 @@ public:
   /// Remember where the boot config came from. Nothing is logged now, since no client can be
   /// connected yet; `observe` records it right after each `LINK_CONNECTED`.
   ///
-  /// @param[in] nowUs unused; kept so callers pass the boot time.
   /// @param[in] config the config snapshot.
-  void bootConfig(uint64_t nowUs, const ConfigSnapshot_t& config);
+  void bootConfig(const ConfigSnapshot_t& config);
 
   /// Take recorded events, oldest first.
   ///
   /// @param[out] out where to put them.
   /// @return how many were written.
-  std::size_t drain(std::span<EventRecord_t> out) { return m_ring.drain(out); }
+  std::size_t drain(std::span<EventRecord_t> out) { return m_events.drain(out); }
 
-  /// Events lost to a full ring.
+  /// Events lost to a full queue.
   ///
   /// @return the count.
-  [[nodiscard]] uint32_t dropped() const { return m_ring.dropped(); }
+  [[nodiscard]] uint32_t dropped() const { return m_events.dropped(); }
 
 private:
   /// Record the boot config line, if `bootConfig` ran.
@@ -177,7 +204,7 @@ private:
   /// @param[in] nowUs telescope clock, in µs.
   void pushBootConfig(uint64_t nowUs);
 
-  EventRing m_ring;
+  EventQueue m_events;                       ///< Events not drained yet.
   LinkState m_link{LinkState::DISCONNECTED}; ///< Previous link state.
   bool m_gpsSeen{};                          ///< A GPS observation has been made.
   bool m_hasFix{};                           ///< Previous fix state.

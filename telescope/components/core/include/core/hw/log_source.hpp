@@ -23,7 +23,6 @@ public:
   LogSource& operator=(const LogSource&) = delete;
   LogSource(LogSource&&) = delete;
   LogSource& operator=(LogSource&&) = delete;
-  virtual ~LogSource() = default;
 
   /// Take buffered lines, oldest first.
   ///
@@ -34,6 +33,9 @@ public:
   /// @return how many lines the hook could not buffer since boot. The forwarder reports only
   /// those lost while a client was connected.
   [[nodiscard]] virtual uint32_t lost() const = 0;
+
+protected:
+  ~LogSource() = default;
 };
 
 } // namespace core

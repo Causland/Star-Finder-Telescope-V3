@@ -348,10 +348,39 @@ TEST(EventLogger, GpsFixLostAndRegainedAfterSilentBaseline)
   EXPECT_EQ(text(events[1]), "W (4) event: GPS fix lost");
 }
 
+TEST(EventLogger, NetworkEventsDropTheOldestWhenFull)
+{
+  NetworkEventDetector detector;
+  detector.observe(0, LinkState::DISCONNECTED, std::nullopt); // baseline: no fix
+  uint64_t nowUs{};
+  bool fixed{};
+  const auto toggleFix{[&]
+                       {
+                         nowUs += 1000;
+                         fixed = !fixed;
+                         detector.observe(nowUs, LinkState::DISCONNECTED,
+                                          fixed ? std::optional{core::GpsFix_t{}} : std::nullopt);
+                       }};
+  for (std::size_t i{}; i < 5; ++i)
+  {
+    toggleFix();
+  }
+  ASSERT_EQ(drainAll(detector).size(), 5U); // the queue no longer starts at its first slot
+  for (std::size_t i{}; i < core::EVENT_RING_CAPACITY + 3; ++i)
+  {
+    toggleFix();
+  }
+  EXPECT_EQ(detector.dropped(), 3U);
+  std::array<EventRecord_t, core::EVENT_RING_CAPACITY + 1> events{};
+  ASSERT_EQ(detector.drain(events), core::EVENT_RING_CAPACITY);
+  EXPECT_EQ(events.front().nowUs, 9000U); // 5 drained, 3 dropped
+  EXPECT_EQ(events.at(core::EVENT_RING_CAPACITY - 1).nowUs, nowUs);
+}
+
 TEST(EventLogger, BootConfigFollowsEveryLinkConnected)
 {
   NetworkEventDetector detector;
-  detector.bootConfig(1000, core::ConfigSnapshot_t{core::ConfigSource::STORED, false});
+  detector.bootConfig(core::ConfigSnapshot_t{core::ConfigSource::STORED, false});
   detector.observe(2000, LinkState::DISCONNECTED, std::nullopt);
   EXPECT_TRUE(drainAll(detector).empty()); // nothing at boot: no client yet
   detector.observe(3'000'000, LinkState::CONNECTED, std::nullopt);
@@ -370,7 +399,7 @@ TEST(EventLogger, BootConfigFollowsEveryLinkConnected)
 TEST(EventLogger, BootConfigOnDefaultsIsAWarning)
 {
   NetworkEventDetector detector;
-  detector.bootConfig(1000, core::ConfigSnapshot_t{core::ConfigSource::INVALID, false});
+  detector.bootConfig(core::ConfigSnapshot_t{core::ConfigSource::INVALID, false});
   detector.observe(2'000'000, LinkState::CONNECTED, std::nullopt);
   const auto events{drainAll(detector)};
   ASSERT_EQ(events.size(), 2U);

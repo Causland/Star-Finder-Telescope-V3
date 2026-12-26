@@ -26,12 +26,14 @@ public:
   LogSink& operator=(const LogSink&) = delete;
   LogSink(LogSink&&) = delete;
   LogSink& operator=(LogSink&&) = delete;
-  virtual ~LogSink() = default;
 
   /// Send one line, best effort. Must not block.
   ///
   /// @param[in] line the line to send.
   virtual void send(const LogLine_t& line) = 0;
+
+protected:
+  ~LogSink() = default;
 };
 
 /// Counts a lost-lines total that grows on another thread, but only the part that grew while the

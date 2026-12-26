@@ -1,3 +1,6 @@
+/// @file
+/// The control runner.
+
 #include "runtime/control_runner.hpp"
 
 namespace runtime

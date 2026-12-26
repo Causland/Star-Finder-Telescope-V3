@@ -1,5 +1,5 @@
 /// @file
-/// Event detection, the lock-free event ring, and event line formatting.
+/// Event detection, the event queues, and event line formatting.
 
 #include "core/log/event_logger.hpp"
 
@@ -271,6 +271,30 @@ uint32_t EventRing::dropped() const
   return m_dropped.load(std::memory_order_relaxed);
 }
 
+void EventQueue::push(const EventRecord_t& record)
+{
+  if (m_count == m_events.size())
+  {
+    m_head = (m_head + 1) % m_events.size();
+    --m_count;
+    ++m_dropped;
+  }
+  m_events.at((m_head + m_count) % m_events.size()) = record;
+  ++m_count;
+}
+
+std::size_t EventQueue::drain(std::span<EventRecord_t> out)
+{
+  const std::size_t written{std::min(out.size(), m_count)};
+  for (EventRecord_t& record : out.first(written))
+  {
+    record = m_events.at(m_head);
+    m_head = (m_head + 1) % m_events.size();
+  }
+  m_count -= written;
+  return written;
+}
+
 std::optional<uint32_t> TickEventDetector::gateDue(ChangeGate_t& gate, uint64_t nowUs, bool value)
 {
   if (value != gate.raw)
@@ -385,26 +409,26 @@ void NetworkEventDetector::observe(uint64_t nowUs, LinkState link,
   {
     if (link == LinkState::CONNECTED)
     {
-      m_ring.push({.nowUs = nowUs, .kind = EventKind::LINK_CONNECTED});
+      m_events.push({.nowUs = nowUs, .kind = EventKind::LINK_CONNECTED});
       pushBootConfig(nowUs);
     }
     else if (link == LinkState::SILENT)
     {
-      m_ring.push({.nowUs = nowUs, .kind = EventKind::LINK_SILENT});
+      m_events.push({.nowUs = nowUs, .kind = EventKind::LINK_SILENT});
     }
     m_link = link;
   }
   const bool hasFix{fix.has_value()};
   if (m_gpsSeen && hasFix != m_hasFix)
   {
-    m_ring.push(
+    m_events.push(
         {.nowUs = nowUs, .kind = hasFix ? EventKind::GPS_FIX_REGAINED : EventKind::GPS_FIX_LOST});
   }
   m_gpsSeen = true;
   m_hasFix = hasFix;
 }
 
-void NetworkEventDetector::bootConfig(uint64_t /*nowUs*/, const ConfigSnapshot_t& config)
+void NetworkEventDetector::bootConfig(const ConfigSnapshot_t& config)
 {
   m_bootSource = config.source;
 }
@@ -417,11 +441,11 @@ void NetworkEventDetector::pushBootConfig(uint64_t nowUs)
   }
   if (*m_bootSource == ConfigSource::STORED)
   {
-    m_ring.push({.nowUs = nowUs, .kind = EventKind::CONFIG_FROM_STORE});
+    m_events.push({.nowUs = nowUs, .kind = EventKind::CONFIG_FROM_STORE});
   }
   else
   {
-    m_ring.push(
+    m_events.push(
         {.nowUs = nowUs, .kind = EventKind::CONFIG_DEFAULTS, .configSource = *m_bootSource});
   }
 }

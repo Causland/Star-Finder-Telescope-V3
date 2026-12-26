@@ -1,3 +1,6 @@
+/// @file
+/// The simulated camera.
+
 #include "sim/sim_camera.hpp"
 
 #include "core/hw/camera_sensor.hpp"

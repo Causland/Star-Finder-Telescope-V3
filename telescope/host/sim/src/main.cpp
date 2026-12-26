@@ -358,7 +358,7 @@ int main(int argc, char** argv)
   core::NetworkEventDetector networkEvents;
   core::LogForwarder forwarder{logRing, core::toCoreLevel(config.current().logForwarder.minLevel),
                                config.current().logForwarder.linesPerStep};
-  networkEvents.bootConfig(clock.nowUs(), config.snapshot());
+  networkEvents.bootConfig(config.snapshot());
   SimHooks hooks{tickEvents};
   core::Telemetry telemetry{VERSION, config.current().network.telemetryRateHz};
   sim::SimCamera camera;

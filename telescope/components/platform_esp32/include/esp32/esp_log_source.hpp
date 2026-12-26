@@ -29,7 +29,7 @@ public:
   EspLogSource& operator=(const EspLogSource&) = delete;
   EspLogSource(EspLogSource&&) = delete;
   EspLogSource& operator=(EspLogSource&&) = delete;
-  ~EspLogSource() override = default;
+  ~EspLogSource() = default;
 
   /// Start capturing. Call once, early in `app_main`, from one task.
   void install();
