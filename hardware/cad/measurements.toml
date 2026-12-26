@@ -14,11 +14,16 @@ tube_front_len = { value = 73.0, source = "v2", how = "Length of the black part 
 hole_dia = { value = 4.3, source = "v2", how = "Diameter of the two factory screw holes" }
 hole_spacing = { value = 27.9, source = "v2", how = "Center to center of the two factory holes" }
 hole_front_from_tube_rear = { value = 104.6, source = "guess", how = "Rear end of the blue tube to the center of the front factory hole" }
-focus_housing_od = { value = 54.9, source = "v2", how = "Widest part of the black focuser housing" }
-focus_housing_len = { value = 68.3, source = "v2", how = "Length of the black focuser housing" }
+focus_rim_od = { value = 54.9, source = "v2", how = "Black focuser housing, the wide rim that touches the blue tube" }
+focus_barrel_od = { value = 31.5, source = "v2", how = "Black focuser housing, the thinner barrel behind the rim" }
+focus_barrel_len = { value = 56.5, source = "v2", how = "Rear end of the blue tube to the rear end of the black focuser housing" }
+focus_block_top = { value = 24.0, source = "guess", how = "Tube center line to the top of the block on the focuser that the switches sit on" }
 knob_behind_tube = { value = 31.3, source = "v2", how = "Rear end of the blue tube back to the center of the focus knob shaft" }
 knob_below_axis = { value = 19.8, source = "v2", how = "Bottom of the blue tube up to the center of the knob shaft, subtracted from half of tube_od" }
 knob_od = { value = 29.2, source = "v2", how = "Diameter of the focus knob" }
+knob_side = { value = 27.0, source = "v2", how = "Tube center line to the inner face of the focus knob, sideways" }
+knob_len = { value = 19.0, source = "v2", how = "Thickness of the focus knob" }
+focus_horn_side = { value = 32.0, source = "v2", how = "Tube center line to the face of the focus servo's horn, with V2's coupling fitted" }
 focus_travel = { value = 45.0, source = "guess", how = "How far the silver draw tube moves between its two ends" }
 rear_len = { value = 326.0, source = "v2", how = "Rear end of the blue tube to the back of the camera eyepiece, focuser at the middle" }
 drawtube_od = { value = 30.0, source = "v2", how = "Widest part of the silver draw tube" }
@@ -33,10 +38,10 @@ pipe_id = { value = 40.1, source = "v2", how = "Inside diameter of the stand pip
 servo_len = { value = 40.5, source = "guess", how = "Servo case length, without the mounting ears" }
 servo_width = { value = 20.8, source = "v2", how = "Servo case width" }
 servo_height = { value = 45.6, source = "v2", how = "Bottom of the case to the top of the round horn" }
-servo_flange_len = { value = 62.3, source = "v2", how = "Length over the mounting ears" }
+servo_flange_len = { value = 54.4, source = "v2", how = "Length over the mounting ears" }
 servo_flange_to_horn = { value = 17.0, source = "guess", how = "Upper face of the ears to the top of the round horn" }
 servo_flange_t = { value = 2.5, source = "guess", how = "Thickness of the ears" }
-servo_axis_offset = { value = 10.0, source = "guess", how = "Center of the case (long side) to the center of the output shaft" }
+servo_axis_offset = { value = 10.1, source = "v2", how = "Center of the case (long side) to the center of the output shaft" }
 servo_hole_pitch_len = { value = 49.5, source = "guess", how = "Mounting holes, center to center, long way" }
 servo_hole_pitch_width = { value = 10.0, source = "guess", how = "Mounting holes, center to center, short way" }
 servo_horn_od = { value = 21.0, source = "guess", how = "Diameter of the round horn" }

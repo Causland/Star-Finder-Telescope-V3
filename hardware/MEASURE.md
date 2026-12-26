@@ -19,11 +19,16 @@ You need calipers (mm) and a kitchen scale (grams).
 | Diameter of the two factory screw holes | `hole_dia` | 4.3 | v2 |
 | Center to center of the two factory holes | `hole_spacing` | 27.9 | v2 |
 | Rear end of the blue tube to the center of the front factory hole | `hole_front_from_tube_rear` | 104.6 | guess |
-| Widest part of the black focuser housing | `focus_housing_od` | 54.9 | v2 |
-| Length of the black focuser housing | `focus_housing_len` | 68.3 | v2 |
+| Black focuser housing, the wide rim that touches the blue tube | `focus_rim_od` | 54.9 | v2 |
+| Black focuser housing, the thinner barrel behind the rim | `focus_barrel_od` | 31.5 | v2 |
+| Rear end of the blue tube to the rear end of the black focuser housing | `focus_barrel_len` | 56.5 | v2 |
+| Tube center line to the top of the block on the focuser that the switches sit on | `focus_block_top` | 24 | guess |
 | Rear end of the blue tube back to the center of the focus knob shaft | `knob_behind_tube` | 31.3 | v2 |
 | Bottom of the blue tube up to the center of the knob shaft, subtracted from half of tube_od | `knob_below_axis` | 19.8 | v2 |
 | Diameter of the focus knob | `knob_od` | 29.2 | v2 |
+| Tube center line to the inner face of the focus knob, sideways | `knob_side` | 27 | v2 |
+| Thickness of the focus knob | `knob_len` | 19 | v2 |
+| Tube center line to the face of the focus servo's horn, with V2's coupling fitted | `focus_horn_side` | 32 | v2 |
 | How far the silver draw tube moves between its two ends | `focus_travel` | 45 | guess |
 | Rear end of the blue tube to the back of the camera eyepiece, focuser at the middle | `rear_len` | 326 | v2 |
 | Widest part of the silver draw tube | `drawtube_od` | 30 | v2 |
@@ -34,10 +39,10 @@ You need calipers (mm) and a kitchen scale (grams).
 | Servo case length, without the mounting ears | `servo_len` | 40.5 | guess |
 | Servo case width | `servo_width` | 20.8 | v2 |
 | Bottom of the case to the top of the round horn | `servo_height` | 45.6 | v2 |
-| Length over the mounting ears | `servo_flange_len` | 62.3 | v2 |
+| Length over the mounting ears | `servo_flange_len` | 54.4 | v2 |
 | Upper face of the ears to the top of the round horn | `servo_flange_to_horn` | 17 | guess |
 | Thickness of the ears | `servo_flange_t` | 2.5 | guess |
-| Center of the case (long side) to the center of the output shaft | `servo_axis_offset` | 10 | guess |
+| Center of the case (long side) to the center of the output shaft | `servo_axis_offset` | 10.1 | v2 |
 | Mounting holes, center to center, long way | `servo_hole_pitch_len` | 49.5 | guess |
 | Mounting holes, center to center, short way | `servo_hole_pitch_width` | 10 | guess |
 | Diameter of the round horn | `servo_horn_od` | 21 | guess |

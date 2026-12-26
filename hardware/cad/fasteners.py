@@ -1,0 +1,76 @@
+"""Screws, nuts, inserts and bearings from the kits, and the solids that cut room for them.
+
+Every cutter has its axis on z and its open end at z = 0, and reaches down.
+"""
+
+from math import sqrt
+
+from build123d import (Align, Box, Cylinder, GridLocations, Pos, RegularPolygon, Rot,
+                       Shape, SlotCenterToCenter, extrude)
+
+from params import Params
+
+DOWN = (Align.CENTER, Align.CENTER, Align.MAX)
+
+CLEARANCE = {"M3": 3.4, "M4": 4.5, "M5": 5.5}
+NUT_FLATS = {"M3": 5.5, "M4": 7.0, "M5": 8.0}
+NUT_HEIGHT = {"M3": 2.4, "M4": 3.2, "M5": 4.7}
+HEAD = {"M3": (5.6, 3.0), "M4": (8.0, 3.2), "M5": (10.0, 4.0)}  # diameter, height
+WASHER = {"M3": (7.0, 0.5), "M4": (9.0, 0.8), "M5": (10.0, 1.0)}  # diameter, thickness
+NUT_PLAY = 0.3
+HEAD_PLAY = 0.6
+FIT_INSERT = 0.0  # added to the insert hole, set from the test print
+SERVO_HOLE = 4.5  # M4 through the servo's ears
+
+KIT = {
+    # 525-piece screw kit, from its listing
+    "M3x20": 25, "M3x14": 25, "M3x10": 25, "M3x6": 25,
+    "M4x30": 5, "M4x25": 10, "M4x20": 10, "M4x10": 20,
+    "M5x40": 4, "M5x30": 4, "M5x20": 5, "M5x10": 8,
+    "M3 nut": 100, "M4 nut": 45, "M5 nut": 21,
+    "M3 washer": 105, "M4 washer": 50, "M5 washer": 25,
+    # 120-piece M3 socket head kit, assumed to hold equal numbers of its 8 lengths
+    **{f"M3x{length} socket": 15 for length in (6, 8, 10, 12, 16, 20, 25, 30)},
+    # Not counted yet: enough for the design is assumed
+    "M3 insert": 30, "M4 insert": 30, "M5 insert": 30,
+    "685": 6, "624": 8,
+}
+# Bought for the IMU platform, where steel would disturb the magnetometer.
+TO_BUY = {"M3x8 brass": 4}
+
+
+def clearance_hole(size: str, depth: float) -> Shape:
+    return Cylinder(CLEARANCE[size] / 2, depth, align=DOWN)
+
+
+def head_recess(size: str, depth: float) -> Shape:
+    return Cylinder((HEAD[size][0] + HEAD_PLAY) / 2, depth, align=DOWN)
+
+
+def nut_pocket(size: str, depth: float) -> Shape:
+    """Hexagon with its flats facing +y and -y."""
+    flats = NUT_FLATS[size] + NUT_PLAY
+    return extrude(RegularPolygon(flats / sqrt(3), 6), -depth)
+
+
+def insert_hole(p: Params, size: str, fit: float = FIT_INSERT) -> Shape:
+    """Hole a brass insert is melted into, 1 mm deeper than the insert for displaced plastic."""
+    od = getattr(p, f"insert_{size.lower()}_od")
+    depth = getattr(p, f"insert_{size.lower()}_len") + 1
+    return Cylinder((od - 0.4 + fit) / 2, depth, align=DOWN)
+
+
+def servo_cutout(p: Params, depth: float, slot: float = 0) -> Shape:
+    """Opening for the servo's case and its four screws, output shaft on the z axis.
+
+    The servo can slide by `slot` each way along y, to set the gear spacing. Along x, its short
+    way out, the slots would break into the opening.
+    """
+    play = 0.5
+    case = Box(p.servo_len + 2 * play, p.servo_width + 2 * (play + slot), depth, align=DOWN)
+    hole = Cylinder(SERVO_HOLE / 2, depth, align=DOWN)
+    if slot:
+        hole = extrude(Rot(0, 0, 90) * SlotCenterToCenter(2 * slot, SERVO_HOLE), -depth)
+    holes = [place * hole
+             for place in GridLocations(p.servo_hole_pitch_len, p.servo_hole_pitch_width, 2, 2)]
+    return Pos(p.servo_axis_offset, 0, 0) * (case + holes)
