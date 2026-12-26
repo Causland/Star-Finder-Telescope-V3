@@ -21,8 +21,16 @@ enum class OtaState : uint8_t
   RECEIVING,  ///< An update was accepted; image bytes are expected.
   VERIFYING,  ///< The last byte arrived; the hash is being checked.
   ACTIVATING, ///< The hash matched; the image is being made the next boot's.
-  FAILED,     ///< The update failed; the tick has not yet reported it.
 };
+
+/// Whether an update is in progress in a state; the supervisor stays in Updating while one is.
+///
+/// @param[in] state the session's state.
+/// @return false only when idle.
+[[nodiscard]] constexpr bool isActive(OtaState state)
+{
+  return state != OtaState::IDLE;
+}
 
 /// Why the last update failed.
 enum class OtaFailure : uint8_t
@@ -98,7 +106,7 @@ public:
   ///
   /// @details
   /// Refused unless idle with no deferred abort pending and `0 < sizeBytes ≤ slot size`.
-  /// A refusal from idle enters `FAILED(BEGIN)` so the supervisor leaves Updating.
+  /// A refusal while idle is recorded as the last failure (`BEGIN`).
   ///
   /// @param[in] nowUs telescope clock, in µs.
   /// @param[in] sizeBytes the image's size, in bytes.
@@ -114,8 +122,7 @@ public:
   ///
   /// @param[in] nowUs telescope clock, in µs.
   /// @param[in] link the link state this tick.
-  /// @return true on the one tick that reports a failure; the session then returns to idle.
-  [[nodiscard]] bool step(uint64_t nowUs, LinkState link);
+  void step(uint64_t nowUs, LinkState link);
 
   // OTA task side.
 
@@ -148,7 +155,7 @@ public:
   [[nodiscard]] OtaSnapshot_t snapshot() const;
 
 private:
-  /// End the update with a failure; defers `abort` if the slot was opened.
+  /// End the update with a failure: back to idle, with `abort` deferred if the slot was opened.
   ///
   /// @param[in] failure why the update failed.
   void fail(OtaFailure failure);

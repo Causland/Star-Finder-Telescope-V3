@@ -69,7 +69,7 @@ constexpr core::ControlLoopConfig_t CONTROL_CONFIG{
 };
 
 /// Inputs from outside the tick: link up, so Manual is kept.
-constexpr core::TickInputs_t INPUTS{.link = core::LinkState::CONNECTED, .otaFailed = false};
+constexpr core::TickInputs_t INPUTS{.link = core::LinkState::CONNECTED};
 
 /// True elevation the mount starts at, in degrees.
 constexpr double START_EL_DEG{45.0};

@@ -76,7 +76,7 @@ constexpr core::ControlLoopConfig_t CONFIG{
 };
 
 /// Inputs from outside the tick: link up.
-constexpr core::TickInputs_t INPUTS{.link = core::LinkState::CONNECTED, .otaFailed = false};
+constexpr core::TickInputs_t INPUTS{.link = core::LinkState::CONNECTED};
 
 /// A trajectory point.
 ///
@@ -687,7 +687,6 @@ TEST_F(ControlLoopTest, BeginUpdateGateRefusalIsReported)
   m_gate.setResult(std::unexpected{RejectReason::OTA_FAILED});
   submit(core::BeginUpdateIntent_t{.sizeBytes = 1234, .sha256 = OTA_HASH});
   EXPECT_EQ(tickOne(), RejectReason::OTA_FAILED);
-  m_inputs.otaFailed = true;
   ticks(1);
   EXPECT_EQ(mode(), Mode::HOLD);
 }

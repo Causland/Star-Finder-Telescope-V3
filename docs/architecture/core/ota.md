@@ -15,7 +15,8 @@ unit-tested.
 
 ## Owned state
 
-- Session state: `Idle`, `Receiving`, `Verifying`, `Activating`, `Failed`.
+- Session state: `Idle`, `Receiving`, `Verifying`, `Activating`. The update is active in all but
+  `Idle`.
 - Announced size and hash; bytes received; time of the last data.
 - `confirmed`: the running image is marked valid.
 - `lastFailure` (`OtaFailure`): why the last update failed; kept until the next accepted
@@ -35,15 +36,14 @@ calls the target.
   (Hold → Updating). Accepts when the session is `Idle` with no deferred cleanup pending
   and `0 < size ≤ slot size`; otherwise `OTA_FAILED`. It does not open the slot. Its
   result is the `OtaBegin` response; an accept carries `OtaBeginReply` with the OTA port.
-- `step(now, LinkState) → bool`: checks the inactivity timeout and that the link is
-  `Connected`. Returns true on the one tick that reports a failure, and the session then
-  returns to `Idle`.
+- `step(now, LinkState)`: checks the inactivity timeout and that the link is
+  `Connected`; either ends the session.
 
 **OTA task side** (call the target):
 
 - `connected(now)`: the ground station opened the OTA connection; calls `begin()`. A
-  failure ends the session in `Failed(BEGIN)`; a second connection after `begin()` ends it
-  in `Failed(LINK)`.
+  failure ends the session with `lastFailure` `BEGIN`; a second connection after `begin()`
+  ends it with `LINK`.
 - `data(now, bytes)`: calls `write`. At `bytes received == size`: `finish()` → compare
   hash → `activate()` → request reboot from the composition root.
 - `service()`: the cleanup the tick deferred: `abort()` of a failed slot, and `markValid()`
@@ -65,7 +65,7 @@ calls the target.
 | Output | Consumer |
 | --- | --- |
 | `FirmwareUpdateTarget` calls | platform |
-| `failed` (in the OTA snapshot) | supervisor (Updating → Hold), read in tick step 2 |
+| Update active (state not `Idle`) | supervisor (Updating → Hold once it is false), read in tick step 2 |
 | Reboot request | composition root |
 
 **Snapshot:** state, bytes received, `confirmed`, `bootedPendingVerify`, `lastFailure`.
@@ -77,7 +77,7 @@ is back in `Idle`.
 
 ## Invariants
 
-- **Fail closed.** Any of these ends the session in `Failed` and nothing is
+- **Fail closed.** Any of these ends the session, back in `Idle`, and nothing is
   activated:
   - `start` refused (session not `Idle`, bad size) or `begin` failed;
   - more bytes than announced;
@@ -87,8 +87,7 @@ is back in `Idle`.
     from each `data`;
   - the link not `Connected` (silent or disconnected), as the supervisor judges it.
 
-  Failed → the supervisor leaves Updating for Hold, and the session returns to `Idle`
-  once the failure is reported.
+  At the next tick the supervisor sees no active update and leaves Updating for Hold.
 - `activate()` is called only after `finish()` succeeded and the hash matches.
 - Only one session at a time; `start` outside `Idle` is rejected.
 - The tick never calls a flash operation and never waits behind one. A failed slot is
@@ -112,10 +111,9 @@ is back in `Idle`.
 - **Runtime wrapper.** `runtime::OtaService` serializes the two sides with one mutex. The
   OTA task holds it for whole calls, flash operations included, so the tick only tries
   it. `tick` skips `step` when the lock is held (the next uncontended tick runs it).
-  `start` under contention is refused with `OTA_FAILED`, and the next tick reports that
-  failure once, so the supervisor leaves Updating; so is any `start` the session refuses
-  (e.g. one still `Failed` after a contended tick already reported that failure). A
-  failure the OTA task causes is reported once too, even by a contended tick. `snapshot`
+  `start` under contention is refused with `OTA_FAILED`. `tick` answers whether an update
+  is active, from the copied snapshot under contention, so the supervisor leaves Updating
+  at the tick after an update ended or could not start. `snapshot`
   reads a copy kept under its own small lock, so telemetry never waits behind flash
   either.
 - **OTA channel shell.** `runtime::OtaServer` listens on TCP port 8004 (`OTA_PORT`; 0
@@ -151,13 +149,13 @@ is back in `Idle`.
 
 - happy path calls `begin`, `write`…, `finish`, `activate` in order and requests a
   reboot;
-- each failure in the invariant list → `Failed`, no `activate`;
-- `start` while not `Idle`, or `begin` failing → rejected and `failed` raised;
+- each failure in the invariant list → `Idle` with its `lastFailure`, no `activate`;
+- `start` while not `Idle`, or `begin` failing → rejected, session not active;
 - confirmation: pending image + link connects → `markValid` once; not pending →
   confirmed at boot.
 
 **Runtime:** `OtaService` and `OtaServer` against a fake target and real loopback sockets:
-lock contention (refused `start`, skipped `step`, failure reported once), one client at a
+lock contention (refused `start`, skipped `step`, whether an update is active), one client at a
 time, hang-up and timeout.
 
 **SIL:** built. `ground-core` streams an image to `telescope-sim` (file-backed target,

@@ -31,7 +31,7 @@ the [control loop](control-loop.md) (step 3), after inputs are read. Mode reques
 gate checks drained in step 1 are decided here, with this tick's inputs. Within a step:
 
 1. Find the active fault condition. In Hold, Manual, or Trajectory, one enters Fault.
-2. Automatic transitions: link loss, OTA failure, trajectory end.
+2. Automatic transitions: link loss, update ended, trajectory end.
 3. Requests, in queue order, each against the mode the previous one left. A request in
    the same tick as a new fault is decided in Fault (refused).
 4. Permits, from the final mode.
@@ -47,7 +47,7 @@ gate checks drained in step 1 are decided here, with this tick's inputs. Within 
 | Buffer empty, `endReached`, time of last point | [trajectory executor](trajectory-executor.md) |
 | Focus target active | [focus control](setpoint-sources.md) |
 | `settled` per az/el axis | [shaper](setpoint-sources.md) |
-| OTA session failed | [OTA](ota.md) snapshot |
+| Update active | [OTA](ota.md) snapshot |
 | Mode-request intents | intent queue, drained by the control loop |
 
 Mode-request intents: `StartTrajectory`, `AbortTrajectory`, `EnterManual`,
@@ -92,7 +92,7 @@ Sign convention: positive elevation is up (away from the horizon).
 | Hold | `BeginUpdate` | — | Updating | — |
 | Hold, Manual, Fault, Updating | `AbortTrajectory` | — | unchanged (buffer cleared) | — |
 | Manual, Trajectory, Fault | `BeginUpdate` | never | — | `stop motion first` / `clear fault first` |
-| Updating | OTA failed or `LinkState` not `Connected` | — | Hold | — |
+| Updating | no update active or `LinkState` not `Connected` | — | Hold | — |
 | Hold, Manual, Trajectory | fault condition (below) | — | Fault | — |
 | Fault | `ClearFault` | no fault condition active now | Hold | `fault active` (`faultReason` re-latched to the active cause) |
 | any but Updating | `ClearFault` | not in Fault | unchanged | `not in fault` |
@@ -217,7 +217,7 @@ request not listed), asserting mode, `RequestResult`, and clear flags. Further c
   the hysteresis band, clears above it; azimuth permit unchanged;
 - trajectory end by settling and by settle timeout (unreachable last point);
 - link loss: Manual → Hold (`Silent` or `Disconnected`), Trajectory continues to its
-  end, Updating → Hold; OTA failure → Hold;
+  end, Updating → Hold; update no longer active → Hold;
 - `apply`: new caps and horizon limit on the next step, mode kept;
 - clear flags on leaving Trajectory and entering Fault/Updating;
 - `ConfigSave` refused in Hold while a focus target is active.

@@ -255,8 +255,7 @@ void Runtime::runControl()
     const uint64_t nowUs{m_clock.nowUs()};
     core::TickInputs_t inputs{m_hooks.inputs(nowUs, m_link.load())};
     // Never waits behind a flash write: the service only tries its lock here.
-    const bool otaFailed{m_ota.tick(nowUs, inputs.link)};
-    inputs.otaFailed = inputs.otaFailed || otaFailed;
+    inputs.updateActive = m_ota.tick(nowUs, inputs.link);
     const std::span<const core::IntentResult_t> results{
         m_runner.tick(nowUs, inputs, [this] { return m_intents.tryPop(); })};
     for (const core::IntentResult_t& result : results)

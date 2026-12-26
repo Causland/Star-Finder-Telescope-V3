@@ -174,6 +174,7 @@ protected:
       break;
     case Mode::UPDATING:
       (void)step({SupervisorRequest::BEGIN_UPDATE});
+      m_inputs.updateActive = true;
       break;
     }
     ASSERT_EQ(step().mode, mode);
@@ -809,10 +810,11 @@ TEST_F(SafetySupervisorTest, LinkLossEndsUpdating)
   }
 }
 
-TEST_F(SafetySupervisorTest, OtaFailureEndsUpdating)
+TEST_F(SafetySupervisorTest, UpdatingLastsWhileTheUpdateIsActive)
 {
   enter(Mode::UPDATING);
-  m_inputs.otaFailed = true;
+  EXPECT_EQ(step().mode, Mode::UPDATING);
+  m_inputs.updateActive = false;
 
   EXPECT_EQ(step().mode, Mode::HOLD);
 }

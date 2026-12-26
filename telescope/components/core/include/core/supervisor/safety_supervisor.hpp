@@ -104,7 +104,7 @@ struct SupervisorInputs
   bool focusTargetActive{};         ///< True while focus control has a target.
   bool azSettled{};                 ///< Az shaper output has reached its target.
   bool elSettled{};                 ///< El shaper output has reached its target.
-  bool otaFailed{};                 ///< The OTA session failed.
+  bool updateActive{};              ///< An update is in progress.
   /// Requests drained from the intent queue, in queue order; at most
   /// `MAX_REQUESTS_PER_STEP`.
   std::span<const SupervisorRequest> requests;

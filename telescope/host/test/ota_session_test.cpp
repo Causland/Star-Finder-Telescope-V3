@@ -81,7 +81,7 @@ TEST_F(OtaSessionTest, StepNeverCallsTarget)
 {
   target.pending = true;
   OtaSession pendingSession{target};
-  EXPECT_FALSE(pendingSession.step(0, LinkState::CONNECTED));
+  pendingSession.step(0, LinkState::CONNECTED);
   EXPECT_THAT(target.calls, IsEmpty());
 }
 
@@ -99,8 +99,7 @@ TEST_F(OtaSessionTest, StartRefusedWhenOversize)
   const auto result = session.start(0, target.slotSize + 1, HASH);
   ASSERT_FALSE(result.has_value());
   EXPECT_EQ(result.error(), RejectReason::OTA_FAILED);
-  EXPECT_TRUE(session.step(1, LinkState::CONNECTED));
-  EXPECT_FALSE(session.step(2, LinkState::CONNECTED));
+  EXPECT_EQ(session.snapshot().state, OtaState::IDLE);
   EXPECT_EQ(session.snapshot().lastFailure, OtaFailure::BEGIN);
 }
 
@@ -109,8 +108,7 @@ TEST_F(OtaSessionTest, StartRefusedWhenZeroSize)
   const auto result = session.start(0, 0, HASH);
   ASSERT_FALSE(result.has_value());
   EXPECT_EQ(result.error(), RejectReason::OTA_FAILED);
-  EXPECT_TRUE(session.step(1, LinkState::CONNECTED));
-  EXPECT_FALSE(session.step(2, LinkState::CONNECTED));
+  EXPECT_EQ(session.snapshot().state, OtaState::IDLE);
 }
 
 TEST_F(OtaSessionTest, BeginFailureFails)
@@ -119,7 +117,7 @@ TEST_F(OtaSessionTest, BeginFailureFails)
   ASSERT_TRUE(session.start(0, 10, HASH).has_value());
   EXPECT_FALSE(session.connected(0));
   EXPECT_EQ(session.snapshot().lastFailure, OtaFailure::BEGIN);
-  EXPECT_TRUE(session.step(1, LinkState::CONNECTED));
+  EXPECT_EQ(session.snapshot().state, OtaState::IDLE);
   session.service();
   EXPECT_THAT(target.calls, ElementsAre("begin")); // nothing was opened, so nothing to abort
 }
@@ -129,7 +127,7 @@ TEST_F(OtaSessionTest, TooManyBytesFails)
   startAndConnect(4);
   feed(1, 5);
   EXPECT_EQ(session.snapshot().lastFailure, OtaFailure::TOO_LONG);
-  EXPECT_TRUE(session.step(2, LinkState::CONNECTED));
+  EXPECT_EQ(session.snapshot().state, OtaState::IDLE);
   session.service();
   EXPECT_THAT(target.calls, ElementsAre("begin", "abort"));
 }
@@ -140,7 +138,7 @@ TEST_F(OtaSessionTest, WriteErrorFails)
   startAndConnect(10);
   feed(1, 4);
   EXPECT_EQ(session.snapshot().lastFailure, OtaFailure::WRITE);
-  EXPECT_TRUE(session.step(2, LinkState::CONNECTED));
+  EXPECT_EQ(session.snapshot().state, OtaState::IDLE);
   session.service();
   EXPECT_THAT(target.calls, ElementsAre("begin", "write", "abort"));
 }
@@ -175,7 +173,7 @@ TEST_F(OtaSessionTest, HashMismatchFails)
   feed(1, 4);
   EXPECT_EQ(session.snapshot().lastFailure, OtaFailure::HASH);
   EXPECT_FALSE(session.rebootRequested());
-  EXPECT_TRUE(session.step(2, LinkState::CONNECTED));
+  EXPECT_EQ(session.snapshot().state, OtaState::IDLE);
   session.service();
   EXPECT_THAT(target.calls, ElementsAre("begin", "write", "finish", "abort"));
 }
@@ -184,8 +182,10 @@ TEST_F(OtaSessionTest, InactivityTimesOut)
 {
   startAndConnect(10);
   feed(0, 4);
-  EXPECT_FALSE(session.step(core::OTA_INACTIVITY_TIMEOUT_US, LinkState::CONNECTED));
-  EXPECT_TRUE(session.step(core::OTA_INACTIVITY_TIMEOUT_US + 1, LinkState::CONNECTED));
+  session.step(core::OTA_INACTIVITY_TIMEOUT_US, LinkState::CONNECTED);
+  EXPECT_EQ(session.snapshot().state, OtaState::RECEIVING);
+  session.step(core::OTA_INACTIVITY_TIMEOUT_US + 1, LinkState::CONNECTED);
+  EXPECT_EQ(session.snapshot().state, OtaState::IDLE);
   EXPECT_EQ(session.snapshot().lastFailure, OtaFailure::TIMEOUT);
 }
 
@@ -193,14 +193,15 @@ TEST_F(OtaSessionTest, StepWithEarlierTimeThanLastDataDoesNotTimeOut)
 {
   startAndConnect(10);
   feed(10, 4);
-  EXPECT_FALSE(session.step(5, LinkState::CONNECTED));
+  session.step(5, LinkState::CONNECTED);
   EXPECT_EQ(session.snapshot().state, OtaState::RECEIVING);
 }
 
 TEST_F(OtaSessionTest, LinkLossFails)
 {
   startAndConnect(10);
-  EXPECT_TRUE(session.step(1, LinkState::DISCONNECTED));
+  session.step(1, LinkState::DISCONNECTED);
+  EXPECT_EQ(session.snapshot().state, OtaState::IDLE);
   EXPECT_EQ(session.snapshot().lastFailure, OtaFailure::LINK);
 }
 
@@ -208,7 +209,7 @@ TEST_F(OtaSessionTest, SilentLinkFails)
 {
   // The supervisor leaves Updating on any link state but connected; so must the session.
   startAndConnect(10);
-  EXPECT_TRUE(session.step(1, LinkState::SILENT));
+  session.step(1, LinkState::SILENT);
   EXPECT_EQ(session.snapshot().lastFailure, OtaFailure::LINK);
   EXPECT_EQ(session.snapshot().state, OtaState::IDLE);
 }
@@ -221,7 +222,7 @@ TEST_F(OtaSessionTest, SecondConnectionFailsWithoutReopeningTheSlot)
   EXPECT_FALSE(session.connected(2));
   EXPECT_FALSE(session.accepting());
   EXPECT_THAT(target.calls, ElementsAre("begin", "write"));
-  EXPECT_TRUE(session.step(3, LinkState::CONNECTED));
+  EXPECT_EQ(session.snapshot().state, OtaState::IDLE);
   EXPECT_EQ(session.snapshot().lastFailure, OtaFailure::LINK);
   session.service();
   EXPECT_THAT(target.calls, ElementsAre("begin", "write", "abort"));
@@ -232,7 +233,6 @@ TEST_F(OtaSessionTest, RetryAfterFailureStartsClean)
   target.finishHash = OTHER_HASH;
   startAndConnect(4);
   feed(1, 4);
-  EXPECT_TRUE(session.step(2, LinkState::CONNECTED));
   EXPECT_EQ(session.snapshot().state, OtaState::IDLE);
   EXPECT_EQ(session.snapshot().lastFailure, OtaFailure::HASH);
   session.service();
@@ -247,11 +247,10 @@ TEST_F(OtaSessionTest, StartRefusedWhileAbortPending)
   target.finishHash = OTHER_HASH;
   startAndConnect(4);
   feed(1, 4);
-  EXPECT_TRUE(session.step(2, LinkState::CONNECTED));
+  EXPECT_EQ(session.snapshot().state, OtaState::IDLE);
 
   EXPECT_FALSE(session.start(3, 10, HASH).has_value());
   session.service();
-  EXPECT_TRUE(session.step(4, LinkState::CONNECTED));
   EXPECT_TRUE(session.start(5, 10, HASH).has_value());
 }
 
@@ -261,10 +260,10 @@ TEST_F(OtaSessionTest, ConfirmsOnceAfterPendingBoot)
   OtaSession pendingSession{target};
   EXPECT_FALSE(pendingSession.snapshot().confirmed);
 
-  EXPECT_FALSE(pendingSession.step(0, LinkState::CONNECTED));
-  EXPECT_FALSE(pendingSession.step(1, LinkState::CONNECTED));
+  pendingSession.step(0, LinkState::CONNECTED);
+  pendingSession.step(1, LinkState::CONNECTED);
   pendingSession.service();
-  EXPECT_FALSE(pendingSession.step(2, LinkState::CONNECTED));
+  pendingSession.step(2, LinkState::CONNECTED);
   pendingSession.service();
 
   EXPECT_THAT(target.calls, ElementsAre("markValid"));
@@ -280,19 +279,19 @@ TEST_F(OtaSessionTest, FailedConfirmationIsRetried)
   target.markValidOk = false;
   OtaSession pendingSession{target};
 
-  EXPECT_FALSE(pendingSession.step(0, LinkState::CONNECTED));
+  pendingSession.step(0, LinkState::CONNECTED);
   pendingSession.service();
   EXPECT_FALSE(pendingSession.snapshot().confirmed);
 
   // Not retried while the same connection lasts, so a lasting failure does not spin.
   target.markValidOk = true;
-  EXPECT_FALSE(pendingSession.step(1, LinkState::CONNECTED));
+  pendingSession.step(1, LinkState::CONNECTED);
   pendingSession.service();
   EXPECT_FALSE(pendingSession.snapshot().confirmed);
 
   // The next connect retries.
-  EXPECT_FALSE(pendingSession.step(2, LinkState::DISCONNECTED));
-  EXPECT_FALSE(pendingSession.step(3, LinkState::CONNECTED));
+  pendingSession.step(2, LinkState::DISCONNECTED);
+  pendingSession.step(3, LinkState::CONNECTED);
   pendingSession.service();
   EXPECT_TRUE(pendingSession.snapshot().confirmed);
   EXPECT_THAT(target.calls, ElementsAre("markValid", "markValid"));
@@ -302,7 +301,7 @@ TEST_F(OtaSessionTest, NotPendingIsConfirmedAtBoot)
 {
   EXPECT_TRUE(session.snapshot().confirmed);
   EXPECT_FALSE(session.snapshot().bootedPendingVerify);
-  EXPECT_FALSE(session.step(0, LinkState::CONNECTED));
+  session.step(0, LinkState::CONNECTED);
   session.service();
   EXPECT_THAT(target.calls, IsEmpty());
 }

@@ -267,7 +267,7 @@ const char* modeName(core::Mode mode)
 }
 
 /// The simulator's per-tick hooks: mode changes are logged, and every tick goes to the event
-/// detector. The OTA session is ticked by `sim::Runtime`, so no OTA failure is reported here.
+/// detector. The OTA session is ticked by `sim::Runtime`, so none is reported here.
 class SimHooks final : public sim::ControlHooks
 {
 public:
@@ -276,7 +276,7 @@ public:
 
   core::TickInputs_t inputs(uint64_t /*nowUs*/, core::LinkState link) override
   {
-    return {.link = link, .otaFailed = false};
+    return {.link = link};
   }
 
   void ticked(const core::ControlSnapshot_t& snapshot,

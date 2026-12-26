@@ -138,7 +138,7 @@ void SafetySupervisor::applyAutomaticTransitions(uint64_t nowUs, const Superviso
     }
     break;
   case Mode::UPDATING:
-    if (inputs.otaFailed || linkLost)
+    if (!inputs.updateActive || linkLost)
     {
       changeMode(Mode::HOLD, out);
     }

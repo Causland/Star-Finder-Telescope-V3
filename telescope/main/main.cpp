@@ -132,7 +132,7 @@ constexpr core::Config_t DEFAULTS{
 
 /// The application's per-tick hooks: state changes are recorded for the log forwarder, which
 /// formats and sends them from the network task. The OTA session is ticked by `esp32::Runtime`,
-/// so no OTA failure is reported here.
+/// so none is reported here.
 class MainHooks final : public esp32::ControlHooks
 {
 public:
@@ -141,7 +141,7 @@ public:
 
   core::TickInputs_t inputs(uint64_t /*nowUs*/, core::LinkState link) override
   {
-    return {.link = link, .otaFailed = false};
+    return {.link = link};
   }
 
   void ticked(const core::ControlSnapshot_t& snapshot,

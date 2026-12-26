@@ -132,7 +132,7 @@ struct IntentResult_t
 struct TickInputs_t
 {
   LinkState link{LinkState::DISCONNECTED}; ///< Latest link state.
-  bool otaFailed{};                        ///< The OTA session failed.
+  bool updateActive{};                     ///< An update is in progress.
 };
 
 /// One consistent set of the tick's state, published at the end of each tick.

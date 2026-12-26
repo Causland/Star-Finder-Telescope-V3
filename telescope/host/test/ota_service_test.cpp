@@ -111,7 +111,7 @@ TEST_F(OtaServiceTest, TickDoesNotBlockWhileTargetWrites)
   std::thread ota{[&] { service.data(0, chunk); }};
   waitBlocked();
 
-  EXPECT_EQ(promptTick(), std::optional<bool>{false});
+  EXPECT_EQ(promptTick(), std::optional<bool>{true});
   EXPECT_TRUE(promptSnapshot());
 
   release();
@@ -127,31 +127,30 @@ TEST_F(OtaServiceTest, ContendedTickStillRunsStepLater)
   std::array<std::byte, 10> chunk{};
   std::thread ota{[&] { service.data(0, chunk); }};
   waitBlocked();
-  ASSERT_EQ(promptTick(), std::optional<bool>{false});
+  ASSERT_EQ(promptTick(), std::optional<bool>{true});
   release();
   ota.join();
 
-  // The link drop the contended tick could not see is reported by the next one.
-  EXPECT_TRUE(service.tick(1, LinkState::DISCONNECTED));
+  // The next tick sees the link drop and ends the update.
+  EXPECT_FALSE(service.tick(1, LinkState::DISCONNECTED));
   EXPECT_EQ(service.snapshot().lastFailure, OtaFailure::LINK);
 }
 
-TEST_F(OtaServiceTest, FailureFromOtaTaskIsReportedOnce)
+TEST_F(OtaServiceTest, FailureFromTheOtaTaskEndsTheUpdateForTheTick)
 {
   ASSERT_TRUE(service.start(0, 100, HASH).has_value());
   ASSERT_TRUE(service.connected(0));
+  EXPECT_TRUE(service.tick(0, LinkState::CONNECTED));
   target.writeOk = false;
   std::array<std::byte, 10> chunk{};
   service.data(0, chunk);
   EXPECT_FALSE(service.accepting());
 
-  EXPECT_TRUE(service.tick(0, LinkState::CONNECTED));
   EXPECT_FALSE(service.tick(0, LinkState::CONNECTED));
-  EXPECT_EQ(service.snapshot().state, OtaState::IDLE);
   EXPECT_EQ(service.snapshot().lastFailure, OtaFailure::WRITE);
 }
 
-TEST_F(OtaServiceTest, FailureIsReportedOnceWhenTheTickIsContended)
+TEST_F(OtaServiceTest, AContendedTickSeesTheFailureToo)
 {
   ASSERT_TRUE(service.start(0, 100, HASH).has_value());
   ASSERT_TRUE(service.connected(0));
@@ -163,13 +162,11 @@ TEST_F(OtaServiceTest, FailureIsReportedOnceWhenTheTickIsContended)
   std::thread ota{[&] { service.service(); }};
   waitBlocked();
 
-  EXPECT_EQ(promptTick(), std::optional<bool>{true});
   EXPECT_EQ(promptTick(), std::optional<bool>{false});
 
   release();
   ota.join();
   EXPECT_FALSE(service.tick(0, LinkState::CONNECTED));
-  EXPECT_EQ(service.snapshot().state, OtaState::IDLE);
   // The session is idle again and takes a new update.
   EXPECT_TRUE(service.start(0, 100, HASH).has_value());
 }
@@ -182,22 +179,21 @@ TEST_F(OtaServiceTest, StartDoesNotBlockWhileServiceRunsFlash)
   target.writeOk = false;
   std::array<std::byte, 10> chunk{};
   service.data(0, chunk);
-  ASSERT_TRUE(service.tick(0, LinkState::CONNECTED));
   blockOn("abort");
   std::thread ota{[&] { service.service(); }};
   waitBlocked();
 
   EXPECT_EQ(promptStart(),
             std::optional{core::RequestResult{std::unexpected{core::RejectReason::OTA_FAILED}}});
+  // The supervisor entered Updating before `start`; the next tick makes it leave.
+  EXPECT_EQ(promptTick(), std::optional<bool>{false});
 
   release();
   ota.join();
-  // The supervisor entered Updating before `start`; the next tick makes it leave.
-  EXPECT_TRUE(service.tick(0, LinkState::CONNECTED));
   EXPECT_FALSE(service.tick(0, LinkState::CONNECTED));
 }
 
-TEST_F(OtaServiceTest, StartRefusedWhileContendedIsReportedByAContendedTick)
+TEST_F(OtaServiceTest, ARefusedStartLeavesTheRunningUpdateActive)
 {
   ASSERT_TRUE(service.start(0, 100, HASH).has_value());
   ASSERT_TRUE(service.connected(0));
@@ -208,40 +204,17 @@ TEST_F(OtaServiceTest, StartRefusedWhileContendedIsReportedByAContendedTick)
 
   EXPECT_EQ(promptStart(),
             std::optional{core::RequestResult{std::unexpected{core::RejectReason::OTA_FAILED}}});
+  // Flash is written only in Updating, so the supervisor must stay there.
   EXPECT_EQ(promptTick(), std::optional<bool>{true});
-  EXPECT_EQ(promptTick(), std::optional<bool>{false});
 
   release();
   ota.join();
-  EXPECT_FALSE(service.tick(0, LinkState::CONNECTED));
-}
-
-TEST_F(OtaServiceTest, StartRefusedByTheSessionAfterAnEarlyReportIsReported)
-{
-  // A failure the contended tick already reported leaves the session in `FAILED`.
-  ASSERT_TRUE(service.start(0, 100, HASH).has_value());
-  ASSERT_TRUE(service.connected(0));
-  target.writeOk = false;
-  std::array<std::byte, 10> chunk{};
-  service.data(0, chunk);
-  blockOn("abort");
-  std::thread ota{[&] { service.service(); }};
-  waitBlocked();
-  ASSERT_EQ(promptTick(), std::optional<bool>{true});
-  release();
-  ota.join();
-
-  // A new `BeginUpdate` reaches the uncontended session before the tick returns it to idle.
-  EXPECT_FALSE(service.start(0, 100, HASH).has_value());
-  // The supervisor entered Updating for it; the next tick must make it leave.
   EXPECT_TRUE(service.tick(0, LinkState::CONNECTED));
-  EXPECT_FALSE(service.tick(0, LinkState::CONNECTED));
 }
 
-TEST_F(OtaServiceTest, RefusedStartIsReportedOnce)
+TEST_F(OtaServiceTest, ARefusedStartIsNotActive)
 {
   EXPECT_FALSE(service.start(0, 0, HASH).has_value());
-  EXPECT_TRUE(service.tick(0, LinkState::CONNECTED));
   EXPECT_FALSE(service.tick(0, LinkState::CONNECTED));
   EXPECT_EQ(service.snapshot().lastFailure, OtaFailure::BEGIN);
 }
@@ -255,6 +228,8 @@ TEST_F(OtaServiceTest, VerifiedImageRequestsReboot)
   std::array<std::byte, 10> chunk{};
   service.data(0, chunk);
   EXPECT_TRUE(service.rebootRequested());
+  // Updating lasts until the reboot.
+  EXPECT_TRUE(service.tick(0, LinkState::CONNECTED));
   EXPECT_EQ(service.snapshot().state, OtaState::ACTIVATING);
 }
 

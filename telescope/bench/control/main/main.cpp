@@ -522,7 +522,7 @@ public:
       link = core::LinkState::DISCONNECTED;
       break;
     }
-    return {.link = link, .otaFailed = false};
+    return {.link = link};
   }
 
   void ticked(const core::ControlSnapshot_t& snap,

@@ -3,8 +3,6 @@
 
 #include "runtime/ota_service.hpp"
 
-#include <utility>
-
 namespace runtime
 {
 
@@ -21,48 +19,24 @@ core::RequestResult OtaService::start(uint64_t nowUs, uint32_t sizeBytes,
   if (!lock.owns_lock())
   {
     // The OTA task holds the session, maybe for a deferred `abort` or `markValid`: never
-    // wait for it. The supervisor already entered Updating, so the next tick reports this.
-    m_startRefused = true;
+    // wait for it.
     return std::unexpected{core::RejectReason::OTA_FAILED};
   }
   const auto result{m_session.start(nowUs, sizeBytes, sha256)};
-  if (!result)
-  {
-    // The session may refuse without a failure of its own to report (e.g. one still in
-    // `FAILED` that a contended tick already reported); the next tick reports this one.
-    m_startRefused = true;
-  }
   refresh();
   return result;
 }
 
 bool OtaService::tick(uint64_t nowUs, core::LinkState link)
 {
-  // A refused start and a session failure pending together are one report.
-  const bool startRefused{std::exchange(m_startRefused, false)};
-  const std::unique_lock lock{m_mutex, std::try_to_lock};
-  if (!lock.owns_lock())
+  // When the OTA task holds the session, maybe for a flash operation, never wait for it: the
+  // next tick that finds it free runs `step`.
+  if (const std::unique_lock lock{m_mutex, std::try_to_lock}; lock.owns_lock())
   {
-    // The OTA task holds the session, maybe for a flash operation: never wait for it.
-    const bool failed{m_failureUnreported.exchange(false)};
-    if (failed)
-    {
-      m_failureReportedEarly = true;
-    }
-    return startRefused || failed;
+    m_session.step(nowUs, link);
+    refresh();
   }
-
-  bool failed{m_session.step(nowUs, link)};
-  if (failed)
-  {
-    // `FAILED` is left only here, so this is the report of any failure noted earlier.
-    m_failureNoted = false;
-    m_failureUnreported = false;
-    failed = !m_failureReportedEarly;
-    m_failureReportedEarly = false;
-  }
-  refresh();
-  return startRefused || failed;
+  return core::isActive(snapshot().state);
 }
 
 core::OtaSnapshot_t OtaService::snapshot() const
@@ -108,11 +82,6 @@ bool OtaService::rebootRequested() const
 void OtaService::refresh()
 {
   const auto latest{m_session.snapshot()};
-  if (latest.state == core::OtaState::FAILED && !m_failureNoted)
-  {
-    m_failureNoted = true;
-    m_failureUnreported = true;
-  }
   const std::scoped_lock lock{m_snapshotMutex};
   m_snapshot = latest;
 }

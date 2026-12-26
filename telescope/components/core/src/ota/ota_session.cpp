@@ -15,15 +15,11 @@ OtaSession::OtaSession(FirmwareUpdateTarget& target)
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): time and size have unit-named params.
 RequestResult OtaSession::start(uint64_t nowUs, uint32_t sizeBytes, const Sha256Digest& sha256)
 {
-  if (m_state != OtaState::IDLE || m_abortPending)
+  if (m_state != OtaState::IDLE)
   {
-    if (m_state == OtaState::IDLE)
-    {
-      fail(OtaFailure::BEGIN);
-    }
     return std::unexpected{RejectReason::OTA_FAILED};
   }
-  if (sizeBytes == 0 || sizeBytes > m_target.slotSizeBytes())
+  if (m_abortPending || sizeBytes == 0 || sizeBytes > m_target.slotSizeBytes())
   {
     fail(OtaFailure::BEGIN);
     return std::unexpected{RejectReason::OTA_FAILED};
@@ -39,7 +35,7 @@ RequestResult OtaSession::start(uint64_t nowUs, uint32_t sizeBytes, const Sha256
   return {};
 }
 
-bool OtaSession::step(uint64_t nowUs, LinkState link)
+void OtaSession::step(uint64_t nowUs, LinkState link)
 {
   if (m_state == OtaState::RECEIVING)
   {
@@ -61,13 +57,6 @@ bool OtaSession::step(uint64_t nowUs, LinkState link)
     m_markValidPending = true;
   }
   m_lastLink = link;
-
-  if (m_state == OtaState::FAILED)
-  {
-    m_state = OtaState::IDLE;
-    return true;
-  }
-  return false;
 }
 
 bool OtaSession::connected(uint64_t nowUs)
@@ -174,7 +163,7 @@ OtaSnapshot_t OtaSession::snapshot() const
 
 void OtaSession::fail(OtaFailure failure)
 {
-  m_state = OtaState::FAILED;
+  m_state = OtaState::IDLE;
   m_lastFailure = failure;
   if (m_opened)
   {

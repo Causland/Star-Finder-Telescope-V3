@@ -62,7 +62,7 @@ constexpr core::ControlLoopConfig_t CONFIG{
 };
 
 /// Inputs from outside the tick: link up.
-constexpr core::TickInputs_t INPUTS{.link = core::LinkState::CONNECTED, .otaFailed = false};
+constexpr core::TickInputs_t INPUTS{.link = core::LinkState::CONNECTED};
 
 /// A control loop over fakes, with a runner on top.
 class ControlRunnerTest : public ::testing::Test

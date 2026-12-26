@@ -151,7 +151,7 @@ std::span<const IntentResult_t> ControlLoop::tick(uint64_t nowUs, const TickInpu
       .focusTargetActive = m_focus.snapshot().has_value(),
       .azSettled = previousShaped.at(AZ).settled,
       .elSettled = previousShaped.at(EL).settled,
-      .otaFailed = inputs.otaFailed,
+      .updateActive = inputs.updateActive,
       .requests = requests,
   };
   const SupervisorOutputs_t out{m_supervisor.step(nowUs, supervisorInputs)};
@@ -262,7 +262,7 @@ void ControlLoop::applyConfig(const ControlLoopConfig_t& config)
 /// Second owners are called in queue order, only for accepted requests: `ManualMove` →
 /// manual `set`, `StopManual` → manual `clear`, `Focus` → focus `set` (a jog against this
 /// tick's measured focus angle), `BeginUpdate` → the update gate's `start`, whose refusal
-/// replaces the supervisor's acceptance (the session then fails and the next tick leaves
+/// replaces the supervisor's acceptance (no update is then in progress, so the next tick leaves
 /// Updating). Manual control is also cleared whenever the mode is not
 /// Manual, so a manual move never survives leaving Manual. Then the clear flags.
 void ControlLoop::applyDecisions(uint64_t nowUs, const SupervisorOutputs_t& out)

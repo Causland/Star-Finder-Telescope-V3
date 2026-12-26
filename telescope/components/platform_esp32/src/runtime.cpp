@@ -339,8 +339,7 @@ void Runtime::runControl()
     }
     const uint64_t now{nowUs()};
     core::TickInputs_t inputs{m_hooks.inputs(now, m_link.load())};
-    const bool otaFailed{m_ota.tick(now, inputs.link)};
-    inputs.otaFailed = inputs.otaFailed || otaFailed;
+    inputs.updateActive = m_ota.tick(now, inputs.link);
     const std::span<const core::IntentResult_t> results{
         m_runner.tick(now, inputs, [this] { return nextIntent(); })};
     for (const core::IntentResult_t& result : results)

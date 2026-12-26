@@ -8,7 +8,6 @@
 #include "core/ota/ota_session.hpp"
 #include "core/reject_reason.hpp"
 
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
@@ -30,11 +29,8 @@ inline constexpr uint16_t OTA_PORT{8004};
 /// deferred `abort` or `markValid` in `service`), the update is refused. `snapshot` reads a copy
 /// kept under its own small lock, so telemetry never waits behind a flash operation either.
 ///
-/// A failure is reported by `tick` as true exactly once. A failure the OTA task causes is
-/// reported even by a contended tick; the session's own report of it, from the next
-/// `step`, is then dropped. A refused start (the lock was held, or the session refused) is
-/// reported by the next tick, so the supervisor leaves Updating; it shares a report with
-/// any session failure pending at the same tick.
+/// `tick` answers whether an update is in progress, from that copy when the session is held, so
+/// the supervisor leaves Updating at the next tick after an update ended or could not start.
 class OtaService final : public core::FirmwareUpdateGate
 {
 public:
@@ -49,8 +45,7 @@ public:
   ///
   /// @details
   /// Never waits for the OTA task: if it holds the session (a deferred `abort` or
-  /// `markValid` writes flash), the update is refused with `OTA_FAILED` and the next
-  /// `tick` reports a failure. Any refusal by the session is reported by the next `tick` too.
+  /// `markValid` writes flash), the update is refused with `OTA_FAILED`.
   ///
   /// @param[in] nowUs telescope clock, in µs.
   /// @param[in] sizeBytes the image's size, in bytes.
@@ -62,7 +57,7 @@ public:
   ///
   /// @param[in] nowUs telescope clock, in µs.
   /// @param[in] link the link state this tick.
-  /// @return true on the one tick that reports a failure.
+  /// @return whether an update is in progress.
   [[nodiscard]] bool tick(uint64_t nowUs, core::LinkState link);
 
   /// Get the session's state for telemetry, from any thread, without waiting for the OTA
@@ -94,25 +89,11 @@ public:
   [[nodiscard]] bool rebootRequested() const;
 
 private:
-  /// Copy the session's state for `snapshot` and note a failure for `tick`. Call with
-  /// `m_mutex` held.
+  /// Copy the session's state for `snapshot`. Call with `m_mutex` held.
   void refresh();
 
   mutable std::mutex m_mutex; ///< Serializes calls to `m_session`.
   core::OtaSession m_session; ///< The update; guarded by `m_mutex`.
-  /// The session entered `FAILED` outside `step` and `m_failureNoted` was set; guarded by
-  /// `m_mutex`.
-  bool m_failureNoted{false};
-  /// A failure noted by `refresh` that no tick has reported yet. Set under `m_mutex`;
-  /// taken by `tick` with or without it.
-  std::atomic<bool> m_failureUnreported{false};
-  /// A contended tick reported the session's pending failure, so the next `step`'s report
-  /// of it is dropped. Touched only by `tick`, which runs on one thread.
-  bool m_failureReportedEarly{false};
-  /// `start` was refused (the OTA task held the session, or the session refused); the
-  /// next tick reports it.
-  /// Touched only by `start` and `tick`, which run on the tick's thread.
-  bool m_startRefused{false};
 
   mutable std::mutex m_snapshotMutex; ///< Guards `m_snapshot`.
   core::OtaSnapshot_t m_snapshot{};   ///< Copy of the session's state for `snapshot`.
