@@ -4,10 +4,11 @@
 //!
 //! "Planned pointing" is where the tube would point with the axes on their setpoints: the
 //! truth's tube az/el, corrected per axis by (setpoint − measured). The setpoint is taken from
-//! the telemetry sample nearest the truth's time; the measured angle is the truth's own axis
-//! angle at that instant less the fixed offset between the truth's and the firmware's axis
-//! angles (calibrated with the mount still), so a catch-up burst between telemetry samples does
-//! not show as a pointing error.
+//! the telemetry sample nearest the truth's time; the measured angle is the truth's servo shaft
+//! angle at that instant over the gear ratio, less the fixed offset between that and the
+//! firmware's axis angle (calibrated with the mount still), so a catch-up burst between telemetry
+//! samples does not show as a pointing error. The firmware cannot see gear play, and neither does
+//! the shaft: planned pointing includes the error that the play causes.
 
 mod common;
 
@@ -49,8 +50,8 @@ const LOCATIONS: [(f64, f64); 4] = [(40.0, -100.0), (35.0, 20.0), (-30.0, 140.0)
 const ALT_M: f64 = 800.0;
 
 /// Highest target elevation used: the elevation axis's high limit switch sits at a true axis
-/// angle of 90°, and the base's tilt adds up to about 2°.
-const MAX_TARGET_EL_DEG: f64 = 80.0;
+/// angle of 82°, the base's tilt adds up to about 2°, and the following band 0.5°.
+const MAX_TARGET_EL_DEG: f64 = 78.0;
 /// A target must stay reachable (and below `MAX_TARGET_EL_DEG`) this long from the test's start.
 const STAY_UP: Duration = Duration::from_secs(15 * 60);
 
@@ -87,6 +88,9 @@ const DETOUR_WAIT: Duration = Duration::from_secs(2);
 /// landed and falls behind a target moving across the sky until it is a band behind.
 const LAND_WAIT: Duration = Duration::from_millis(1500);
 
+/// The sides of a target that [`Rig::approach_errors`] comes from.
+const APPROACH_SIDES: [f64; 2] = [1.0, -1.0];
+
 /// The axes count as on the path once both stay within this of it for `ON_PATH_FOR`.
 const ON_PATH_DEG: f64 = 1.0;
 const ON_PATH_FOR: Duration = Duration::from_secs(3);
@@ -95,6 +99,22 @@ const SLEW_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// The telescope's settle timeout after the last trajectory point.
 const SETTLE: Duration = Duration::from_secs(5);
+
+/// The gear play in the sim's mount.
+#[derive(Clone, Copy, Debug)]
+struct GearPlay {
+    /// Total free play of the az and el gears, in axis degrees.
+    deg: f64,
+    /// The sim's `gear_load` on elevation. Gravity does not load azimuth.
+    el_load: &'static str,
+}
+
+impl GearPlay {
+    const NONE: GearPlay = GearPlay {
+        deg: 0.0,
+        el_load: "none",
+    };
+}
 
 /// A GPS location with the targets reachable there now, best first.
 struct Site {
@@ -158,8 +178,8 @@ fn choose_site(eph: &dyn Ephemeris, need: usize) -> Site {
     panic!("no location in {LOCATIONS:?} has {need} reachable targets now");
 }
 
-/// The geared scenario at `observer`, with the declination our model gives there today.
-fn scenario(observer: &Observer) -> String {
+/// The geared scenario at `observer`, with `play` in the gears and the declination our model gives there today.
+fn scenario(observer: &Observer, play: GearPlay) -> String {
     let declination = declination_deg(
         observer.lat_deg,
         observer.lon_deg,
@@ -167,12 +187,12 @@ fn scenario(observer: &Observer) -> String {
         SystemTime::now(),
     );
     format!(
-        "[az]\ngear_ratio = {GEAR_RATIO}\n\
-         [el]\ngear_ratio = {GEAR_RATIO}\n\
+        "[az]\ngear_ratio = {GEAR_RATIO}\nbacklash_deg = {}\n\
+         [el]\ngear_ratio = {GEAR_RATIO}\nbacklash_deg = {}\ngear_load = {}\n\
          [imu]\nbase_heading_deg = {BASE_HEADING_DEG}\nbase_pitch_deg = {BASE_PITCH_DEG}\n\
          base_roll_deg = {BASE_ROLL_DEG}\ndeclination_deg = {declination}\n\
          [gps]\nlat_deg = {}\nlon_deg = {}\nalt_m = {}\n",
-        observer.lat_deg, observer.lon_deg, observer.alt_m
+        play.deg, play.deg, play.el_load, observer.lat_deg, observer.lon_deg, observer.alt_m
     )
 }
 
@@ -262,7 +282,8 @@ struct Rig {
     eph: Arc<dyn Ephemeris>,
     telemetry: Arc<Mutex<VecDeque<Tel>>>,
     recorder: tokio::task::JoinHandle<()>,
-    /// Truth axis angle − firmware axis angle, per axis.
+    play: GearPlay,
+    /// Truth shaft angle over the gear ratio − firmware axis angle, per axis.
     axis_offset: AxisOffset,
     started: Instant,
 }
@@ -274,14 +295,19 @@ impl Drop for Rig {
 }
 
 impl Rig {
+    /// [`Rig::start_with`] with no gear play.
+    async fn start(need: usize) -> Rig {
+        Rig::start_with(need, GearPlay::NONE).await
+    }
+
     /// Starts the geared sim at a location with at least `need` targets reachable, connects,
     /// waits for the GPS fix, and checks the stored config took effect.
-    async fn start(need: usize) -> Rig {
+    async fn start_with(need: usize, play: GearPlay) -> Rig {
         let started = Instant::now();
         let eph: Arc<dyn Ephemeris> = Arc::new(Meeus);
         let site = choose_site(eph.as_ref(), need);
         let (sim, telemetry) = SimProcess::start_with(SimOptions {
-            scenario: Some(scenario(&site.observer)),
+            scenario: Some(scenario(&site.observer, play)),
             telemetry_port: None,
             log_port: None,
             live_view_port: None,
@@ -327,6 +353,7 @@ impl Rig {
             eph,
             telemetry,
             recorder,
+            play,
             axis_offset: AxisOffset::default(),
             started,
         }
@@ -366,7 +393,7 @@ impl Rig {
         oriented
     }
 
-    /// Truth axis angle − firmware axis angle, averaged over 1 s in Hold.
+    /// Truth shaft angle over the gear ratio − firmware axis angle, averaged over 1 s in Hold.
     async fn calibrate(&self) -> AxisOffset {
         wait_for(&mut self.session.state(), Duration::from_secs(5), |s| {
             s.telemetry
@@ -391,8 +418,8 @@ impl Rig {
                 sleep(Duration::from_millis(10)).await;
             };
             offsets.push(AxisOffset {
-                az_deg: truth.az_axis_deg - tel.measured.az_deg,
-                el_deg: truth.el_axis_deg - tel.measured.el_deg,
+                az_deg: truth.az_shaft_deg / GEAR_RATIO - tel.measured.az_deg,
+                el_deg: truth.el_shaft_deg / GEAR_RATIO - tel.measured.el_deg,
             });
         }
         let n = offsets.len() as f64;
@@ -637,8 +664,8 @@ impl Rig {
         let estimate = self.session.state().borrow().time_sync?;
         let utc = estimate.to_utc(truth.t_us);
         let follow = AxisOffset {
-            az_deg: setpoint.az_deg - (truth.az_axis_deg - self.axis_offset.az_deg),
-            el_deg: setpoint.el_deg - (truth.el_axis_deg - self.axis_offset.el_deg),
+            az_deg: setpoint.az_deg - (truth.az_shaft_deg / GEAR_RATIO - self.axis_offset.az_deg),
+            el_deg: setpoint.el_deg - (truth.el_shaft_deg / GEAR_RATIO - self.axis_offset.el_deg),
         };
         let tube = Horizontal {
             az_deg: truth.tube_az_deg,
@@ -730,9 +757,10 @@ impl Rig {
             // it. Step out past the band first, then back: each move then ends with the axis
             // on its setpoint, where its hold starts. The next window starts soon after, before
             // the axis falls far behind the target.
+            // The gear play is on top, so that every landing presses the gears to the same side.
             let detour = path.with_nudge(AxisOffset {
-                az_deg: nudge.az_deg + DETOUR_DEG,
-                el_deg: nudge.el_deg + DETOUR_DEG,
+                az_deg: nudge.az_deg + DETOUR_DEG + self.play.deg,
+                el_deg: nudge.el_deg + DETOUR_DEG + self.play.deg,
             });
             tracker.replace_path(Arc::new(detour)).await.unwrap();
             sleep(DETOUR_WAIT).await;
@@ -741,6 +769,61 @@ impl Rig {
             sleep(LAND_WAIT).await;
         }
         panic!("{} not centred within {CENTRE_ROUNDS} rounds", a.name());
+    }
+
+    /// The figures over 10 s on `target` after coming to it from above on both axes, then after
+    /// coming from below. `path` is the one `tracker` follows, with no nudge.
+    ///
+    /// The sync holds the gear play on the side the axes were on, so the error depends on the
+    /// side that a target is approached from.
+    async fn approach_errors(
+        &self,
+        target: Target,
+        path: &SkyPath,
+        tracker: &Tracker,
+    ) -> [Stats; 2] {
+        let mut figures = Vec::new();
+        for side in APPROACH_SIDES {
+            let out = side * (DETOUR_DEG + self.play.deg);
+            let detour = path.with_nudge(AxisOffset {
+                az_deg: out,
+                el_deg: out,
+            });
+            tracker.replace_path(Arc::new(detour)).await.unwrap();
+            sleep(DETOUR_WAIT).await;
+            tracker.replace_path(Arc::new(path.clone())).await.unwrap();
+            sleep(LAND_WAIT).await;
+            figures.push(Stats::of(
+                &self.sample(target, Duration::from_secs(10)).await,
+            ));
+        }
+        figures.try_into().expect("one per side")
+    }
+
+    /// Orients, syncs on one target, goes to a second, and comes to it from both sides. Prints a
+    /// `STUDY` line per side.
+    async fn study(&mut self) -> [Stats; 2] {
+        let (oriented, sync, target) = self.orient_and_sync().await;
+        let (path, tracker) = self.go_to(target, &oriented, sync).await;
+        let figures = self.approach_errors(target, &path, &tracker).await;
+        let el_deg = self
+            .eph
+            .apparent(target, SystemTime::now(), &self.site.observer)
+            .el_deg;
+        for (side, stats) in APPROACH_SIDES.iter().zip(&figures) {
+            println!(
+                "STUDY play={:.2} load={} side={} target={} el={el_deg:.1} planned_max={:.3} \
+                 truth_max={:.3}",
+                self.play.deg,
+                self.play.el_load,
+                if *side > 0.0 { '+' } else { '-' },
+                target.name(),
+                stats.planned_max_deg,
+                stats.truth_max_deg
+            );
+        }
+        tracker.stop().await.unwrap();
+        figures
     }
 }
 
@@ -946,4 +1029,36 @@ async fn track_ends_when_the_target_sets() {
             .is_some_and(|t| t.message.mode() == Mode::Hold)
     })
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gear_play_of_a_fifth_of_a_degree_keeps_a_synced_target_within_half_a_degree() {
+    let play = GearPlay {
+        deg: 0.2,
+        el_load: "none",
+    };
+    let mut rig = Rig::start_with(2, play).await;
+    for stats in rig.study().await {
+        assert!(
+            stats.planned_max_deg < SYNC_TOLERANCE_DEG,
+            "planned pointing off by {:.3}°",
+            stats.planned_max_deg
+        );
+    }
+}
+
+/// `GEAR_PLAY_DEG` (0 by default) and `GEAR_LOAD` (`none` by default, `low`, `high`) set the
+/// play; the figures are the `STUDY` lines. Run with `-- --ignored --nocapture`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "a measurement, run by hand"]
+async fn gear_play_study() {
+    let deg = std::env::var("GEAR_PLAY_DEG").map_or(0.0, |v| v.parse().expect("GEAR_PLAY_DEG"));
+    let el_load = match std::env::var("GEAR_LOAD").as_deref() {
+        Err(_) | Ok("none") => "none",
+        Ok("low") => "low",
+        Ok("high") => "high",
+        Ok(other) => panic!("GEAR_LOAD: {other}"),
+    };
+    let mut rig = Rig::start_with(2, GearPlay { deg, el_load }).await;
+    rig.study().await;
 }

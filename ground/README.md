@@ -73,7 +73,10 @@ on its test helpers: `cargo test -p ground-core --features test-support`.
 `pointing_sim.rs` runs a geared scenario (gear ratio 6:1
 on az and el, the ratio the mount is designed with; a 0.4° hold band; a tilted
 base) and checks Orient, go-to, sync and tracking against the simulator's truth; it takes
-a few minutes. The simulator is found at
+a few minutes. One test puts 0.2° of play in the gears and comes to a target from both sides.
+For other amounts, `gear_play_study` prints the pointing error per side as `STUDY` lines:
+`GEAR_PLAY_DEG=0.4 GEAR_LOAD=none cargo test -p ground-core --features test-support --test pointing_sim gear_play_study -- --ignored --nocapture`
+(`GEAR_LOAD=low` is a tube that is not balanced). The simulator is found at
 `telescope/build/host/sim/telescope-sim`, or at the path in `TELESCOPE_SIM`. Without it
 those tests fail with the build command; they never skip.
 

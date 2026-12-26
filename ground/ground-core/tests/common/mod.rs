@@ -48,6 +48,10 @@ pub struct SimTruth {
     pub az_axis_deg: f64,
     /// True elevation axis angle, in degrees.
     pub el_axis_deg: f64,
+    /// Azimuth servo shaft angle since startup, in degrees: what the feedback shows.
+    pub az_shaft_deg: f64,
+    /// Elevation servo shaft angle since startup, in degrees.
+    pub el_shaft_deg: f64,
 }
 
 impl SimTruth {
@@ -62,6 +66,8 @@ impl SimTruth {
             gps_fix: value(json, "gps_fix")? == "true",
             az_axis_deg: value(az, "axis_deg")?.parse().ok()?,
             el_axis_deg: value(el, "axis_deg")?.parse().ok()?,
+            az_shaft_deg: value(az, "shaft_deg")?.parse().ok()?,
+            el_shaft_deg: value(el, "shaft_deg")?.parse().ok()?,
         })
     }
 }
