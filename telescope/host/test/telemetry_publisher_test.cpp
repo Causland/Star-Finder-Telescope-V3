@@ -8,21 +8,19 @@
 #include "core/link/link_snapshot.hpp"
 #include "core/telemetry/telemetry.hpp"
 #include "fakes/fake_settings_store.hpp"
+#include "loopback_socket.hpp"
 #include "proto/config.pb.h"
 #include "proto/telemetry.pb.h"
 #include "runtime/command_server.hpp"
 #include "runtime/telemetry_publisher.hpp"
 #include "runtime/udp_sender.hpp"
 
-#include <arpa/inet.h>
 #include <gtest/gtest.h>
-#include <netinet/in.h>
 #include <pb_decode.h>
 #include <sys/socket.h>
-#include <sys/time.h>
-#include <unistd.h>
 
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -35,57 +33,7 @@ namespace
 constexpr const char* HOST_A{"127.0.0.1"}; ///< First ground station.
 constexpr const char* HOST_B{"127.0.0.2"}; ///< Second ground station.
 
-/// A loopback socket address.
-///
-/// @param[in] host the IPv4 address.
-/// @param[in] port the port; 0 picks a free one when bound.
-///
-/// @return the address.
-sockaddr_in addressOf(const char* host, uint16_t port)
-{
-  sockaddr_in addr{};
-  addr.sin_family = AF_INET;
-  addr.sin_port = htons(port);
-  inet_pton(AF_INET, host, &addr.sin_addr);
-  return addr;
-}
-
-/// A socket bound to a loopback address, closed on destruction.
-class Socket
-{
-public:
-  /// @param[in] type `SOCK_STREAM` or `SOCK_DGRAM`.
-  /// @param[in] host the IPv4 address to bind.
-  /// @param[in] port the port to bind; 0 picks a free one.
-  Socket(int type, const char* host, uint16_t port) : m_fd{socket(AF_INET, type, 0)}
-  {
-    if (m_fd < 0)
-    {
-      ADD_FAILURE() << "no socket";
-      return;
-    }
-    const sockaddr_in addr{addressOf(host, port)};
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): BSD sockets API.
-    EXPECT_EQ(bind(m_fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)), 0);
-  }
-  Socket(const Socket&) = delete;
-  Socket& operator=(const Socket&) = delete;
-  Socket(Socket&&) = delete;
-  Socket& operator=(Socket&&) = delete;
-  ~Socket()
-  {
-    if (m_fd >= 0)
-    {
-      close(m_fd);
-    }
-  }
-
-  /// @return the descriptor.
-  [[nodiscard]] int fd() const { return m_fd; }
-
-private:
-  int m_fd; ///< Socket descriptor.
-};
+using test::Socket;
 
 /// A ground station's UDP socket.
 class Receiver
@@ -96,22 +44,14 @@ public:
   explicit Receiver(const char* host, uint16_t port = 0) : m_socket{SOCK_DGRAM, host, port} {}
 
   /// @return the bound port.
-  [[nodiscard]] uint16_t port() const
-  {
-    sockaddr_in addr{};
-    socklen_t len{sizeof(addr)};
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): BSD sockets API.
-    EXPECT_EQ(getsockname(m_socket.fd(), reinterpret_cast<sockaddr*>(&addr), &len), 0);
-    return ntohs(addr.sin_port);
-  }
+  [[nodiscard]] uint16_t port() const { return m_socket.port(); }
 
   /// Waits up to one second for a datagram.
   ///
   /// @return the decoded message, or none if nothing arrived or it does not decode.
   std::optional<starfinder_Telemetry> receive()
   {
-    const timeval timeout{.tv_sec = 1, .tv_usec = 0};
-    setsockopt(m_socket.fd(), SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+    m_socket.setReadTimeout(std::chrono::seconds{1});
     return read(0);
   }
 
@@ -167,9 +107,7 @@ protected:
   std::unique_ptr<Socket> connectFrom(const char* host)
   {
     auto client{std::make_unique<Socket>(SOCK_STREAM, host, 0)};
-    const sockaddr_in addr{addressOf(HOST_A, m_server.port())};
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): BSD sockets API.
-    EXPECT_EQ(connect(client->fd(), reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)), 0);
+    EXPECT_TRUE(client->connectTo(m_server.port()));
     m_server.wait(1000);
     EXPECT_TRUE(m_server.acceptPending());
     return client;

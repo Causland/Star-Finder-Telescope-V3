@@ -9,21 +9,19 @@
 #include "core/link_state.hpp"
 #include "core/telemetry/telemetry.hpp"
 #include "fakes/fake_settings_store.hpp"
+#include "loopback_socket.hpp"
 #include "proto/command.pb.h"
 #include "runtime/command_server.hpp"
 #include "runtime/network_loop.hpp"
 
-#include <arpa/inet.h>
 #include <gtest/gtest.h>
-#include <netinet/in.h>
 #include <pb_decode.h>
 #include <pb_encode.h>
 #include <sys/socket.h>
-#include <sys/time.h>
-#include <unistd.h>
 
 #include <array>
 #include <cerrno>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -89,38 +87,18 @@ std::vector<std::byte> frameOf(const starfinder_Request& req)
   return bytes;
 }
 
-/// Blocking client socket on 127.0.0.1 that speaks length-prefixed frames; reads time out
-/// after one second so a missing response fails the test instead of hanging it.
+/// A command client that speaks length-prefixed frames; reads time out after one second, so a
+/// missing response fails the test instead of hanging it.
 class Client
 {
 public:
   /// Connects to the server.
   ///
   /// @param[in] port server port on 127.0.0.1.
-  explicit Client(uint16_t port) : m_fd{socket(AF_INET, SOCK_STREAM, 0)}
+  explicit Client(uint16_t port) : m_client{port}
   {
-    const timeval timeout{.tv_sec = 1, .tv_usec = 0};
-    setsockopt(m_fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(port);
-    inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
-    // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast): BSD sockets API.
-    connected =
-        m_fd >= 0 && connect(m_fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == 0;
-    // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
-  }
-  Client(const Client&) = delete;
-  Client& operator=(const Client&) = delete;
-  Client(Client&&) = delete;
-  Client& operator=(Client&&) = delete;
-  /// Closes the socket.
-  ~Client()
-  {
-    if (m_fd >= 0)
-    {
-      close(m_fd);
-    }
+    m_client.setReadTimeout(std::chrono::seconds{1});
+    connected = m_client.connected;
   }
 
   /// Sends all of `bytes`.
@@ -128,11 +106,7 @@ public:
   /// @param[in] bytes the bytes.
   void send(std::span<const std::byte> bytes)
   {
-    if (m_fd < 0)
-    {
-      FAIL() << "no socket";
-    }
-    EXPECT_EQ(::send(m_fd, bytes.data(), bytes.size(), 0), static_cast<ssize_t>(bytes.size()));
+    m_client.send(bytes);
     m_bytesSent += bytes.size();
   }
 
@@ -151,7 +125,7 @@ public:
     std::size_t length{};
     for (;;)
     {
-      if (length == core::MAX_PREFIX_BYTES || recv(m_fd, &frame.at(length), 1, 0) != 1)
+      if (length == core::MAX_PREFIX_BYTES || recv(m_client.fd(), &frame.at(length), 1, 0) != 1)
       {
         return std::nullopt;
       }
@@ -165,8 +139,8 @@ public:
       {
         const std::size_t payload{static_cast<std::size_t>((*prefix)->length)};
         if (payload > starfinder_Response_size ||
-            (payload > 0 &&
-             recv(m_fd, &frame.at(length), payload, MSG_WAITALL) != static_cast<ssize_t>(payload)))
+            (payload > 0 && recv(m_client.fd(), &frame.at(length), payload, MSG_WAITALL) !=
+                                static_cast<ssize_t>(payload)))
         {
           return std::nullopt;
         }
@@ -188,11 +162,7 @@ public:
   /// Whether the server closed the connection: a read returns EOF within the timeout.
   ///
   /// @return true on EOF.
-  [[nodiscard]] bool readsEof() const
-  {
-    std::byte byte{};
-    return recv(m_fd, &byte, 1, 0) == 0;
-  }
+  [[nodiscard]] bool readsEof() const { return m_client.closedByServer(); }
 
   /// Whether nothing is waiting to be read right now.
   ///
@@ -200,7 +170,8 @@ public:
   [[nodiscard]] bool nothingWaiting() const
   {
     std::byte byte{};
-    return recv(m_fd, &byte, 1, MSG_DONTWAIT) < 0 && (errno == EAGAIN || errno == EWOULDBLOCK);
+    return recv(m_client.fd(), &byte, 1, MSG_DONTWAIT) < 0 &&
+           (errno == EAGAIN || errno == EWOULDBLOCK);
   }
 
   /// @return total bytes this client sent.
@@ -212,7 +183,7 @@ public:
   bool connected{}; ///< Whether `connect` succeeded.
 
 private:
-  int m_fd;                  ///< Socket descriptor.
+  test::TcpClient m_client;  ///< The connection.
   std::size_t m_bytesSent{}; ///< Bytes sent.
   std::size_t m_bytesRead{}; ///< Bytes of responses read.
 };

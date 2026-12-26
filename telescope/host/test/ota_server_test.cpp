@@ -2,15 +2,11 @@
 /// Tests for runtime::OtaServer over loopback sockets.
 
 #include "fakes/fake_firmware_update_target.hpp"
+#include "loopback_socket.hpp"
 #include "runtime/ota_server.hpp"
 #include "runtime/ota_service.hpp"
 
-#include <arpa/inet.h>
 #include <gtest/gtest.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <sys/time.h>
-#include <unistd.h>
 
 #include <atomic>
 #include <chrono>
@@ -31,63 +27,8 @@ constexpr Sha256Digest HASH{1, 2, 3, 4, 5, 6, 7, 8};
 /// Image size: several of the server's 4096-byte reads.
 constexpr uint32_t IMAGE_SIZE{10'000};
 
-/// Upper bound on any wait in these tests; reaching it is a failure, not a pass.
-constexpr auto FAILURE_BOUND{5s};
-
-/// Blocking client socket connected to the server, closed on destruction. Reads time out
-/// after `FAILURE_BOUND` so a server that never closes fails the test instead of hanging it.
-class Client
-{
-public:
-  /// @param[in] port server port on 127.0.0.1.
-  explicit Client(uint16_t port) : m_fd{socket(AF_INET, SOCK_STREAM, 0)}
-  {
-    timeval timeout{};
-    timeout.tv_sec = std::chrono::seconds{FAILURE_BOUND}.count();
-    setsockopt(m_fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(port);
-    inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
-    // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast): BSD sockets API.
-    connected =
-        m_fd >= 0 && connect(m_fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == 0;
-    // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
-  }
-  Client(const Client&) = delete;
-  Client& operator=(const Client&) = delete;
-  Client(Client&&) = delete;
-  Client& operator=(Client&&) = delete;
-  ~Client()
-  {
-    if (m_fd >= 0)
-    {
-      close(m_fd);
-    }
-  }
-
-  /// Sends all of `bytes`.
-  ///
-  /// @param[in] bytes the bytes.
-  void send(std::span<const std::byte> bytes) const
-  {
-    EXPECT_EQ(::send(m_fd, bytes.data(), bytes.size(), MSG_NOSIGNAL),
-              static_cast<ssize_t>(bytes.size()));
-  }
-
-  /// Blocks until the server closes the connection or `FAILURE_BOUND` passes.
-  /// @return true if the server closed it (recv returned 0).
-  [[nodiscard]] bool closedByServer() const
-  {
-    std::byte byte{};
-    return recv(m_fd, &byte, 1, 0) == 0;
-  }
-
-  bool connected{}; ///< Whether `connect` succeeded.
-
-private:
-  int m_fd; ///< Socket descriptor.
-};
+using Client = test::TcpClient;
+using test::FAILURE_BOUND;
 
 /// A server polled by its own thread, as the OTA task does.
 class OtaServerTest : public testing::Test

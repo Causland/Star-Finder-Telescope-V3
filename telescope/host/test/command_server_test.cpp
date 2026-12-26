@@ -1,10 +1,10 @@
+/// @file
+/// Tests for runtime::CommandServer over loopback sockets.
+
+#include "loopback_socket.hpp"
 #include "runtime/command_server.hpp"
 
-#include <arpa/inet.h>
 #include <gtest/gtest.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
 
 #include <array>
 #include <cstddef>
@@ -12,54 +12,7 @@
 namespace
 {
 
-/// Blocking client socket connected to the server, closed on destruction.
-class Client
-{
-public:
-  /// @param[in] port server port on 127.0.0.1.
-  explicit Client(uint16_t port) : m_fd{socket(AF_INET, SOCK_STREAM, 0)}
-  {
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(port);
-    inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
-    // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast): BSD sockets API.
-    connected =
-        m_fd >= 0 && connect(m_fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == 0;
-    // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
-  }
-  Client(const Client&) = delete;
-  Client& operator=(const Client&) = delete;
-  Client(Client&&) = delete;
-  Client& operator=(Client&&) = delete;
-  ~Client()
-  {
-    if (m_fd >= 0)
-    {
-      close(m_fd);
-    }
-  }
-
-  /// Sends all of `bytes`.
-  ///
-  /// @param[in] bytes the bytes.
-  void send(std::span<const std::byte> bytes) const
-  {
-    EXPECT_EQ(::send(m_fd, bytes.data(), bytes.size(), 0), static_cast<ssize_t>(bytes.size()));
-  }
-  /// Reads up to `buffer.size()` bytes, blocking.
-  ///
-  /// @param[out] buffer the buffer to fill from its start.
-  [[nodiscard]] ssize_t read(std::span<std::byte> buffer) const
-  {
-    return recv(m_fd, buffer.data(), buffer.size(), 0);
-  }
-
-  bool connected{}; ///< Whether `connect` succeeded.
-
-private:
-  int m_fd; ///< Socket descriptor.
-};
+using Client = test::TcpClient;
 
 /// A listening server on a free loopback port.
 class CommandServerTest : public ::testing::Test

@@ -3,15 +3,13 @@
 
 #include "core/camera/camera_service.hpp"
 #include "fakes/fake_camera_sensor.hpp"
+#include "loopback_socket.hpp"
 #include "runtime/capture_server.hpp"
 #include "runtime/udp_sender.hpp"
 
-#include <arpa/inet.h>
 #include <gtest/gtest.h>
-#include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/time.h>
-#include <unistd.h>
 
 #include <algorithm>
 #include <chrono>
@@ -28,132 +26,33 @@ namespace
 
 using namespace std::chrono_literals;
 
-/// Upper bound on any wait in these tests; reaching it is a failure, not a pass.
-constexpr auto FAILURE_BOUND{5s};
+using Client = test::TcpClient;
+using test::FAILURE_BOUND;
 
 /// 127.0.0.1 in host byte order.
 constexpr uint32_t LOOPBACK{0x7F00'0001};
 
-/// Give every socket a receive timeout of `FAILURE_BOUND`, so a test fails instead of hanging.
-///
-/// @param[in] fd the socket.
-void setReceiveTimeout(int fd)
-{
-  timeval timeout{};
-  timeout.tv_sec = std::chrono::seconds{FAILURE_BOUND}.count();
-  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-}
-
-/// Blocking client socket connected to the server, closed on destruction.
-class Client
-{
-public:
-  /// @param[in] port server port on 127.0.0.1.
-  explicit Client(uint16_t port) : m_fd{socket(AF_INET, SOCK_STREAM, 0)}
-  {
-    setReceiveTimeout(m_fd);
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(port);
-    addr.sin_addr.s_addr = htonl(LOOPBACK);
-    // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast): BSD sockets API.
-    connected =
-        m_fd >= 0 && connect(m_fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == 0;
-    // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
-  }
-  Client(const Client&) = delete;
-  Client& operator=(const Client&) = delete;
-  Client(Client&&) = delete;
-  Client& operator=(Client&&) = delete;
-  ~Client() { hangUp(); }
-
-  /// Read exactly `count` bytes, or fewer if the server closes or `FAILURE_BOUND` passes.
-  ///
-  /// @param[in] count the number of bytes to read.
-  [[nodiscard]] std::vector<std::byte> receive(std::size_t count) const
-  {
-    std::vector<std::byte> bytes(count);
-    std::size_t got{0};
-    while (got < count)
-    {
-      const ssize_t n{recv(m_fd, std::span{bytes}.subspan(got).data(), count - got, 0)};
-      if (n <= 0)
-      {
-        break;
-      }
-      got += static_cast<std::size_t>(n);
-    }
-    bytes.resize(got);
-    return bytes;
-  }
-
-  /// Block until the server closes the connection or `FAILURE_BOUND` passes.
-  /// @return true if the server closed it.
-  [[nodiscard]] bool closedByServer() const
-  {
-    std::byte byte{};
-    const ssize_t n{recv(m_fd, &byte, 1, 0)};
-    return n == 0 || (n < 0 && errno == ECONNRESET);
-  }
-
-  /// Close the socket.
-  void hangUp()
-  {
-    if (m_fd >= 0)
-    {
-      close(m_fd);
-      m_fd = -1;
-    }
-  }
-
-  bool connected{}; ///< Whether `connect` succeeded.
-
-private:
-  int m_fd; ///< Socket descriptor.
-};
-
-/// A UDP socket bound to an ephemeral loopback port, closed on destruction.
+/// A UDP socket on a free loopback port.
 class Receiver
 {
 public:
-  Receiver() : m_fd{socket(AF_INET, SOCK_DGRAM, 0)}
-  {
-    setReceiveTimeout(m_fd);
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(LOOPBACK);
-    socklen_t len{sizeof(addr)};
-    // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast): BSD sockets API.
-    bind(m_fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr));
-    getsockname(m_fd, reinterpret_cast<sockaddr*>(&addr), &len);
-    // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
-    port = ntohs(addr.sin_port);
-  }
-  Receiver(const Receiver&) = delete;
-  Receiver& operator=(const Receiver&) = delete;
-  Receiver(Receiver&&) = delete;
-  Receiver& operator=(Receiver&&) = delete;
-  ~Receiver() { close(m_fd); }
-
   /// Receive one datagram, or nothing within `timeout`.
   ///
   /// @param[in] timeout the longest wait.
   [[nodiscard]] std::vector<uint8_t> receive(std::chrono::milliseconds timeout) const
   {
-    timeval tv{};
-    tv.tv_sec = static_cast<time_t>(timeout.count() / 1000);
-    tv.tv_usec = static_cast<suseconds_t>((timeout.count() % 1000) * 1000);
-    setsockopt(m_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    m_socket.setReadTimeout(timeout);
     std::vector<uint8_t> bytes(2048);
-    const ssize_t n{recv(m_fd, bytes.data(), bytes.size(), 0)};
+    const ssize_t n{recv(m_socket.fd(), bytes.data(), bytes.size(), 0)};
     bytes.resize(n > 0 ? static_cast<std::size_t>(n) : 0);
     return bytes;
   }
 
-  uint16_t port{}; ///< Bound port.
+  /// @return the bound port.
+  [[nodiscard]] uint16_t port() const { return m_socket.port(); }
 
 private:
-  int m_fd; ///< Socket descriptor.
+  test::Socket m_socket{SOCK_DGRAM}; ///< Bound UDP socket.
 };
 
 /// Call `done` until it holds.
@@ -199,7 +98,7 @@ protected:
 
   Receiver receiver; ///< Stands in for the ground station's live-view port.
   runtime::UdpSender sender;
-  runtime::CaptureServer server{sender, receiver.port};
+  runtime::CaptureServer server{sender, receiver.port()};
 };
 
 TEST_F(CaptureServerTest, EphemeralPortIsReported)
