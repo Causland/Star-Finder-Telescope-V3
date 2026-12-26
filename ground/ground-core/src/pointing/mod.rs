@@ -12,7 +12,9 @@ pub use plan::{
     AxisCaps, ELEVATION_MARGIN_DEG, FIRMWARE_DEFAULT_LIMITS, MAX_ELEVATION_DEG, PLAN_WINDOW,
     PlanRefusal, PointingLimits, check_plan, fetch_limits, plan_end,
 };
-pub use sky_path::{AxisOffset, SETTLED_MIN_SAMPLES, SkyPath, settled_axes, sync_offset};
+pub use sky_path::{
+    AxisOffset, SETTLED_MIN_SAMPLES, Sides, SkyPath, Turn, settled_axes, sync_offset,
+};
 
 use crate::session::SessionError;
 

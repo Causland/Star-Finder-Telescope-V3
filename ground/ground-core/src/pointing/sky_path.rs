@@ -16,6 +16,40 @@ pub struct AxisOffset {
     pub el_deg: f64,
 }
 
+/// The way an axis turns, and so the side its gears are pressed to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Turn {
+    /// Toward lower angles.
+    Down,
+    /// Toward higher angles.
+    Up,
+}
+
+impl Turn {
+    /// −1 for down, +1 for up.
+    pub fn sign(self) -> f64 {
+        match self {
+            Turn::Down => -1.0,
+            Turn::Up => 1.0,
+        }
+    }
+
+    /// The way from `before` to `after`; up if they are equal.
+    fn between(before: f64, after: f64) -> Turn {
+        if after < before { Turn::Down } else { Turn::Up }
+    }
+}
+
+/// The side each axis's gears are pressed to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sides {
+    pub az: Turn,
+    pub el: Turn,
+}
+
+/// The way an axis turns is taken from its angles this long before and after.
+const TURN_SPAN: Duration = Duration::from_secs(30);
+
 /// The axis azimuth is followed along a grid of this step anchored at the path's start (the same
 /// step as the event search's).
 const UNWRAP_STEP: Duration = Duration::from_secs(600);
@@ -36,6 +70,8 @@ pub struct SkyPath {
     orientation: Orientation,
     sync: AxisOffset,
     nudge: AxisOffset,
+    /// The gear play, and the sides at the sync; `None` without a sync.
+    gear_play: Option<(AxisOffset, Sides)>,
     start: SystemTime,
     /// The model's azimuth axis angle at `start`, on the turn chosen by `new`.
     az_ref_deg: f64,
@@ -69,6 +105,7 @@ impl SkyPath {
             orientation,
             sync,
             nudge: AxisOffset::default(),
+            gear_play: None,
             start,
             az_ref_deg,
             grid_az_deg: Arc::default(),
@@ -84,12 +121,63 @@ impl SkyPath {
         }
     }
 
+    /// The same path for gears with `play` (total, in axis degrees), whose sync offset was
+    /// measured with the gears on the `synced` sides.
+    ///
+    /// Pushed up, an axis trails its gears by half the play; pushed down, it leads them by half.
+    /// The sync offset holds the play of its own side, so an axis that turns the other way needs
+    /// all of the play on top.
+    pub fn with_gear_play(self, play: AxisOffset, synced: Sides) -> Self {
+        Self {
+            gear_play: Some((play, synced)),
+            ..self
+        }
+    }
+
+    /// The sides given to [`Self::with_gear_play`].
+    pub fn synced_sides(&self) -> Option<Sides> {
+        self.gear_play.map(|(_, synced)| synced)
+    }
+
+    /// The way each axis turns at `utc` to follow the target: tracking keeps the gears on that
+    /// side.
+    pub fn sides(&self, utc: SystemTime) -> Sides {
+        let before = self.model_axes(utc - TURN_SPAN);
+        let after = self.model_axes(utc + TURN_SPAN);
+        Sides {
+            az: Turn::between(before.az_deg, after.az_deg),
+            el: Turn::between(before.el_deg, after.el_deg),
+        }
+    }
+
+    /// What the gear play adds at `utc`; see [`Self::with_gear_play`].
+    fn play_offset(&self, utc: SystemTime) -> AxisOffset {
+        let Some((play, synced)) = self
+            .gear_play
+            .filter(|(play, _)| *play != AxisOffset::default())
+        else {
+            return AxisOffset::default();
+        };
+        let now = self.sides(utc);
+        let extra = |now: Turn, synced: Turn, play_deg: f64| {
+            if now == synced {
+                0.0
+            } else {
+                now.sign() * play_deg
+            }
+        };
+        AxisOffset {
+            az_deg: extra(now.az, synced.az, play.az_deg),
+            el_deg: extra(now.el, synced.el, play.el_deg),
+        }
+    }
+
     /// The target's apparent (refracted) place at `utc`.
     pub fn sky(&self, utc: SystemTime) -> Horizontal {
         self.eph.apparent(self.target, utc, &self.observer)
     }
 
-    /// The model's axis angles at `utc`, without sync or nudge.
+    /// The model's axis angles at `utc`, without sync, nudge or gear play.
     ///
     /// The azimuth axis angle is followed from `az_ref_deg` at `start` along a grid of
     /// [`UNWRAP_STEP`] anchored at `start` (backward for instants before it), then from the last
@@ -197,9 +285,10 @@ fn midpoint(a: SystemTime, b: SystemTime) -> SystemTime {
 impl Path for SkyPath {
     fn at(&self, utc: SystemTime) -> AxisTarget {
         let model = self.model_axes(utc);
+        let play = self.play_offset(utc);
         AxisTarget {
-            az_deg: model.az_deg + self.sync.az_deg + self.nudge.az_deg,
-            el_deg: model.el_deg + self.sync.el_deg + self.nudge.el_deg,
+            az_deg: model.az_deg + self.sync.az_deg + self.nudge.az_deg + play.az_deg,
+            el_deg: model.el_deg + self.sync.el_deg + self.nudge.el_deg + play.el_deg,
         }
     }
 
@@ -640,5 +729,77 @@ mod tests {
         let before = calls.load(Ordering::Relaxed);
         clone.at(secs(36_300.0));
         assert_eq!(calls.load(Ordering::Relaxed) - before, early);
+    }
+
+    /// Azimuth and elevation moving at constant rates from az 100°, el 40°.
+    fn moving(az_dps: f64, el_dps: f64) -> SkyPath {
+        let eph = FnEphemeris::new(move |s| Horizontal {
+            az_deg: 100.0 + az_dps * s,
+            el_deg: 40.0 + el_dps * s,
+        });
+        path(Arc::new(eph), level(0.0), 100.0)
+    }
+
+    const PLAY: AxisOffset = AxisOffset {
+        az_deg: 0.3,
+        el_deg: 0.2,
+    };
+    const BOTH_UP: Sides = Sides {
+        az: Turn::Up,
+        el: Turn::Up,
+    };
+
+    #[test]
+    fn sides_follow_the_target() {
+        let sides = moving(0.004, -0.003).sides(t0());
+        assert_eq!((sides.az, sides.el), (Turn::Up, Turn::Down));
+        assert_eq!(moving(0.0, 0.0).sides(t0()), BOTH_UP);
+    }
+
+    #[test]
+    fn gear_play_is_added_only_on_the_other_side() {
+        let plain = moving(0.004, -0.003);
+        let p = plain.clone().with_gear_play(PLAY, BOTH_UP);
+        let (with, without) = (p.at(secs(10.0)), plain.at(secs(10.0)));
+        assert!((with.az_deg - without.az_deg).abs() < 1e-9);
+        assert!((with.el_deg - without.el_deg + 0.2).abs() < 1e-9);
+        // The other way round: synced while turning down, now turning up.
+        let synced = Sides {
+            az: Turn::Down,
+            el: Turn::Down,
+        };
+        let p = plain.clone().with_gear_play(PLAY, synced);
+        let with = p.at(secs(10.0));
+        assert!((with.az_deg - without.az_deg - 0.3).abs() < 1e-9);
+        assert!((with.el_deg - without.el_deg).abs() < 1e-9);
+        // A sync made on this path must not take the correction into its offset twice.
+        assert_eq!(p.model_axes(secs(10.0)), plain.model_axes(secs(10.0)));
+    }
+
+    #[test]
+    fn gear_play_flips_once_at_culmination() {
+        let eph = FnEphemeris::new(|s| Horizontal {
+            az_deg: 100.0 + 0.004 * s,
+            el_deg: 50.0 - 1e-6 * (s - 300.0) * (s - 300.0),
+        });
+        let plain = path(Arc::new(eph), level(0.0), 100.0);
+        let p = plain.clone().with_gear_play(PLAY, BOTH_UP);
+        let extra = |s: f64| p.at(secs(s)).el_deg - plain.at(secs(s)).el_deg;
+        assert!(extra(299.0).abs() < 1e-9);
+        assert!((extra(301.0) + 0.2).abs() < 1e-9);
+        let steps: Vec<f64> = (0..600)
+            .map(|s| p.at(secs(f64::from(s + 1))).el_deg - p.at(secs(f64::from(s))).el_deg)
+            .collect();
+        assert!(steps.iter().all(|d| d.abs() < 0.21), "{steps:?}");
+        assert_eq!(steps.iter().filter(|d| d.abs() > 0.1).count(), 1);
+    }
+
+    #[test]
+    fn without_gear_play_the_path_is_unchanged() {
+        let plain = moving(-0.004, -0.003);
+        let p = plain.clone().with_gear_play(AxisOffset::default(), BOTH_UP);
+        assert_eq!(p.at(secs(77.0)), plain.at(secs(77.0)));
+        assert_eq!(plain.synced_sides(), None);
+        assert_eq!(p.synced_sides(), Some(BOTH_UP));
     }
 }
