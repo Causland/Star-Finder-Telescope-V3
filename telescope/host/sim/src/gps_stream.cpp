@@ -55,8 +55,11 @@ std::string angleFields(double angleDeg, int degreeDigits, char positive, char n
   const auto perDeg{static_cast<int64_t>(UNITS_PER_DEG)};
   const int64_t wholeDeg{units / perDeg};
   const int64_t minuteUnits{units % perDeg};
-  return std::format("{:0{}}{:02}.{:05},{}", wholeDeg, degreeDigits, minuteUnits / 100'000,
-                     minuteUnits % 100'000, angleDeg < 0.0 ? negative : positive);
+  // Not a `{:0{}}` width: clang-tidy cannot evaluate GCC 15's check of it.
+  const std::string degrees{degreeDigits == 3 ? std::format("{:03}", wholeDeg)
+                                              : std::format("{:02}", wholeDeg)};
+  return std::format("{}{:02}.{:05},{}", degrees, minuteUnits / 100'000, minuteUnits % 100'000,
+                     angleDeg < 0.0 ? negative : positive);
 }
 
 } // namespace

@@ -31,6 +31,7 @@ namespace
 /// @param[out] peer the client's address.
 ///
 /// @return the new socket, or -1.
+// cppcheck-suppress constParameterReference ; `accept` writes the client's address to it.
 int acceptCloseOnExec(int listenFd, sockaddr_in& peer)
 {
   socklen_t length{sizeof(peer)};

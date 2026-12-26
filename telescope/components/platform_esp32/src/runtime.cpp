@@ -148,6 +148,7 @@ void Runtime::task(void* context)
   (static_cast<Runtime*>(context)->*RUN)();
 }
 
+// cppcheck-suppress unusedFunction ; `start` passes it to `task` as a template argument.
 void Runtime::runNetwork()
 {
   for (;;)
@@ -156,6 +157,7 @@ void Runtime::runNetwork()
   }
 }
 
+// cppcheck-suppress unusedFunction ; `start` passes it to `task` as a template argument.
 void Runtime::runControl()
 {
   TickType_t wake{xTaskGetTickCount()};
@@ -167,6 +169,7 @@ void Runtime::runControl()
 }
 
 /// @details Nothing runs after `esp_restart`.
+// cppcheck-suppress unusedFunction ; `start` passes it to `task` as a template argument.
 void Runtime::runOta()
 {
   for (;;)
@@ -180,6 +183,7 @@ void Runtime::runOta()
   }
 }
 
+// cppcheck-suppress unusedFunction ; `start` passes it to `task` as a template argument.
 void Runtime::runCamera()
 {
   for (;;)
