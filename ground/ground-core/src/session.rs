@@ -3,6 +3,7 @@
 
 use crate::camera::live_view::{self, LiveViewFrame, LiveViewStats};
 use crate::command_task::{CommandTask, Envelope};
+use crate::datagrams::Datagrams;
 use crate::framing::FrameError;
 use crate::time_sync::TimeSyncEstimate;
 use crate::{log_task, telemetry_task};
@@ -17,39 +18,73 @@ use std::time::{Duration, SystemTime};
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::{Notify, broadcast, mpsc, oneshot, watch};
 
-/// Where telemetry is received.
+/// Where a UDP stream of the telescope is received.
 #[derive(Debug)]
-pub enum TelemetryBind {
-    /// Bind a new socket here (the real telescope sends to port 8001).
+pub enum UdpBind {
+    /// Bind a new socket here (the port the telescope sends to).
     Addr(SocketAddr),
     /// Use a socket that is already bound (tests pass its port to the simulator).
     Socket(std::net::UdpSocket),
 }
 
-/// Where log lines are received.
-#[derive(Debug)]
-pub enum LogBind {
-    /// Bind a new socket here (the real telescope sends to port 8002).
-    Addr(SocketAddr),
-    /// Use a socket that is already bound (tests pass its port to the simulator).
-    Socket(std::net::UdpSocket),
+impl UdpBind {
+    /// The bound socket; `what` names it in the error.
+    async fn open(self, what: &str) -> std::io::Result<UdpSocket> {
+        match self {
+            UdpBind::Addr(addr) => UdpSocket::bind(addr).await.map_err(|error| {
+                std::io::Error::new(
+                    error.kind(),
+                    format!("cannot bind the {what} socket {addr}: {error}"),
+                )
+            }),
+            UdpBind::Socket(socket) => {
+                socket.set_nonblocking(true)?;
+                UdpSocket::from_std(socket)
+            }
+        }
+    }
+
+    /// The bound socket, for a stream the session can run without: a failure to bind `Addr` is
+    /// explained, not an error. A socket the caller passed in stays strict.
+    async fn open_optional(self, what: &str) -> std::io::Result<OptionalSocket> {
+        let wanted = match &self {
+            UdpBind::Addr(addr) => Some(*addr),
+            UdpBind::Socket(_) => None,
+        };
+        match (self.open(what).await, wanted) {
+            (Ok(socket), _) => {
+                let addr = socket.local_addr()?;
+                Ok(OptionalSocket {
+                    socket: Some(socket),
+                    addr,
+                    error: None,
+                })
+            }
+            (Err(error), Some(addr)) => Ok(OptionalSocket {
+                socket: None,
+                addr,
+                error: Some(error.to_string()),
+            }),
+            (Err(error), None) => Err(error),
+        }
+    }
 }
 
-/// Where live-view frames are received.
-#[derive(Debug)]
-pub enum LiveViewBind {
-    /// Bind a new socket here (the real telescope sends to port 8005).
-    Addr(SocketAddr),
-    /// Use a socket that is already bound (tests pass its port to the simulator).
-    Socket(std::net::UdpSocket),
+/// A UDP socket the session can run without.
+struct OptionalSocket {
+    socket: Option<UdpSocket>,
+    /// Where it is, or was to be, bound.
+    addr: SocketAddr,
+    /// Why it is missing.
+    error: Option<String>,
 }
 
 #[derive(Debug)]
 pub struct SessionConfig {
     pub telescope: SocketAddr,
-    pub telemetry: TelemetryBind,
-    pub logs: LogBind,
-    pub live_view: LiveViewBind,
+    pub telemetry: UdpBind,
+    pub logs: UdpBind,
+    pub live_view: UdpBind,
     /// Ping after this long without an exchange; well under the telescope's 3 s timeout.
     pub idle_ping: Duration,
     /// A response not arriving within this counts as a lost link: the request fails and
@@ -63,9 +98,9 @@ impl Default for SessionConfig {
     fn default() -> Self {
         SessionConfig {
             telescope: SocketAddr::from(([192, 168, 4, 1], 8000)),
-            telemetry: TelemetryBind::Addr(SocketAddr::from(([0, 0, 0, 0], 8001))),
-            logs: LogBind::Addr(SocketAddr::from(([0, 0, 0, 0], 8002))),
-            live_view: LiveViewBind::Addr(SocketAddr::from(([0, 0, 0, 0], 8005))),
+            telemetry: UdpBind::Addr(SocketAddr::from(([0, 0, 0, 0], 8001))),
+            logs: UdpBind::Addr(SocketAddr::from(([0, 0, 0, 0], 8002))),
+            live_view: UdpBind::Addr(SocketAddr::from(([0, 0, 0, 0], 8005))),
             idle_ping: Duration::from_secs(1),
             request_timeout: Duration::from_secs(2),
             reconnect_period: Duration::from_secs(1),
@@ -206,6 +241,13 @@ pub enum SessionError {
 /// Shared by every clone; dropping the last clone stops the session. A running track
 /// holds a clone until it ends.
 struct Shared {
+    state: watch::Receiver<SessionState>,
+    samples: broadcast::Sender<ReceivedTelemetry>,
+    logs: broadcast::Sender<ReceivedLogLine>,
+    live_view: watch::Receiver<Option<LiveViewFrame>>,
+    telemetry_addr: SocketAddr,
+    log_addr: SocketAddr,
+    live_view_addr: SocketAddr,
     shutdown: Arc<Notify>,
     /// Its sender lives as long as the command task: closed means fully stopped.
     finished: watch::Receiver<()>,
@@ -235,13 +277,6 @@ impl PendingStop {
 #[derive(Clone)]
 pub struct Session {
     commands: mpsc::Sender<Envelope>,
-    state: watch::Receiver<SessionState>,
-    samples: broadcast::Sender<ReceivedTelemetry>,
-    logs: broadcast::Sender<ReceivedLogLine>,
-    telemetry_addr: SocketAddr,
-    log_addr: SocketAddr,
-    live_view: watch::Receiver<Option<LiveViewFrame>>,
-    live_view_addr: SocketAddr,
     shared: Arc<Shared>,
 }
 
@@ -250,13 +285,6 @@ pub struct Session {
 #[derive(Clone)]
 pub(crate) struct WeakSession {
     commands: mpsc::WeakSender<Envelope>,
-    state: watch::Receiver<SessionState>,
-    samples: broadcast::Sender<ReceivedTelemetry>,
-    logs: broadcast::Sender<ReceivedLogLine>,
-    telemetry_addr: SocketAddr,
-    log_addr: SocketAddr,
-    live_view: watch::Receiver<Option<LiveViewFrame>>,
-    live_view_addr: SocketAddr,
     shared: Weak<Shared>,
 }
 
@@ -264,13 +292,6 @@ impl WeakSession {
     pub(crate) fn upgrade(&self) -> Option<Session> {
         Some(Session {
             commands: self.commands.upgrade()?,
-            state: self.state.clone(),
-            samples: self.samples.clone(),
-            logs: self.logs.clone(),
-            telemetry_addr: self.telemetry_addr,
-            log_addr: self.log_addr,
-            live_view: self.live_view.clone(),
-            live_view_addr: self.live_view_addr,
             shared: self.shared.upgrade()?,
         })
     }
@@ -289,32 +310,15 @@ pub const LOG_LINES_CAPACITY: usize = 1024;
 
 impl Session {
     /// Binds telemetry and logs, connects, and exchanges Hello. A telemetry bind failure
-    /// makes no TCP connection. A log bind failure on `LogBind::Addr` does not: the session
+    /// makes no TCP connection. A log bind failure on `UdpBind::Addr` does not: the session
     /// runs without log lines and `SessionState::log_bind_error` says why. The live-view
     /// socket is treated the same (`SessionState::live_view_bind_error`).
     pub async fn connect(config: SessionConfig) -> Result<Session, SessionError> {
-        let telemetry_socket = match config.telemetry {
-            TelemetryBind::Addr(addr) => UdpSocket::bind(addr).await.map_err(|error| {
-                std::io::Error::new(
-                    error.kind(),
-                    format!("cannot bind the telemetry socket {addr}: {error}"),
-                )
-            })?,
-            TelemetryBind::Socket(socket) => {
-                socket.set_nonblocking(true)?;
-                UdpSocket::from_std(socket)?
-            }
-        };
+        let telemetry_socket = config.telemetry.open("telemetry").await?;
         // A busy log port must not make the telescope uncommandable: the session runs
-        // without log lines and says why. A socket the caller passed in stays strict.
-        let (log_socket, log_addr, log_bind_error) = match config.logs {
-            LogBind::Addr(addr) => bind_or_explain(addr, "log").await?,
-            LogBind::Socket(socket) => use_bound(socket)?,
-        };
-        let (live_view_socket, live_view_addr, live_view_bind_error) = match config.live_view {
-            LiveViewBind::Addr(addr) => bind_or_explain(addr, "live-view").await?,
-            LiveViewBind::Socket(socket) => use_bound(socket)?,
-        };
+        // without log lines and says why.
+        let logs_at = config.logs.open_optional("log").await?;
+        let live_view_at = config.live_view.open_optional("live-view").await?;
         let stream =
             tokio::time::timeout(config.request_timeout, TcpStream::connect(config.telescope))
                 .await
@@ -341,11 +345,11 @@ impl Session {
         });
 
         // Datagrams that arrived since the bind wait in the socket's buffer.
+        let telescope_ip = config.telescope.ip();
         let telemetry_addr = telemetry_socket.local_addr()?;
         let (samples, _) = broadcast::channel(TELEMETRY_SAMPLES_CAPACITY);
         let telemetry = telemetry_task::spawn(
-            telemetry_socket,
-            config.telescope.ip(),
+            Datagrams::new(telemetry_socket, telescope_ip),
             task.state().clone(),
             samples.clone(),
         );
@@ -354,24 +358,20 @@ impl Session {
         // Like telemetry, one log task for the session's life: a redial changes nothing.
         // Without a socket there is no task; the channel stays valid and never sends.
         let (logs, _) = broadcast::channel(LOG_LINES_CAPACITY);
-        if let Some(log_socket) = log_socket {
-            let log = log_task::spawn(
-                log_socket,
-                config.telescope.ip(),
-                task.state().clone(),
-                logs.clone(),
-            );
+        if let Some(socket) = logs_at.socket {
+            let datagrams = Datagrams::new(socket, telescope_ip);
+            let log = log_task::spawn(datagrams, task.state().clone(), logs.clone());
             task.stop_on_close(log);
         }
         let (frames, live_view) = watch::channel(None);
-        if let Some(socket) = live_view_socket {
-            let receiver =
-                live_view::spawn(socket, config.telescope.ip(), task.state().clone(), frames);
+        if let Some(socket) = live_view_at.socket {
+            let datagrams = Datagrams::new(socket, telescope_ip);
+            let receiver = live_view::spawn(datagrams, task.state().clone(), frames);
             task.stop_on_close(receiver);
         }
         task.state().send_modify(|state| {
-            state.log_bind_error = log_bind_error;
-            state.live_view_bind_error = live_view_bind_error;
+            state.log_bind_error = logs_at.error;
+            state.live_view_bind_error = live_view_at.error;
         });
 
         let (commands, receiver) = mpsc::channel(COMMAND_QUEUE);
@@ -380,14 +380,14 @@ impl Session {
         tokio::spawn(task.run(receiver, shutdown.clone(), finished_tx));
         Ok(Session {
             commands,
-            state: state_rx,
-            samples,
-            logs,
-            telemetry_addr,
-            log_addr,
-            live_view,
-            live_view_addr,
             shared: Arc::new(Shared {
+                state: state_rx,
+                samples,
+                logs,
+                live_view,
+                telemetry_addr,
+                log_addr: logs_at.addr,
+                live_view_addr: live_view_at.addr,
                 shutdown,
                 finished,
                 tracking: Arc::new(AtomicBool::new(false)),
@@ -462,21 +462,21 @@ impl Session {
 
     /// The latest state; `changed()` / `wait_for()` follow updates.
     pub fn state(&self) -> watch::Receiver<SessionState> {
-        self.state.clone()
+        self.shared.state.clone()
     }
 
     /// Every telemetry sample accepted from now on, in the order accepted. A receiver that
     /// falls more than `TELEMETRY_SAMPLES_CAPACITY` behind gets `RecvError::Lagged(n)`
     /// with the count it missed, then carries on.
     pub fn telemetry_samples(&self) -> broadcast::Receiver<ReceivedTelemetry> {
-        self.samples.subscribe()
+        self.shared.samples.subscribe()
     }
 
     /// Every log line received from now on, in the order received; kept across reconnects.
     /// A receiver that falls more than `LOG_LINES_CAPACITY` behind gets
     /// `RecvError::Lagged(n)` with the count it missed, then carries on.
     pub fn log_lines(&self) -> broadcast::Receiver<ReceivedLogLine> {
-        self.logs.subscribe()
+        self.shared.logs.subscribe()
     }
 
     /// While the link is being redialled, records that a stop is wanted and returns `true`:
@@ -494,7 +494,10 @@ impl Session {
     /// holds.
     pub fn stop_when_reconnected(&self) -> bool {
         let mut pending = self.shared.pending_stop.lock();
-        let reconnecting = matches!(self.state.borrow().link, LinkState::Reconnecting { .. });
+        let reconnecting = matches!(
+            self.shared.state.borrow().link,
+            LinkState::Reconnecting { .. }
+        );
         if reconnecting {
             *pending = true;
         }
@@ -515,7 +518,10 @@ impl Session {
         F: std::future::Future<Output = Result<(), E>>,
     {
         loop {
-            let reconnecting = matches!(self.state.borrow().link, LinkState::Reconnecting { .. });
+            let reconnecting = matches!(
+                self.shared.state.borrow().link,
+                LinkState::Reconnecting { .. }
+            );
             if !reconnecting {
                 match send().await {
                     Err(error) if is_reconnecting(&error) => {}
@@ -531,22 +537,22 @@ impl Session {
 
     /// Where telemetry is received.
     pub fn telemetry_addr(&self) -> SocketAddr {
-        self.telemetry_addr
+        self.shared.telemetry_addr
     }
 
     /// Where log lines are received.
     pub fn log_addr(&self) -> SocketAddr {
-        self.log_addr
+        self.shared.log_addr
     }
 
     /// The latest complete live-view frame, none before the first; kept across reconnects.
     pub fn live_view_frames(&self) -> watch::Receiver<Option<LiveViewFrame>> {
-        self.live_view.clone()
+        self.shared.live_view.clone()
     }
 
     /// Where live-view frames are received.
     pub fn live_view_addr(&self) -> SocketAddr {
-        self.live_view_addr
+        self.shared.live_view_addr
     }
 
     /// Closes the link for every clone and waits for the command task to finish; the
@@ -565,13 +571,6 @@ impl Session {
     pub(crate) fn downgrade(&self) -> WeakSession {
         WeakSession {
             commands: self.commands.downgrade(),
-            state: self.state.clone(),
-            samples: self.samples.clone(),
-            logs: self.logs.clone(),
-            telemetry_addr: self.telemetry_addr,
-            log_addr: self.log_addr,
-            live_view: self.live_view.clone(),
-            live_view_addr: self.live_view_addr,
             shared: Arc::downgrade(&self.shared),
         }
     }
@@ -583,7 +582,7 @@ impl Session {
 
     /// Why requests fail now, if they do.
     fn link_error(&self) -> Option<SessionError> {
-        match &self.state.borrow().link {
+        match &self.shared.state.borrow().link {
             LinkState::Closed { reason } => Some(SessionError::Closed {
                 reason: reason.clone(),
             }),
@@ -597,31 +596,6 @@ impl Session {
             reason: "command task ended".into(),
         })
     }
-}
-
-/// A UDP socket, the address it is (or was to be) bound to, and why it is missing.
-type OptionalSocket = (Option<UdpSocket>, SocketAddr, Option<String>);
-
-/// Binds a socket the session can run without; a failure to bind is explained, not an error.
-async fn bind_or_explain(addr: SocketAddr, what: &str) -> std::io::Result<OptionalSocket> {
-    match UdpSocket::bind(addr).await {
-        Ok(socket) => {
-            let bound = socket.local_addr()?;
-            Ok((Some(socket), bound, None))
-        }
-        Err(error) => {
-            let reason = format!("cannot bind the {what} socket {addr}: {error}");
-            Ok((None, addr, Some(reason)))
-        }
-    }
-}
-
-/// Takes over a socket the caller bound; any failure is an error.
-fn use_bound(socket: std::net::UdpSocket) -> std::io::Result<OptionalSocket> {
-    socket.set_nonblocking(true)?;
-    let socket = UdpSocket::from_std(socket)?;
-    let bound = socket.local_addr()?;
-    Ok((Some(socket), bound, None))
 }
 
 pub(crate) fn check_rejected(response: Response) -> Result<Response, SessionError> {
@@ -763,7 +737,7 @@ mod tests {
         let busy = held.local_addr().unwrap();
         let (session, mut fake, _) = connect_fake(
             |telescope| SessionConfig {
-                logs: LogBind::Addr(busy),
+                logs: UdpBind::Addr(busy),
                 ..test_config(telescope)
             },
             1,
@@ -1059,7 +1033,7 @@ mod tests {
         let taken = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut config = test_config(listener.local_addr().unwrap());
-        config.telemetry = TelemetryBind::Addr(taken.local_addr().unwrap());
+        config.telemetry = UdpBind::Addr(taken.local_addr().unwrap());
         let result = Session::connect(config).await;
         let port = taken.local_addr().unwrap().port().to_string();
         match result {
@@ -1086,7 +1060,7 @@ mod tests {
         let to = socket.local_addr().unwrap();
         let (session, _fake, _) = connect_fake(
             move |telescope| SessionConfig {
-                telemetry: TelemetryBind::Socket(socket),
+                telemetry: UdpBind::Socket(socket),
                 ..test_config(telescope)
             },
             1,

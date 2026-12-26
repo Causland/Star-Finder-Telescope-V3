@@ -5,7 +5,7 @@ mod common;
 
 use common::{SimOptions, SimProcess, wait_for};
 use ground_core::camera::{CameraError, CameraSettings, capture, configure, live_view};
-use ground_core::session::{LiveViewBind, Session, SessionConfig, SessionState, TelemetryBind};
+use ground_core::session::{Session, SessionConfig, SessionState, UdpBind};
 use ground_core::test_support::local_logs;
 use starfinder_proto::{
     CameraState, Capture, Mode, OtaBegin, RejectReason, camera_state, request, response,
@@ -25,9 +25,9 @@ async fn start() -> (SimProcess, Session) {
     });
     let session = Session::connect(SessionConfig {
         telescope: sim.command,
-        telemetry: TelemetryBind::Socket(telemetry),
+        telemetry: UdpBind::Socket(telemetry),
         logs: local_logs(),
-        live_view: LiveViewBind::Socket(live_view),
+        live_view: UdpBind::Socket(live_view),
         ..SessionConfig::default()
     })
     .await

@@ -1,20 +1,11 @@
 //! The task that receives telemetry datagrams and publishes them in the session state.
 
+use crate::datagrams::Datagrams;
 use crate::session::{ReceivedTelemetry, SessionState};
 use starfinder_proto::{Message, Telemetry};
-use std::net::{IpAddr, SocketAddr};
-use std::time::{Duration, SystemTime};
-use tokio::net::UdpSocket;
+use std::time::SystemTime;
 use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
-
-/// Larger than any telemetry message; a bigger datagram is truncated and fails to decode.
-pub(crate) const DATAGRAM_BYTES: usize = 2048;
-
-/// Telemetry is taken only from the telescope's IP; the source port does not matter.
-pub(crate) fn accepts(source: SocketAddr, telescope_ip: IpAddr) -> bool {
-    source.ip() == telescope_ip
-}
 
 /// A datagram this much older than the telemetry held is taken as a telescope reboot
 /// (accepted); anything closer is a reordered datagram (dropped). Reordering on the
@@ -24,21 +15,13 @@ const REORDER_WINDOW_US: u64 = 1_000_000;
 /// Receives telemetry until aborted. Undecodable datagrams and receive errors are counted;
 /// the task never ends the session.
 pub(crate) fn spawn(
-    socket: UdpSocket,
-    telescope_ip: IpAddr,
+    mut datagrams: Datagrams,
     state: watch::Sender<SessionState>,
     samples: broadcast::Sender<ReceivedTelemetry>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
-        let mut buffer = vec![0u8; DATAGRAM_BYTES];
         loop {
-            let result = socket.recv_from(&mut buffer).await;
-            let failed = result.is_err();
-            let datagram = match result {
-                Ok((length, source)) if accepts(source, telescope_ip) => Ok(&buffer[..length]),
-                Ok(_) => continue,
-                Err(error) => Err(error),
-            };
+            let datagram = datagrams.next().await;
             let received = SystemTime::now();
             state.send_if_modified(|state| {
                 let accepted = state.telemetry_count;
@@ -51,10 +34,6 @@ pub(crate) fn spawn(
                 }
                 changed
             });
-            if failed {
-                // Often transient (e.g. an ICMP error report); do not spin on it.
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
         }
     })
 }
@@ -147,12 +126,5 @@ mod tests {
         assert_eq!(latest_time(&state), 1_000);
         assert_eq!(state.telemetry_count, 2);
         assert_eq!(state.telemetry_out_of_order, 0);
-    }
-
-    #[test]
-    fn telemetry_from_other_host_is_ignored() {
-        let telescope: IpAddr = "127.0.0.1".parse().unwrap();
-        assert!(!accepts("127.0.0.2:1".parse().unwrap(), telescope));
-        assert!(accepts("127.0.0.1:5555".parse().unwrap(), telescope));
     }
 }

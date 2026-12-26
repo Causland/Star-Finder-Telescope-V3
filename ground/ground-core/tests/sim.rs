@@ -6,7 +6,7 @@ use common::{SimOptions, SimProcess, wait_for};
 use ground_core::config_fields::{Value, partial_config};
 use ground_core::focus::{FocusError, FocusLimit, Focuser};
 use ground_core::session::{
-    LinkState, LogBind, Session, SessionConfig, SessionError, SessionState, TelemetryBind,
+    LinkState, Session, SessionConfig, SessionError, SessionState, UdpBind,
 };
 use ground_core::test_support::relay::Relay;
 use ground_core::test_support::{local_live_view, local_logs};
@@ -21,7 +21,7 @@ async fn start() -> (SimProcess, Session) {
     let (sim, telemetry) = SimProcess::start();
     let session = Session::connect(SessionConfig {
         telescope: sim.command,
-        telemetry: TelemetryBind::Socket(telemetry),
+        telemetry: UdpBind::Socket(telemetry),
         logs: local_logs(),
         live_view: local_live_view(),
         ..SessionConfig::default()
@@ -215,7 +215,7 @@ async fn severed_link_reconnects_and_telemetry_continues() {
     let relay = Relay::start(sim.command).await;
     let session = Session::connect(SessionConfig {
         telescope: relay.addr(),
-        telemetry: TelemetryBind::Socket(telemetry),
+        telemetry: UdpBind::Socket(telemetry),
         logs: local_logs(),
         live_view: local_live_view(),
         ..SessionConfig::default()
@@ -254,7 +254,7 @@ async fn restarted_sim_is_detected_as_rebooted() {
     let relay = Relay::start(sim.command).await;
     let session = Session::connect(SessionConfig {
         telescope: relay.addr(),
-        telemetry: TelemetryBind::Socket(telemetry),
+        telemetry: UdpBind::Socket(telemetry),
         logs: local_logs(),
         live_view: local_live_view(),
         ..SessionConfig::default()
@@ -334,8 +334,8 @@ async fn telescope_log_line_arrives() {
     });
     let session = Session::connect(SessionConfig {
         telescope: sim.command,
-        telemetry: TelemetryBind::Socket(telemetry),
-        logs: LogBind::Socket(log),
+        telemetry: UdpBind::Socket(telemetry),
+        logs: UdpBind::Socket(log),
         live_view: local_live_view(),
         ..SessionConfig::default()
     })
@@ -388,7 +388,7 @@ async fn config_set_and_save_survive_a_restart() {
     let relay = Relay::start(sim.command).await;
     let session = Session::connect(SessionConfig {
         telescope: relay.addr(),
-        telemetry: TelemetryBind::Socket(telemetry),
+        telemetry: UdpBind::Socket(telemetry),
         logs: local_logs(),
         live_view: local_live_view(),
         ..SessionConfig::default()

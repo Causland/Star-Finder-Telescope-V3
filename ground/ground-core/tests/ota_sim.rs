@@ -6,7 +6,7 @@ mod common;
 use common::{SimProcess, wait_for};
 use ground_core::config_fields::{Value, partial_config};
 use ground_core::ota::{FirmwareImage, OtaProgress, update};
-use ground_core::session::{Session, SessionConfig, SessionError, SessionState, TelemetryBind};
+use ground_core::session::{Session, SessionConfig, SessionError, SessionState, UdpBind};
 use ground_core::test_support::{local_live_view, local_logs, synthetic_image};
 use ground_core::time_sync::REBOOT_TOLERANCE;
 use ground_core::tracker::path::{AxisTarget, Sweep};
@@ -33,7 +33,7 @@ async fn start() -> (SimProcess, Session) {
     let (sim, telemetry) = SimProcess::start();
     let session = Session::connect(SessionConfig {
         telescope: sim.command,
-        telemetry: TelemetryBind::Socket(telemetry),
+        telemetry: UdpBind::Socket(telemetry),
         logs: local_logs(),
         live_view: local_live_view(),
         ..SessionConfig::default()

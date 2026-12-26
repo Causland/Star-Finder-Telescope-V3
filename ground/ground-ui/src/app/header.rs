@@ -4,7 +4,7 @@ use super::pointing::{orient_phase_text, time_of_day};
 use super::{fault_text, live, mode_name, value};
 use crate::controller::{ConnectionView, FocusDir, Intent, OrientationView, Snapshot, StepSize};
 use eframe::egui::{self, Color32, RichText};
-use ground_core::session::{SessionConfig, TelemetryBind};
+use ground_core::session::{SessionConfig, UdpBind};
 use std::net::SocketAddr;
 use std::time::SystemTime;
 
@@ -21,8 +21,8 @@ impl Default for HeaderState {
     fn default() -> Self {
         let config = SessionConfig::default();
         let telemetry = match config.telemetry {
-            TelemetryBind::Addr(addr) => addr.to_string(),
-            TelemetryBind::Socket(_) => String::new(),
+            UdpBind::Addr(addr) => addr.to_string(),
+            UdpBind::Socket(_) => String::new(),
         };
         HeaderState {
             telescope: config.telescope.to_string(),

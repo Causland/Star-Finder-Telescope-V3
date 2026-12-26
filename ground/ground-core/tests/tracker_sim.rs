@@ -4,7 +4,7 @@ mod common;
 
 use common::{SimOptions, SimProcess, wait_for};
 use ground_core::session::{
-    LinkState, Session, SessionConfig, SessionError, SessionState, TelemetryBind,
+    LinkState, Session, SessionConfig, SessionError, SessionState, UdpBind,
 };
 use ground_core::test_support::relay::Relay;
 use ground_core::test_support::{local_live_view, local_logs};
@@ -46,7 +46,7 @@ fn config() -> TrackerConfig {
     }
 }
 
-async fn connect(sim: &SimProcess, telemetry: TelemetryBind) -> Session {
+async fn connect(sim: &SimProcess, telemetry: UdpBind) -> Session {
     Session::connect(SessionConfig {
         telescope: sim.command,
         telemetry,
@@ -60,7 +60,7 @@ async fn connect(sim: &SimProcess, telemetry: TelemetryBind) -> Session {
 
 async fn start() -> (SimProcess, Session) {
     let (sim, telemetry) = SimProcess::start();
-    let session = connect(&sim, TelemetryBind::Socket(telemetry)).await;
+    let session = connect(&sim, UdpBind::Socket(telemetry)).await;
     (sim, session)
 }
 
@@ -335,7 +335,7 @@ async fn stop_aborts_to_hold() {
 async fn link_loss_runs_out_the_buffer() {
     let (sim, telemetry) = SimProcess::start();
     let port = telemetry.local_addr().unwrap().port();
-    let session = connect(&sim, TelemetryBind::Socket(telemetry)).await;
+    let session = connect(&sim, UdpBind::Socket(telemetry)).await;
     let start = current_angles(&session).await;
     let tracker = session
         .track(Arc::new(sweep(start, 2.0, None)), config())
@@ -364,7 +364,7 @@ async fn link_loss_runs_out_the_buffer() {
         tokio::time::sleep(wait).await;
     }
 
-    let telemetry = TelemetryBind::Addr(SocketAddr::from(([127, 0, 0, 1], port)));
+    let telemetry = UdpBind::Addr(SocketAddr::from(([127, 0, 0, 1], port)));
     let session = connect(&sim, telemetry).await;
     let state = wait_for(&mut session.state(), Duration::from_secs(2), |s| {
         s.telemetry.is_some()
@@ -482,7 +482,7 @@ async fn start_relayed() -> (SimProcess, u16, Relay, Session) {
     let relay = Relay::start(sim.command).await;
     let session = Session::connect(SessionConfig {
         telescope: relay.addr(),
-        telemetry: TelemetryBind::Socket(telemetry),
+        telemetry: UdpBind::Socket(telemetry),
         logs: local_logs(),
         live_view: local_live_view(),
         ..SessionConfig::default()

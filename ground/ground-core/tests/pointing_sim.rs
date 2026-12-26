@@ -18,7 +18,7 @@ use ground_core::pointing::{
     SkyPath, check_plan, declination_deg, fetch_limits, orient, plan_end, settled_axes,
     sync_offset,
 };
-use ground_core::session::{Session, SessionConfig, TelemetryBind};
+use ground_core::session::{Session, SessionConfig, UdpBind};
 use ground_core::test_support::{local_live_view, local_logs};
 use ground_core::tracker::path::{AxisTarget, Path};
 use ground_core::tracker::plan::TrackerConfig;
@@ -289,7 +289,7 @@ impl Rig {
         });
         let session = Session::connect(SessionConfig {
             telescope: sim.command,
-            telemetry: TelemetryBind::Socket(telemetry),
+            telemetry: UdpBind::Socket(telemetry),
             logs: local_logs(),
             live_view: local_live_view(),
             ..SessionConfig::default()

@@ -1,12 +1,10 @@
 //! Live view: reassembles the JPEG frames the telescope sends in UDP chunks.
 
+use crate::datagrams::Datagrams;
 use crate::session::SessionState;
-use crate::telemetry_task::{DATAGRAM_BYTES, accepts};
 use starfinder_proto::{LiveViewChunk, Message};
-use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::net::UdpSocket;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -148,28 +146,18 @@ impl Reassembler {
 /// Receives live view until aborted. A datagram that does not decode is counted; the task
 /// never ends the session.
 pub(crate) fn spawn(
-    socket: UdpSocket,
-    telescope_ip: IpAddr,
+    mut datagrams: Datagrams,
     state: watch::Sender<SessionState>,
     frames: watch::Sender<Option<LiveViewFrame>>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
-        let mut buffer = vec![0u8; DATAGRAM_BYTES];
         let mut reassembler = Reassembler::default();
         let mut last_chunk = Instant::now();
         loop {
-            let (length, source) = match socket.recv_from(&mut buffer).await {
-                Ok(received) => received,
-                Err(_) => {
-                    // Often transient (e.g. an ICMP error report); do not spin on it.
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                    continue;
-                }
-            };
-            if !accepts(source, telescope_ip) {
+            let Ok(datagram) = datagrams.next().await else {
                 continue;
-            }
-            let Ok(chunk) = LiveViewChunk::decode(&buffer[..length]) else {
+            };
+            let Ok(chunk) = LiveViewChunk::decode(datagram) else {
                 state.send_modify(|state| state.live_view_decode_errors += 1);
                 continue;
             };
@@ -193,9 +181,10 @@ pub(crate) fn spawn(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session::{LiveViewBind, Session};
+    use crate::session::{Session, UdpBind};
     use crate::test_support::{connect_fake, connected, test_config, wait_state};
     use std::net::SocketAddr;
+    use tokio::net::UdpSocket;
     use tokio::time::timeout;
 
     fn chunk(frame_id: u32, chunk_index: u32, chunk_count: u32) -> LiveViewChunk {
@@ -321,7 +310,7 @@ mod tests {
         let busy = holder.local_addr().unwrap();
         let (session, _fake, _) = connect_fake(
             |telescope| crate::session::SessionConfig {
-                live_view: LiveViewBind::Addr(busy),
+                live_view: UdpBind::Addr(busy),
                 ..test_config(telescope)
             },
             1,

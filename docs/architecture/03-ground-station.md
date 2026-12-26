@@ -75,7 +75,7 @@ the first slice of `ground-core`, tested against `telescope-sim`:
   without a reboot it is judged like any datagram, dropped within the 1 s reorder window
   behind the held one and otherwise accepted as the current state.
 - **Logs**: the session binds a second UDP socket (`SessionConfig::logs`, port 8002 by
-  default; `LogBind::Socket` takes one already bound) and one task receives from the
+  default; `UdpBind::Socket` takes one already bound) and one task receives from the
   telescope's IP only, one `LogLine` per datagram. Each is broadcast as a
   `ReceivedLogLine` (`text`, `truncated`, laptop arrival time) to every
   `Session::log_lines()` subscriber (capacity 1024; a subscriber that falls behind gets
@@ -85,7 +85,7 @@ the first slice of `ground-core`, tested against `telescope-sim`:
   free). The telescope keeps sending while its link is Silent (until its 3 s timeout)
   and the session starts reconnecting after the 2 s request timeout, so lines can still
   arrive while it is reconnecting, and the first lines of a new link follow `Hello`.
-  If the log port cannot be bound (`LogBind::Addr` only; `Socket` stays strict), the
+  If the log port cannot be bound (`UdpBind::Addr` only; `Socket` stays strict), the
   session connects without a log task and records the reason in
   `SessionState::log_bind_error`; the controller logs one warning, so a busy 8002 never
   stops the user commanding the telescope.

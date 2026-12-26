@@ -4,6 +4,7 @@ pub mod camera;
 mod command_task;
 pub mod config_fields;
 pub mod config_file;
+mod datagrams;
 pub mod focus;
 pub mod framing;
 mod log_task;
