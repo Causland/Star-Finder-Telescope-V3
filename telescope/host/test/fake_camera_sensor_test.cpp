@@ -69,6 +69,7 @@ TEST(FakeCameraSensor, RecordsConfigureAndFailsOnRequest)
   EXPECT_FALSE(fake.lastSettings.autoExposure);
   EXPECT_EQ(fake.lastSettings.exposureUs, 500U);
 
+  // cppcheck-suppress unreadVariable ; false positive: `configure` reads it through `sensor`.
   fake.failConfigure = true;
   EXPECT_FALSE(sensor.configure({}));
   EXPECT_EQ(sensor.limits().exposureMaxUs, 66000U);

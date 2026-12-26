@@ -200,7 +200,9 @@ TEST_F(CaptureServerTest, EphemeralPortIsReported)
 
 TEST_F(CaptureServerTest, PortsAreTheDefaults)
 {
+  // cppcheck-suppress knownConditionTrueFalse ; the test pins the constant.
   EXPECT_EQ(runtime::CAPTURE_PORT, 8006);
+  // cppcheck-suppress knownConditionTrueFalse ; the test pins the constant.
   EXPECT_EQ(runtime::LIVE_VIEW_PORT, 8005);
 }
 

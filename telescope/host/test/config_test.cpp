@@ -311,6 +311,7 @@ TEST(Config, MinLevelMapsToTheCoreLevelsAndNeedsAReboot)
   core::Config_t next{test::validConfig()};
   next.logForwarder.minLevel = starfinder_LogLevel_LOG_LEVEL_DEBUG;
   EXPECT_TRUE(core::needsReboot(test::validConfig(), next));
+  // cppcheck-suppress ignoredReturnValue ; false positive: it initializes `wire`.
   const starfinder_Config wire{core::toWire(next)};
   EXPECT_TRUE(wire.has_log_forwarder);
   EXPECT_TRUE(wire.log_forwarder.has_min_level);

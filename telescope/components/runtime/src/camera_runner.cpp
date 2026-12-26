@@ -66,9 +66,9 @@ core::CameraSnapshot_t CameraRunner::snapshot() const
 
 void CameraRunner::refresh()
 {
-  const auto snapshot{m_service.snapshot()};
+  const auto latest{m_service.snapshot()};
   const std::scoped_lock lock{m_snapshotMutex};
-  m_snapshot = snapshot;
+  m_snapshot = latest;
 }
 
 } // namespace runtime

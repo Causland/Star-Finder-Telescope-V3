@@ -461,9 +461,9 @@ esp_err_t ArducamOv2640::writeMode(core::Resolution resolution)
                       "enable DSP");
   vTaskDelay(pdMS_TO_TICKS(MODE_DELAY_MS));
   ESP_RETURN_ON_ERROR(writeTable(ov2640::JPEG), TAG, "JPEG registers");
-  ESP_RETURN_ON_ERROR(
-      writeSensor(ov2640::BANK_DSP, ov2640::QS, uxga ? ov2640::UXGA_QUALITY : ov2640::VGA_QUALITY),
-      TAG, "QS");
+  // cppcheck-suppress duplicateExpressionTernary ; set per mode, and equal only for now.
+  const uint8_t quality{uxga ? ov2640::UXGA_QUALITY : ov2640::VGA_QUALITY};
+  ESP_RETURN_ON_ERROR(writeSensor(ov2640::BANK_DSP, ov2640::QS, quality), TAG, "QS");
   m_mode = resolution;
   // The manual exposure is in lines, which differ per mode.
   ESP_RETURN_ON_ERROR(writeExposure(), TAG, "exposure");

@@ -22,6 +22,8 @@ constexpr std::size_t MAX_UDP_PAYLOAD = 1472;
 using Datagram = std::array<uint8_t, 2048>;
 
 /// Encode `data` as chunk `index` of a frame; returns the encoded length (0 on failure).
+// `encode` writes to `out` through a span, which cppcheck does not see.
+// cppcheck-suppress-begin constParameterReference
 std::size_t encodeChunk(const core::LiveViewChunker& chunker, std::span<const std::byte> data,
                         uint32_t index, Datagram& out)
 {
@@ -32,6 +34,7 @@ std::size_t encodeChunk(const core::LiveViewChunker& chunker, std::span<const st
   }
   return written;
 }
+// cppcheck-suppress-end constParameterReference
 
 } // namespace
 

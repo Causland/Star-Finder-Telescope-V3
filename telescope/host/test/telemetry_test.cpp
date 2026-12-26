@@ -43,8 +43,9 @@ protected:
   }
 
   core::Telemetry m_telemetry{"v1", 10.0F}; ///< Under test.
-  core::CameraSnapshot_t m_camera;          ///< The camera service's snapshot.
-  core::ControlSnapshot_t m_control;        ///< The control loop's snapshot.
+  // cppcheck-suppress unusedStructMember ; false positive: `assemble` reads it.
+  core::CameraSnapshot_t m_camera;   ///< The camera service's snapshot.
+  core::ControlSnapshot_t m_control; ///< The control loop's snapshot.
   // cppcheck-suppress unusedStructMember ; false positive: `assemble` reads it.
   core::LinkSnapshot_t m_link; ///< The link's snapshot.
   // cppcheck-suppress unusedStructMember ; false positive: `assemble` reads it.

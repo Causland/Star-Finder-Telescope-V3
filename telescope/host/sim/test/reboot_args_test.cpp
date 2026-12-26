@@ -5,6 +5,8 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -17,10 +19,12 @@ std::vector<char*> argvOf(std::vector<std::string>& args)
 {
   std::vector<char*> argv;
   argv.reserve(args.size());
-  for (std::string& arg : args)
+  // cppcheck-suppress constParameterReference ; false positive: `data` must give a mutable pointer.
+  const auto characters = [](std::string& arg)
   {
-    argv.push_back(arg.data());
-  }
+    return arg.data();
+  };
+  std::ranges::transform(args, std::back_inserter(argv), characters);
   return argv;
 }
 

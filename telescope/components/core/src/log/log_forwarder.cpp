@@ -85,6 +85,7 @@ uint32_t LogForwarder::dropped() const
   return m_queueDrops + m_sourceLoss.count() + m_eventLoss.count();
 }
 
+// cppcheck-suppress unusedFunction ; used by the host tests, so unused in the firmware build.
 std::size_t LogForwarder::depth() const
 {
   return m_count;

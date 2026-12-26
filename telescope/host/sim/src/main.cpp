@@ -33,6 +33,7 @@
 
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <charconv>
 #include <csignal>
@@ -40,6 +41,7 @@
 #include <cstdio>
 #include <cstring>
 #include <expected>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <span>
@@ -308,10 +310,12 @@ int reboot(std::span<char* const> argv, uint16_t commandPort, uint16_t otaPort,
   std::vector<std::string> args{sim::rebootArgs(argv, commandPort, otaPort, capturePort)};
   std::vector<char*> pointers;
   pointers.reserve(args.size() + 1);
-  for (std::string& arg : args)
+  // cppcheck-suppress constParameterReference ; false positive: `data` must give a mutable pointer.
+  const auto characters = [](std::string& arg)
   {
-    pointers.push_back(arg.data());
-  }
+    return arg.data();
+  };
+  std::ranges::transform(args, std::back_inserter(pointers), characters);
   pointers.push_back(nullptr);
   execv("/proc/self/exe", pointers.data());
   (void)std::fprintf(stderr, "cannot reboot: %s\n", std::strerror(errno));

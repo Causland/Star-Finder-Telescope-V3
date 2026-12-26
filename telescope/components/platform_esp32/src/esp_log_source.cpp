@@ -75,6 +75,7 @@ int EspLogSource::hook(const char* format, va_list args)
     inHook = false;
   }
   const vprintf_like_t previous{previousHook.load()};
+  // cppcheck-suppress legacyUninitvar ; false positive: `load` initializes it.
   return previous != nullptr ? previous(format, args) : std::vprintf(format, args);
 }
 

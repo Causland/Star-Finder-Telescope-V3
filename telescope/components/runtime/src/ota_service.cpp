@@ -107,14 +107,14 @@ bool OtaService::rebootRequested() const
 
 void OtaService::refresh()
 {
-  const auto snapshot{m_session.snapshot()};
-  if (snapshot.state == core::OtaState::FAILED && !m_failureNoted)
+  const auto latest{m_session.snapshot()};
+  if (latest.state == core::OtaState::FAILED && !m_failureNoted)
   {
     m_failureNoted = true;
     m_failureUnreported = true;
   }
   const std::scoped_lock lock{m_snapshotMutex};
-  m_snapshot = snapshot;
+  m_snapshot = latest;
 }
 
 } // namespace runtime

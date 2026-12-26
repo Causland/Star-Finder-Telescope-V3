@@ -40,6 +40,7 @@ Dims_t dimsOf(core::Resolution res)
 }
 
 /// stb callback: append the encoded bytes to a vector.
+// cppcheck-suppress constParameterCallback ; the signature stb's callback requires.
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): the signature stb's callback requires.
 void appendBytes(void* context, void* data, int size)
 {
