@@ -228,7 +228,8 @@ snapshot and page state in, intents out.
   `OtaBeginReply` and shows progress (sending, rebooting, done). It ends `Done` when the telescope reconnects after its reboot confirmed, booted pending
   verification (`booted_pending_verify`) and running the image's version; `RolledBack`
   when it confirmed an image that was not pending or another version; or the failure the
-  telescope reports (`last_ota_failure`, e.g. hash mismatch) once back in Hold. The page
+  telescope reports (`last_ota_failure`, e.g. hash mismatch, or a dropped command link)
+  once back in Hold, also after a reconnect. The page
   shows what is running and whether it is confirmed. The path is remembered between runs.
 - **Config**: the page edits every telescope parameter. The field table
   (`ground_core::config_fields`) has one row per leaf of `Config`: dotted proto path, type, unit

@@ -2,7 +2,7 @@
 //! update, streams the image over the OTA connection, and watches the session for the
 //! outcome (a reboot that comes back confirmed, or a failure reported in telemetry).
 
-use crate::session::{Session, SessionError};
+use crate::session::{LinkState, Session, SessionError};
 use sha2::{Digest, Sha256};
 use starfinder_proto::{Mode, OtaBegin, OtaFailure, RejectReason, request, response};
 use std::net::SocketAddr;
@@ -219,7 +219,7 @@ async fn run(
         return Err(OtaError::NotInHold);
     }
     let total = image.bytes.len();
-    let reconnects = session.state().borrow().reconnects;
+    let clock_resets = session.state().borrow().clock_resets;
     let response = session
         .request(request::Command::OtaBegin(OtaBegin {
             size_bytes: u32::try_from(total)
@@ -267,7 +267,7 @@ async fn run(
         let outcome = wait_outcome(
             session,
             image,
-            reconnects,
+            clock_resets,
             accepted_at_us,
             Instant::now() + FAILURE_REASON_GRACE,
         )
@@ -281,7 +281,7 @@ async fn run(
     wait_outcome(
         session,
         image,
-        reconnects,
+        clock_resets,
         accepted_at_us,
         Instant::now() + OTA_OUTCOME_TIMEOUT,
     )
@@ -289,13 +289,14 @@ async fn run(
 }
 
 /// Waits for a reboot that comes back confirmed (judged by [`outcome_after_reboot`]), or a
-/// failure shown by telemetry in Hold without a reconnect. Telemetry stamped before the
-/// telescope took `OtaBegin` is ignored on the failure path, so an earlier update's
-/// failure does not count.
+/// failure shown by telemetry in Hold without a reboot, also after a reconnect: a dropped
+/// command link fails the update. `clock_resets` is the session's count of telescope reboots
+/// from before the update. Telemetry stamped before the telescope took `OtaBegin` is ignored
+/// on the failure path, so an earlier update's failure does not count.
 async fn wait_outcome(
     session: &Session,
     image: &FirmwareImage,
-    reconnects: u32,
+    clock_resets: u32,
     accepted_at_us: u64,
     deadline: Instant,
 ) -> Result<String, OtaError> {
@@ -303,12 +304,12 @@ async fn wait_outcome(
     loop {
         {
             let state = state.borrow_and_update();
+            // Counted during the redial; `hello` is the new boot's once the link is up.
+            let rebooted = state.clock_resets > clock_resets && state.link == LinkState::Connected;
             if let Some(telemetry) = state.telemetry.as_ref().map(|t| &t.message) {
                 let system = telemetry.system.as_ref();
-                if state.reconnects > reconnects {
-                    if state.last_reconnect.is_some_and(|r| r.rebooted)
-                        && let Some(system) = system.filter(|s| s.ota_confirmed)
-                    {
+                if rebooted {
+                    if let Some(system) = system.filter(|s| s.ota_confirmed) {
                         return outcome_after_reboot(
                             &state.hello.firmware_version,
                             system.booted_pending_verify,
@@ -414,7 +415,7 @@ mod tests {
     }
 
     /// Runs `wait_outcome` for `image` on its own task, as `run` does after the last byte,
-    /// with the update accepted at `accepted_at_us` and no reconnect before it.
+    /// with the update accepted at `accepted_at_us` and no reboot before it.
     fn spawn_wait(
         session: &Session,
         image: FirmwareImage,
@@ -550,5 +551,57 @@ mod tests {
             .unwrap_err();
         assert!(matches!(error, OtaError::NotInHold), "{error:?}");
         fake.expect_no_command(Duration::from_millis(100)).await;
+    }
+
+    #[tokio::test]
+    async fn a_failure_after_a_reconnect_without_a_reboot_is_the_telescopes_reason() {
+        // A dropped command link fails the update on the telescope, which stays up.
+        let (session, mut fake, listener) = connected_with_listener().await;
+        fake.clock_us = 5_000_000;
+        let image = parse(synthetic_image(FIRMWARE, 4096)).unwrap();
+        let wait = spawn_wait(&session, image, 5_000_000, Duration::from_secs(4));
+        drop(fake);
+        let (_fake, _) = timeout(
+            Duration::from_secs(2),
+            accept_fake_at(&listener, 1, 8_000_000),
+        )
+        .await
+        .expect("no redial");
+        let state = wait_state(&session, Duration::from_secs(2), |s| s.reconnects == 1).await;
+        assert!(!state.last_reconnect.unwrap().rebooted);
+        send_telemetry(&session, hold_with(9_000_000, failed(OtaFailure::Link))).await;
+        let error = wait.await.unwrap().unwrap_err();
+        assert!(
+            matches!(error, OtaError::Telescope(OtaFailure::Link)),
+            "{error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_drop_after_the_reboot_does_not_hide_the_outcome() {
+        let (session, fake, listener) = connected_with_listener().await;
+        let image = parse(synthetic_image(FIRMWARE, 4096)).unwrap();
+        let wait = spawn_wait(&session, image, 0, Duration::from_secs(5));
+        // Rebooted, but not confirmed yet when the link drops again.
+        let pending = SystemState {
+            booted_pending_verify: true,
+            ..Default::default()
+        };
+        let fake = reboot_into(&session, fake, &listener, pending.clone()).await;
+        drop(fake);
+        let (_fake, _) = timeout(
+            Duration::from_secs(2),
+            accept_fake_at(&listener, 1, 3_000_000),
+        )
+        .await
+        .expect("no redial");
+        let state = wait_state(&session, Duration::from_secs(2), |s| s.reconnects == 2).await;
+        assert!(!state.last_reconnect.unwrap().rebooted);
+        let confirmed = SystemState {
+            ota_confirmed: true,
+            ..pending
+        };
+        send_telemetry(&session, hold_with(3_100_000, confirmed)).await;
+        assert_eq!(wait.await.unwrap().unwrap(), FIRMWARE);
     }
 }
