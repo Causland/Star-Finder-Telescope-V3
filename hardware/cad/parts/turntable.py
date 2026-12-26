@@ -19,6 +19,8 @@ RING_SCREWS_R = 76.0
 RING_SCREW = "M3x10"  # M3x12 would touch the bottom of its hole before it clamps
 RING_SCREW_ANGLES = tuple(30 + 60 * i for i in range(6))
 
+SERVO_NUT_DEPTH = 5.6  # short screws, whose ends stay above the track
+
 POST_R = 12.0
 POST_SUNK = 0.6
 CENTER_SHOULDER = PLATE_T - 10.0  # between the two bearings in the turntable
@@ -110,7 +112,7 @@ def _servo_cut(p: Params) -> Shape:
             nut = at(p.servo_axis_offset + x * p.servo_hole_pitch_len / 2 - gears.C_AZ,
                      y * p.servo_hole_pitch_width / 2, PLATE_Z0, "-z")
             for slide in (-0.6, 0.6):
-                cut += nut * Pos(slide, 0, 0) * fasteners.nut_pocket("M3", 3.6)
+                cut += nut * Pos(slide, 0, 0) * fasteners.nut_pocket("M3", SERVO_NUT_DEPTH)
     return cut
 
 
@@ -195,7 +197,7 @@ _SERVO = ("servo_len", "servo_width", "servo_axis_offset", "servo_hole_pitch_len
 register(PrintedPart("turntable", turntable, _LEVELS + _SERVO + (
     "insert_m3_od", "insert_m3_len", "b624_od", "b685_od", "b685_w"),
     {"624": 8, "M4x20": 8, "M4 nut": 8, "685": 2, "M3 insert": 4,
-     "M3x14": 4, "M3 nut": 4, "M3 washer": 4}))
+     "M3x12 socket": 4, "M3 nut": 4, "M3 washer": 4}))
 register(PrintedPart("azimuth_ring", azimuth_ring, _LEVELS + ("insert_m3_od", "insert_m3_len"),
                      {"M3 insert": 6}))
 register(PrintedPart("base", base, _LEVELS + ("pipe_od",),

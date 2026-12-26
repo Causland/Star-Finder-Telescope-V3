@@ -34,6 +34,7 @@ class Detail:
     shape: Shape = field(repr=False)  # around the origin
     washer: str = ""  # fasteners.KIT name of the washer under a screw's head
     way: Vector = Vector(0, 0, 1)  # direction it comes from, in its own frame
+    drop: float = 0  # how far above its place it comes in, before it drops down
 
     @property
     def is_screw(self) -> bool:
@@ -98,8 +99,9 @@ def _screw(item: str, frame: Frame, place: Location, washer: bool = False) -> De
     return Detail(item, frame, place, screw_shape(item, washer), f"{size} washer" if washer else "")
 
 
-def _nut(size: str, frame: Frame, place: Location, way: Vector = Vector(0, 0, 1)) -> Detail:
-    return Detail(f"{size} nut", frame, place, nut_shape(size), way=way)
+def _nut(size: str, frame: Frame, place: Location, way: Vector = Vector(0, 0, 1),
+         drop: float = 0) -> Detail:
+    return Detail(f"{size} nut", frame, place, nut_shape(size), way=way, drop=drop)
 
 
 def _insert(p: Params, frame: Frame, place: Location) -> Detail:
@@ -123,10 +125,10 @@ def _rings(p: Params) -> Named:
                    _screw("M4x25", "rail", at(x, foot, RAIL_Z0, "-z"), washer=True))
             yield (f"{ring} ring nut {name}",
                    _nut("M4", "rail", at(x, foot, RAIL_Z1 + tube_group.FOOT_FLOOR, "+z")))
-        for half, turn in (("upper", 90), ("lower", -90)):
+        for half, turn, way in (("upper", 90, 1), ("lower", -90, -1)):
             yield (f"{ring} liner {half}",
                    Detail("tube_liner", "rail", Pos(x, 0, 0) * Rot(turn, 0, 0) * Rot(0, 90, 0),
-                          tube_group.tube_liner(p)))
+                          tube_group.tube_liner(p), way=Vector(0, way, 0)))
 
 
 def _focus(p: Params) -> Named:
@@ -172,10 +174,11 @@ def _cradle(p: Params) -> Named:
         outside = gears.SECTOR_Y - gears.WIDTH + 3.4
         yield f"sector screw {i}", _screw("M3x10", "cradle", at(x, outside, z, "-y"))
         yield f"sector insert {i}", _insert(p, "cradle", at(x, -CHEEK_Y1, z, "-y"))
-    for name, x in (("rear", CRADLE_X0 + 9), ("front", CRADLE_X1 - 9)):
+    for name, x, end in (("rear", CRADLE_X0 + 9, -1), ("front", CRADLE_X1 - 9, 1)):
         yield f"rail clamp screw {name}", _screw("M4x10", "cradle", at(x, 0, RAIL_Z0 - 10, "-z"))
         yield (f"rail clamp nut {name}",
-               _nut("M4", "cradle", at(x, 0, RAIL_Z0 - FIT_SLIDE / 2 - 3.5, "+z")))
+               _nut("M4", "cradle", at(x, 0, RAIL_Z0 - FIT_SLIDE / 2 - 3.5, "+z"),
+                    way=Vector(end, 0, 0), drop=4))
     x, z = fork.polar(*tube_group.STOP_PIN)
     yield "stop pin", _screw("M5x20", "cradle",
                              at(x, -CHEEK_Y0 - tube_group.HEAD_DEPTH, z, "+y"))
@@ -189,9 +192,10 @@ def _arms(p: Params) -> Named:
     last = ARM_Y0 + fork.BEARING_STACK
     for name, side in SIDES:
         out = _outward(side)
-        for spot, y in (("inner", ARM_Y0 + p.b685_w / 2), ("outer", last - p.b685_w / 2)):
+        for spot, y, way in (("inner", ARM_Y0 + p.b685_w / 2, _outward(-side)),
+                             ("outer", last - p.b685_w / 2, out)):
             yield (f"axle bearing {name} {spot}",
-                   Detail("685", "turntable", axle * at(0, side * y, 0, out), bearing))
+                   Detail("685", "turntable", axle * at(0, side * y, 0, way), bearing))
         for spot, y in (("inner", ARM_Y0 + p.b685_w), ("outer", last)):
             yield (f"axle bearing spacer {name} {spot}",
                    Detail("bearing_spacer", "cradle",
@@ -255,9 +259,9 @@ def _turntable(p: Params) -> Named:
         x = p.servo_axis_offset + a * p.servo_hole_pitch_len / 2 - gears.C_AZ
         y = b * p.servo_hole_pitch_width / 2
         yield (f"azimuth servo screw {i}",
-               _screw("M3x14", "turntable", at(x, y, PLATE_TOP + p.servo_flange_t, "+z"),
+               _screw("M3x12 socket", "turntable", at(x, y, PLATE_TOP + p.servo_flange_t, "+z"),
                       washer=True))
-        yield f"azimuth servo nut {i}", _nut("M3", "turntable", at(x, y, PLATE_Z0 + 3.6, "-z"))
+        yield f"azimuth servo nut {i}", _nut("M3", "turntable", at(x, y, PLATE_Z0 + turntable.SERVO_NUT_DEPTH, "-z"))
     bearing, spacer = vendor.bearing(p, "685"), turntable.center_spacer(p)
     yield "center bearing top", Detail("685", "turntable",
                                        at(0, 0, PLATE_TOP - p.b685_w / 2, "+z"), bearing)
