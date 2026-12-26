@@ -1,12 +1,14 @@
 //! Pointing: the models that turn a sky target into mount axis angles.
 
 pub mod declination;
+pub mod landing;
 pub mod model;
 pub mod orient;
 pub mod plan;
 pub mod sky_path;
 
 pub use declination::declination_deg;
+pub use landing::{Landing, MAX_GEAR_PLAY_DEG};
 pub use orient::{OrientConfig, OrientPhase, Oriented, orient};
 pub use plan::{
     AxisCaps, ELEVATION_MARGIN_DEG, FIRMWARE_DEFAULT_LIMITS, MAX_ELEVATION_DEG, PLAN_WINDOW,
