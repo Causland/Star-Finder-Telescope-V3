@@ -39,9 +39,12 @@ def _adds(*items: str | tuple[str, Direction]) -> tuple[Add, ...]:
 
 
 STEPS = (
-    Step("base", "Base on the stand", _adds(
-        "azimuth_ring", "gear ring insert *", ("base", BOTTOM), "gear ring screw *", "center nut",
-        ("stand pipe", BOTTOM), "collar nut *", "collar screw *", ("center_post", TOP))),
+    Step("base", "Base and gear ring", _adds(
+        "azimuth_ring", "gear ring insert *", ("base", BOTTOM), "gear ring screw *",
+        "center nut")),
+    Step("stand", "Base on the stand", _adds(
+        ("stand pipe", BOTTOM), "collar nut *", "collar screw *", ("center_post", TOP)),
+        onto="base"),
     Step("turntable", "Turntable", _adds(
         "turntable", "tray insert *", ("rollers", BOTTOM), "roller nut *", "roller screw *",
         "center bearing bottom", "center spacer inner", "center bearing top",
@@ -71,7 +74,7 @@ STEPS = (
     Step("fork on turntable", "Fork on the turntable", _adds(
         "foot nut *", ("@turntable", BOTTOM), "foot screw *"), onto="fork"),
     Step("on the base", "Turntable on the base", _adds(
-        ("@base", BOTTOM), "center spacer top", "center screw"), onto="fork on turntable", el=80),
+        ("@stand", BOTTOM), "center spacer top", "center screw"), onto="fork on turntable", el=80),
     Step("tray", "Electronics tray", _adds(("tray", FRONT), "tray screw *"),
          onto="on the base", el=80),
     Step("imu", "Compass and level sensor", _adds(
@@ -102,14 +105,14 @@ class Piece:
 
 
 @cache
-def pieces(p: Params, el: float = 0) -> dict[str, tuple[Shape, Detail | None]]:
+def pieces(p: Params, el: float = 0, detail: bool = False) -> dict[str, tuple[Shape, Detail | None]]:
     """Every part and detail, in the mount frame. The telescope is one piece."""
     where = frames(el=el)
-    found = {name: (part.shape, None) for name, part in build(p, el=el).items()}
+    found = {name: (part.shape, None) for name, part in build(p, el=el, detail=detail).items()}
     scope = [found.pop(name)[0] for name in sorted(TELESCOPE)]
     found["telescope"] = (scope[0] + scope[1:], None)
-    return found | {name: (where[detail.frame] * detail.place * detail.shape, detail)
-                    for name, detail in details(p).items()}
+    return found | {name: (where[small.frame] * small.place * small.shape, small)
+                    for name, small in details(p).items()}
 
 
 def frame_of(name: str, p: Params) -> str:
@@ -139,15 +142,15 @@ def built(p: Params, key: str) -> list[str]:
     return before + [name for add in step.adds for name in names(p, add.what)]
 
 
-def sequence(p: Params, key: str) -> Iterator[tuple[list[str], list[Piece]]]:
+def sequence(p: Params, key: str, detail: bool = False) -> Iterator[tuple[list[str], list[Piece]]]:
     """What is there already, and what goes on next, for each `Add` of a step."""
     step = BY_KEY[key]
     there = built(p, step.onto) if step.onto else []
     for add in step.adds:
         new = []
         for name in names(p, add.what):
-            shape, detail = pieces(p, step.el)[name]
-            loose = detail if add.side is None else None  # not when it moves with other parts
+            shape, small = pieces(p, step.el, detail)[name]
+            loose = small if add.side is None else None  # not when it moves with other parts
             new.append(Piece(name, shape, _way(p, name, add, step.el), loose))
         yield there, new
         there = there + [piece.name for piece in new]

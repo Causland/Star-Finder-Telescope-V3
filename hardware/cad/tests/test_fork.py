@@ -3,7 +3,6 @@ import math
 import pytest
 from build123d import Cylinder, GeomType, Pos, Rot
 
-import fasteners as f
 import gears
 from assembly import build, overlaps
 from params import (ARM_Y0, CHEEK_Y0, STOP_HIGH, STOP_LOW, SWITCH_HIGH,

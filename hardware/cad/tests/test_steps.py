@@ -5,7 +5,7 @@ from build123d import Cylinder, Pos, Vector
 
 import fasteners
 import steps
-from assembly import box_gap, build
+from assembly import box_gap
 from details import details
 from shapes import UP
 from steps import STEPS
@@ -83,7 +83,18 @@ def test_the_steps_use_every_piece_once(p):
 # Screws that are turned again on the finished mount, to adjust it.
 ADJUSTED = ("azimuth servo screw *", "elevation servo screw *", "center screw", "axle screw *",
             "rail clamp screw *", "friction screw", "collar screw *", "focus servo screw *",
-            "focus switch * screw *", "* cap screw *")
+            "focus switch * screw *", "* cap screw *", "front ring screw *")
+
+
+def test_the_stop_screw_can_be_reached_past_the_left_arm(p):
+    """Once the telescope is off, through the hole in the cradle's left side."""
+    stop = details(p)["stop pin"]
+    radius, length = SCREWDRIVER
+    head = fasteners.HEAD["M5"][1]
+    driver = stop.place * Pos(0, 0, head + 0.05) * Cylinder(radius, length, align=UP)
+    there = steps.built(p, "tray")
+    path = steps.frames()["cradle"] * driver
+    assert [name for name in there if shared(path, steps.pieces(p)[name][0]) > 0.5] == []
 
 
 @pytest.mark.parametrize("pattern", ADJUSTED)

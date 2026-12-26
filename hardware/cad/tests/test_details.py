@@ -4,7 +4,7 @@ from collections import Counter
 from itertools import combinations
 
 import pytest
-from build123d import Cylinder, Pos, Rot
+from build123d import Cylinder
 
 import details as d
 import export

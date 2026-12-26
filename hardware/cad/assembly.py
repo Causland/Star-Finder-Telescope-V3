@@ -5,15 +5,15 @@ from functools import cache
 from itertools import combinations, product
 from typing import Literal
 
-from build123d import BoundBox, Box, Cylinder, Location, Pos, Rot, Shape, Vector
+from build123d import BoundBox, Box, Location, Pos, Rot, Shape, Vector
 
 import gears
 import vendor
 from details import details, frames
-from params import (AXLE_Z, CHEEK_Y0, EL_CONTACT, IMU_TOP, IMU_X, PLATE_TOP, SETBACK, Params,
+from params import (AXLE_Z, EL_CONTACT, IMU_TOP, IMU_X, PLATE_TOP, SETBACK, Params,
                     tube_ends)
 from parts import fork, tray, tube_group, turntable
-from shapes import DOWN, at, span
+from shapes import span
 
 Group = Literal["tube", "turntable", "fixed"]
 
