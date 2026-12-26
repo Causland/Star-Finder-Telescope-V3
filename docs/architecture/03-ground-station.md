@@ -45,8 +45,8 @@ Concurrency: a `tokio` runtime inside `ground-core` handles networking and
 background work; the UI thread reads state snapshots and sends commands over
 channels. (Builder's call on exact mechanism.)
 
-**Built so far** (see [`ground/README.md`](../../ground/README.md)): the `proto` crate and
-the first slice of `ground-core`, tested against `telescope-sim`:
+**Built so far** (see [`ground/README.md`](../../ground/README.md)): the `proto` and
+`ephemeris` crates, `ground-core` and `ground-ui`, tested against `telescope-sim`:
 
 - **Session**: `Session::connect` binds the telemetry socket, connects over TCP and
   exchanges `Hello` (protocol version must be 1). Commands from any number of clones go
@@ -380,21 +380,8 @@ If Skyfield returns (D3), the app would also ship a self-contained Python runtim
 pinned `skyfield` and `numpy` and its data files, set up never to download; embedding
 Python is then the fiddliest part of packaging.
 
-## UI (outline)
+## UI
 
-Panels, not final layout:
-
-- **Connection / status**: link state, mode, faults, firmware version, clock sync
-  quality.
-- **Target**: pick object, go-to / track / stop, current target az/el vs. actual.
-- **Manual**: az/el jog and go-to.
-- **Focus**: jog, go-to position, limit indicators.
-- **Camera**: live view, capture, sensor settings, saved captures.
-- **Telemetry**: plots (axis angles, setpoints, errors), GPS fix, IMU (first slice built:
-  see above).
-- **Config**: view and edit telescope parameters (e.g. PID gains while watching the
-  telemetry plots), push live, save on the telescope (unsaved changes shown),
-  save/load to file.
-- **Logs**, **Firmware update**.
-
-Detailed UI design happens when the ground station is built.
+One window with a header on every page and a tab bar of eight pages: Overview, Pointing, Motion,
+Camera, Telemetry, Config, Firmware and Log. Each is described under **Ground UI** in
+[Modules in `ground-core`](#modules-in-ground-core).

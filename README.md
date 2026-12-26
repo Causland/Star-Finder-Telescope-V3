@@ -21,7 +21,7 @@ page. OTA is built: the Firmware page streams an image to the telescope, which a
 confirms it after the reboot, or rolls back (tested against the simulator; the ESP32 side is not
 tried on hardware yet). The camera is built: the Camera page shows live view, sets exposure and
 gain, and saves full-resolution photos to a folder (tested against the simulator; the ESP32
-driver is not tried on hardware yet). The ground station has its first slice: a
+driver is not tried on hardware yet). The ground station is a
 `ground-core` session (link, time sync, telemetry, manual moves) tested against the
 simulator, and an egui app on top of it (jogs, go-to, test tracks, telemetry and log
 pages) that can start the simulator itself. It also does Orient, Sync, and go-to and

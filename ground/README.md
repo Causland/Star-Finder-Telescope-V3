@@ -1,14 +1,15 @@
 # Ground station
 
 The laptop side of Star Finder: a Cargo workspace in Rust. See
-[03 — Ground Station](../docs/architecture/03-ground-station.md) for the design.
+[03 — Ground Station](../docs/architecture/03-ground-station.md) for the design and the
+[Rust style guide](../docs/rust-style-guide.md) for the conventions.
 
 | Crate | Contents |
 | --- | --- |
 | [`proto/`](proto/) | `starfinder-proto`: Rust types generated from [`../proto`](../proto) at build time |
-| [`ephemeris/`](ephemeris/) | Apparent az/el of the Moon and the bright planets, pure Rust (Meeus series), within 1′ of Skyfield over 2000–2100 |
-| [`ground-core/`](ground-core/) | The session with the telescope: command link, idle pings, time sync, telemetry; `Session::track` follows a path with a rolling trajectory; `pointing`: Orient, the IMU mount model, sky paths, plan checks and the sync |
-| [`ground-ui/`](ground-ui/) | `ground-ui`: the egui app (Overview, Pointing, Motion, Telemetry, Log) over a controller that owns the session |
+| [`ephemeris/`](ephemeris/) | Apparent az/el of the Moon, the bright planets (Meeus series) and the named stars, pure Rust, within 1′ of Skyfield over 2000–2100 |
+| [`ground-core/`](ground-core/) | The session with the telescope: command link, idle pings, time sync, telemetry; `Session::track` follows a path with a rolling trajectory; `pointing`: Orient, the IMU mount model, sky paths, plan checks and the sync; `camera`, `focus`, `ota` (firmware updates), and the config field table and files |
+| [`ground-ui/`](ground-ui/) | `ground-ui`: the egui app (Overview, Pointing, Motion, Camera, Telemetry, Config, Firmware, Log) over a controller that owns the session |
 
 ## Prerequisites
 
@@ -65,9 +66,11 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-`cargo test` includes `ground-core/tests/sim.rs`, `ground-core/tests/tracker_sim.rs`,
-`ground-core/tests/pointing_sim.rs` and `ground-ui/tests/controller_sim.rs`, which start
-`telescope-sim` for each test. `pointing_sim.rs` runs a geared scenario (gear ratio 6:1
+`cargo test` includes the end-to-end tests, which start `telescope-sim` for each test:
+`sim.rs`, `camera_sim.rs`, `ota_sim.rs`, `tracker_sim.rs` and `pointing_sim.rs` in
+`ground-core/tests/`, and `ground-ui/tests/controller_sim.rs`. To test `ground-core` alone, turn
+on its test helpers: `cargo test -p ground-core --features test-support`.
+`pointing_sim.rs` runs a geared scenario (gear ratio 6:1
 on az and el, an assumption until the gear train is built; a 0.4° hold band; a tilted
 base) and checks Orient, go-to, sync and tracking against the simulator's truth; it takes
 a few minutes. The simulator is found at
