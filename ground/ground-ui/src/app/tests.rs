@@ -169,7 +169,8 @@ fn plots_draw_series_with_gaps() {
         [-0.5, 1.4],
         [0.0, 1.5],
     ];
-    for axis in [&mut snapshot.series.az, &mut snapshot.series.el] {
+    let series = Arc::make_mut(&mut snapshot.series);
+    for axis in [&mut series.az, &mut series.el] {
         axis.path = with_gap.clone();
         axis.setpoint = with_gap.clone();
         axis.measured = with_gap.clone();

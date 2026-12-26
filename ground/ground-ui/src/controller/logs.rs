@@ -2,12 +2,13 @@
 //! them, and saving them to a file.
 
 use super::{Arrived, Controller, LogEntry, LogKind};
+use crate::times::{iso8601, stamped_name};
 use ground_core::session::ReceivedLogLine;
 use std::ffi::OsString;
 use std::ops::Deref;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 /// The level of a telescope log line, from the ESP-IDF prefix.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,45 +108,6 @@ pub fn log_file_line(entry: &LogEntry) -> String {
         LogKind::Telescope { level } => ("telescope", level.letter().to_string()),
     };
     format!("{} {source} {kind} {}", iso8601(entry.at), entry.text)
-}
-
-/// `(year, month, day, hour, minute, second, millisecond)` in UTC.
-pub(super) fn utc(at: SystemTime) -> (i64, u32, u32, u32, u32, u32, u32) {
-    let since = at.duration_since(UNIX_EPOCH).unwrap_or_default();
-    let secs = since.as_secs() as i64;
-    let days = secs.div_euclid(86_400);
-    let rest = secs.rem_euclid(86_400) as u32;
-    // Days to a civil date (Howard Hinnant's algorithm).
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let day_of_era = z.rem_euclid(146_097);
-    let year_of_era =
-        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let mp = (5 * day_of_year + 2) / 153;
-    let day = (day_of_year - (153 * mp + 2) / 5 + 1) as u32;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    let year = year_of_era + era * 400 + i64::from(month <= 2);
-    (
-        year,
-        month,
-        day,
-        rest / 3600,
-        rest / 60 % 60,
-        rest % 60,
-        since.subsec_millis(),
-    )
-}
-
-pub(super) fn iso8601(at: SystemTime) -> String {
-    let (y, mo, d, h, mi, s, ms) = utc(at);
-    format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}.{ms:03}Z")
-}
-
-/// `{prefix}-YYYYMMDD-HHMMSS`
-pub(super) fn stamped_name(prefix: &str, at: SystemTime) -> String {
-    let (y, mo, d, h, mi, s, _) = utc(at);
-    format!("{prefix}-{y:04}{mo:02}{d:02}-{h:02}{mi:02}{s:02}")
 }
 
 /// `log-YYYYMMDD-HHMMSS.txt`

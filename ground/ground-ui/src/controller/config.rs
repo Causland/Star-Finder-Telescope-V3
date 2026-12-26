@@ -3,8 +3,8 @@
 //! saved, or reset to the defaults. One request runs at a time, in the background, and
 //! reports on `config_events`, tagged with the session it was sent on.
 
-use super::logs::{iso8601, stamped_name};
 use super::{Controller, LogKind};
+use crate::times::{iso8601, stamped_name};
 use ground_core::config_fields::{Kind, Value, field, partial_config};
 use ground_core::config_file;
 use ground_core::session::{Session, SessionError};

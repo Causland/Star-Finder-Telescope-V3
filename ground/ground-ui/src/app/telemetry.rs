@@ -1,8 +1,10 @@
 //! The Telemetry/System page, read-only: every field of the latest telemetry and the
 //! session's counters. Values are dimmed, and "—", when the link is not live.
 
+use super::widgets::{limits_text, yes_no};
 use super::{fault_text, live, mode_name, value};
 use crate::controller::Snapshot;
+use crate::times::date_time;
 use eframe::egui::{self, RichText};
 use starfinder_proto::system_state::ConfigSource;
 use starfinder_proto::{AxisState, CameraState, LinkStats, SystemState, Vec3, camera_state};
@@ -90,7 +92,7 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot) {
                 row("GPS latitude", field(&|g| format!("{:.5}°", g.lat_deg)));
                 row("GPS longitude", field(&|g| format!("{:.5}°", g.lon_deg)));
                 row("GPS altitude", field(&|g| format!("{:.1} m", g.alt_m)));
-                row("GPS UTC", field(&|g| utc_text(g.utc_unix_ms)));
+                row("GPS UTC", field(&|g| date_time(g.utc_unix_ms)));
                 row(
                     "GPS fix age",
                     field(&|g| format!("{:.1} s", g.age_us as f64 / 1e6)),
@@ -238,17 +240,8 @@ fn axis_rows(row: Row<'_>, name: &str, axis: Option<&AxisState>) {
     );
     row(
         &format!("{name} limits"),
-        axis.map_or_else(dash, |a| match (a.limit_low, a.limit_high) {
-            (false, false) => "clear".into(),
-            (true, false) => "LOW".into(),
-            (false, true) => "HIGH".into(),
-            (true, true) => "LOW + HIGH".into(),
-        }),
+        axis.map_or_else(dash, limits_text),
     );
-}
-
-fn yes_no(b: bool) -> String {
-    if b { "yes" } else { "no" }.into()
 }
 
 fn vec3(v: &Vec3) -> String {
@@ -259,29 +252,6 @@ fn vec3(v: &Vec3) -> String {
 fn uptime_text(us: u64) -> String {
     let secs = us / 1_000_000;
     format!("{}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60)
-}
-
-/// A UTC time of day and date from Unix milliseconds.
-fn utc_text(unix_ms: i64) -> String {
-    let secs = unix_ms.div_euclid(1000);
-    let days = secs.div_euclid(86_400);
-    let rem = secs.rem_euclid(86_400);
-    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    format!(
-        "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02}",
-        rem / 3600,
-        rem / 60 % 60,
-        rem % 60
-    )
 }
 
 fn camera_state_name(state: camera_state::State) -> &'static str {

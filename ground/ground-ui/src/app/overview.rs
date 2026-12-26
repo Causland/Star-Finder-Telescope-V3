@@ -1,6 +1,7 @@
 //! The Overview page, read-only: telescope status on the left, small az/el plots in the
 //! centre, the track and the recent log on the right.
 
+use super::widgets::{limits_text, yes_no};
 use super::{fault_text, live, log_line, mode_name, plots, track_grid, value};
 use crate::controller::{Intent, Snapshot};
 use eframe::egui::{self, RichText};
@@ -107,17 +108,4 @@ fn angle_text(axis: &AxisState) -> String {
         Some(setpoint) => format!("{:.3}° (set {setpoint:.3}°)", axis.angle_deg),
         None => format!("{:.3}° (no setpoint)", axis.angle_deg),
     }
-}
-
-fn limits_text(axis: &AxisState) -> String {
-    match (axis.limit_low, axis.limit_high) {
-        (false, false) => "clear".into(),
-        (true, false) => "LOW".into(),
-        (false, true) => "HIGH".into(),
-        (true, true) => "LOW + HIGH".into(),
-    }
-}
-
-fn yes_no(b: bool) -> String {
-    if b { "yes" } else { "no" }.into()
 }

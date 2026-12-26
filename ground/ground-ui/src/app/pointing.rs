@@ -3,11 +3,12 @@
 //!
 //! A button the controller would refuse is greyed, and its hover says why.
 
+use super::widgets;
 use crate::controller::{Intent, Motion, OrientationView, Snapshot, TargetRow};
+use crate::times::hour_minute;
 use eframe::egui::{self, Color32, RichText};
 use ground_core::pointing::OrientPhase;
 use ground_core::tracker::TrackPhase;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, star_filter: &mut String) -> Vec<Intent> {
     let mut intents = Vec::new();
@@ -54,7 +55,7 @@ fn orientation(ui: &mut egui::Ui, snapshot: &Snapshot, intents: &mut Vec<Intent>
             bias_residual_ut,
             at,
         } => {
-            ui.label(format!("oriented {} UTC", time_of_day(*at)));
+            ui.label(format!("oriented {} UTC", hour_minute(*at)));
             ui.label(
                 RichText::new(format!(
                     "heading {heading_deg:.1}°  tilt {:.1}° (pitch {pitch_deg:+.1}° roll \
@@ -214,14 +215,12 @@ fn stars(
         });
 }
 
-/// A button, greyed with `blocked` as its hover when that is set.
+/// Draws a button, greyed with `blocked` as its hover when that is set, else with `hover`;
+/// returns whether it was clicked.
 fn button(ui: &mut egui::Ui, text: &str, blocked: Option<String>, hover: &str) -> bool {
-    let response = ui.add_enabled(blocked.is_none(), egui::Button::new(text));
-    let response = match &blocked {
-        Some(reason) => response.on_disabled_hover_text(reason),
-        None => response.on_hover_text(hover),
-    };
-    response.clicked()
+    let response = widgets::button(ui, egui::Button::new(text), blocked.as_deref());
+    // A greyed button shows no enabled hover.
+    response.on_hover_text(hover).clicked()
 }
 
 /// Why `command` may not be sent now, if so.
@@ -274,10 +273,4 @@ pub(super) fn orient_phase_text(phase: &OrientPhase) -> String {
         OrientPhase::Settling => "orienting: settling".into(),
         OrientPhase::Reading => "orienting: quiet reading".into(),
     }
-}
-
-/// HH:MM in UTC.
-pub(super) fn time_of_day(at: SystemTime) -> String {
-    let secs = at.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    format!("{:02}:{:02}", secs / 3600 % 24, secs / 60 % 60)
 }

@@ -14,6 +14,7 @@ pub mod pointing;
 pub mod telemetry;
 #[cfg(test)]
 mod tests;
+mod widgets;
 
 pub use self::camera::CameraPage;
 pub use self::config::ConfigState;
@@ -21,9 +22,11 @@ pub use self::firmware::FirmwareState;
 pub use self::header::HeaderState;
 pub use self::log::LogState;
 pub use self::motion::MotionState;
+use self::widgets::ERROR;
 use crate::controller::{
     ConnectionView, ControllerHandle, Intent, LogEntry, LogKind, Snapshot, TelescopeLevel,
 };
+use crate::times::time_of_day;
 use eframe::egui::{self, Color32, RichText};
 use ground_core::tracker::{TrackEnd, TrackPhase, TrackerStatus};
 use starfinder_proto::{Mode, Telemetry, fault_reason};
@@ -377,7 +380,7 @@ fn log_color(kind: LogKind) -> Color32 {
     match kind {
         LogKind::Info => Color32::GRAY,
         LogKind::Command => Color32::LIGHT_BLUE,
-        LogKind::Rejected => Color32::from_rgb(255, 120, 80),
+        LogKind::Rejected => ERROR,
         // The telescope's errors and warnings read like the app's warnings.
         LogKind::Warning
         | LogKind::Telescope {
@@ -392,22 +395,9 @@ fn log_color(kind: LogKind) -> Color32 {
     }
 }
 
-fn log_time(entry: &LogEntry) -> String {
-    let secs = entry
-        .at
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    format!(
-        "{:02}:{:02}:{:02}",
-        secs / 3600 % 24,
-        secs / 60 % 60,
-        secs % 60
-    )
-}
-
 /// One log line: the wall-clock time of day in UTC, then the text.
 fn log_line(ui: &mut egui::Ui, entry: &LogEntry) {
-    let time = log_time(entry);
+    let time = time_of_day(entry.at);
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(time).monospace().weak());
         ui.label(RichText::new(&entry.text).color(log_color(entry.kind)));

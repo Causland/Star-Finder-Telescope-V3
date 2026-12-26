@@ -1,8 +1,9 @@
 //! The Log page: the app's log and the telescope's lines, newest first, filtered by kind,
 //! with a Save button.
 
-use super::{log_color, log_time};
+use super::log_color;
 use crate::controller::{Intent, LogKind, Snapshot, TelescopeLevel};
+use crate::times::time_of_day;
 use eframe::egui::{self, RichText};
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -111,7 +112,7 @@ fn log_row(ui: &mut egui::Ui, entry: &crate::controller::LogEntry, height: f32) 
     ui.horizontal(|ui| {
         // Exactly the height `show_rows` was told, whatever the content would take.
         ui.set_height(height);
-        ui.label(RichText::new(log_time(entry)).monospace().weak());
+        ui.label(RichText::new(time_of_day(entry.at)).monospace().weak());
         ui.add(
             egui::Label::new(RichText::new(&entry.text).color(log_color(entry.kind))).truncate(),
         )

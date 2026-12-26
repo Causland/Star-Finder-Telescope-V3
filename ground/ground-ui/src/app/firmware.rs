@@ -1,6 +1,7 @@
 //! The Firmware page: pick an image file, check what it is, and send it to the telescope.
 //! Update is enabled only in Hold with an image loaded.
 
+use super::widgets::{ERROR, yes_no};
 use super::{live, value};
 use crate::controller::{ConnectionView, FirmwareView, Intent, Snapshot};
 use eframe::egui::{self, RichText};
@@ -68,7 +69,7 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut FirmwareState) -
             ui.end_row();
             ui.label("OTA confirmed");
             ui.label(value(
-                system.map_or("—", |s| if s.ota_confirmed { "yes" } else { "no" }),
+                system.map_or("—".into(), |s| yes_no(s.ota_confirmed)),
                 live,
             ));
             ui.end_row();
@@ -104,7 +105,7 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut FirmwareState) -
 
 fn image_rows(ui: &mut egui::Ui, firmware: &FirmwareView) {
     if let Some(error) = &firmware.load_error {
-        ui.colored_label(egui::Color32::from_rgb(255, 120, 80), error);
+        ui.colored_label(ERROR, error);
     }
     if let Some(image) = &firmware.image {
         let sha = &image.sha256_hex[..image.sha256_hex.len().min(8)];
@@ -141,10 +142,7 @@ fn progress_rows(ui: &mut egui::Ui, firmware: &FirmwareView) {
             ui.label(format!("Reconnected, running {version}, confirmed"));
         }
         Some(OtaProgress::Failed(error)) => {
-            ui.colored_label(
-                egui::Color32::from_rgb(255, 120, 80),
-                format!("Failed: {}", error_text(error)),
-            );
+            ui.colored_label(ERROR, format!("Failed: {}", error_text(error)));
         }
     }
 }

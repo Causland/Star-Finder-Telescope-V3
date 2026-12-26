@@ -237,7 +237,8 @@ pub struct Snapshot {
     pub stop_unconfirmed: Option<String>,
     pub track: Option<TrackerStatus>,
     pub last_track_end: Option<TrackEnd>,
-    pub series: PlotSeries,
+    /// Shared with the controller: rebuilt only after telemetry or the path changed.
+    pub series: Arc<PlotSeries>,
     pub pointing: PointingView,
     /// Oldest first.
     pub log: LogView,
@@ -435,7 +436,7 @@ struct Controller {
     log_discarded: u64,
     /// `log` as the snapshot shares it; `None` once it changed.
     log_shared: RefCell<Option<Arc<[LogEntry]>>>,
-    series: PlotSeries,
+    series: Arc<PlotSeries>,
     /// The paths followed over the telemetry history, oldest first; kept after a track
     /// ends until they leave the window.
     segments: Vec<series::PathSegment>,
@@ -510,7 +511,7 @@ impl Controller {
             log: VecDeque::new(),
             log_discarded: 0,
             log_shared: RefCell::default(),
-            series: PlotSeries::default(),
+            series: Arc::default(),
             segments: Vec::new(),
             path_values: series::PathValues::default(),
             series_dirty: false,

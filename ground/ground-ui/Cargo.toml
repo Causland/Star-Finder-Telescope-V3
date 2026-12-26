@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+chrono.workspace = true
 eframe.workspace = true
 ephemeris = { path = "../ephemeris" }
 egui_plot.workspace = true

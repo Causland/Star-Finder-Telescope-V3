@@ -1,8 +1,9 @@
 //! The header on every page: addresses and connect, link and telescope state, and Stop.
 
-use super::pointing::{orient_phase_text, time_of_day};
+use super::pointing::orient_phase_text;
 use super::{fault_text, live, mode_name, value};
 use crate::controller::{ConnectionView, FocusDir, Intent, OrientationView, Snapshot, StepSize};
+use crate::times::hour_minute;
 use eframe::egui::{self, Color32, RichText};
 use ground_core::session::{SessionConfig, UdpBind};
 use std::net::SocketAddr;
@@ -184,7 +185,7 @@ fn orientation_label(ui: &mut egui::Ui, snapshot: &Snapshot) {
             ui.label(orient_phase_text(phase));
         }
         OrientationView::Oriented { at, .. } => {
-            ui.label(format!("oriented {} UTC", time_of_day(*at)));
+            ui.label(format!("oriented {} UTC", hour_minute(*at)));
         }
     }
 }

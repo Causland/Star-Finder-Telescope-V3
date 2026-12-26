@@ -1,7 +1,8 @@
 //! The Config page: every telescope parameter in the field table, edited as staged text,
 //! then applied together. Export and Import go through files in the config folder.
 
-use crate::controller::{ConfigOp, ConnectionView, Intent, Snapshot};
+use super::widgets::ERROR;
+use crate::controller::{ConfigOp, ConfigView, ConnectionView, Intent, Snapshot};
 use eframe::egui::{self, Color32, RichText};
 use ground_core::config_fields::{Field, Kind, LOG_LEVELS, Value, field, fields, format, parse};
 use starfinder_proto::system_state::ConfigSource;
@@ -55,32 +56,65 @@ fn sub_group_name(segment: &str) -> &str {
 }
 
 const STAGED_FILL: Color32 = Color32::from_rgb(60, 55, 20);
-const WARN: Color32 = Color32::from_rgb(255, 120, 80);
 
 pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut ConfigState) -> Vec<Intent> {
     let mut intents = Vec::new();
     let view = &snapshot.config;
     let connected = matches!(snapshot.connection, ConnectionView::Connected { .. });
     if view.telescope.is_none() {
-        if view.busy == Some(ConfigOp::Load) {
-            ui.label("loading…");
-        } else if connected {
-            ui.label("the config is not loaded");
-            if let Some(notice) = &view.notice {
-                ui.label(notice);
-            }
-            if ui.button("Reload").clicked() {
-                intents.push(Intent::ConfigReload);
-            }
-        } else {
-            ui.label("not connected");
-        }
+        not_loaded(ui, view, connected, &mut intents);
         return intents;
     }
-    let idle = connected && view.busy.is_none();
+    status(ui, snapshot);
+    groups(ui, snapshot, state, &mut intents);
+    ui.separator();
+    actions(
+        ui,
+        view,
+        state,
+        connected && view.busy.is_none(),
+        &mut intents,
+    );
+    if state.export_open {
+        export(ui, view, state, &mut intents);
+    }
+    if state.import_open {
+        import(ui, view, state, &mut intents);
+    }
+    // Also when the row has the mark: its group may be closed again. The message names the
+    // field (`detail`).
+    if let Some((_, message)) = &view.rejected {
+        ui.label(RichText::new(format!("rejected: {message}")).color(ERROR));
+    }
+    if let Some(notice) = &view.notice {
+        ui.label(notice);
+    }
+    intents
+}
+
+/// What stands in for the page while there is no config to show.
+fn not_loaded(ui: &mut egui::Ui, view: &ConfigView, connected: bool, intents: &mut Vec<Intent>) {
+    if view.busy == Some(ConfigOp::Load) {
+        ui.label("loading…");
+    } else if connected {
+        ui.label("the config is not loaded");
+        if let Some(notice) = &view.notice {
+            ui.label(notice);
+        }
+        if ui.button("Reload").clicked() {
+            intents.push(Intent::ConfigReload);
+        }
+    } else {
+        ui.label("not connected");
+    }
+}
+
+/// What the user should know about the telescope's config: unsaved, waiting for a reboot, or
+/// the defaults.
+fn status(ui: &mut egui::Ui, snapshot: &Snapshot) {
+    let view = &snapshot.config;
     let system = snapshot.telemetry.as_ref().and_then(|t| t.system.as_ref());
     let unsaved = system.is_some_and(|s| s.config_unsaved);
-
     ui.horizontal_wrapped(|ui| {
         if unsaved {
             ui.label(RichText::new("unsaved").color(Color32::YELLOW));
@@ -94,10 +128,19 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut ConfigState) -> 
             ui.label(RichText::new(text).color(Color32::YELLOW));
         }
         if system.is_some_and(|s| s.config_source() == ConfigSource::Defaults) {
-            ui.label(RichText::new("running defaults: stored config invalid").color(WARN));
+            ui.label(RichText::new("running defaults: stored config invalid").color(ERROR));
         }
     });
+}
 
+/// Every field, under its group's header.
+fn groups(
+    ui: &mut egui::Ui,
+    snapshot: &Snapshot,
+    state: &mut ConfigState,
+    intents: &mut Vec<Intent>,
+) {
+    let view = &snapshot.config;
     // A new rejection on a field opens the groups holding it, once, so its row shows.
     let reveal = match &view.rejected {
         Some((Some(path), _)) if state.revealed != view.rejected => field(path).map(|f| f.group),
@@ -114,12 +157,20 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut ConfigState) -> 
                     .id_salt(top)
                     .open(open.then_some(true))
                     .show(ui, |ui| {
-                        group(ui, snapshot, state, top, reveal, &mut intents);
+                        group(ui, snapshot, state, top, reveal, intents);
                     });
             }
         });
+}
 
-    ui.separator();
+/// The buttons that act on the whole config; those that need the telescope work while `idle`.
+fn actions(
+    ui: &mut egui::Ui,
+    view: &ConfigView,
+    state: &mut ConfigState,
+    idle: bool,
+    intents: &mut Vec<Intent>,
+) {
     let staged = view.staged.len();
     ui.horizontal_wrapped(|ui| {
         let apply = match staged {
@@ -186,64 +237,68 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut ConfigState) -> 
             }
         }
     });
+}
 
-    if state.export_open {
-        ui.horizontal(|ui| {
-            ui.label("file name");
-            let edit = ui.add(
-                egui::TextEdit::singleline(&mut state.export_name)
-                    .hint_text("config-YYYYMMDD-HHMMSS")
-                    .desired_width(200.0),
-            );
-            if edit.changed() {
+/// The Export row: a file name, and a second click before a file is overwritten.
+fn export(
+    ui: &mut egui::Ui,
+    view: &ConfigView,
+    state: &mut ConfigState,
+    intents: &mut Vec<Intent>,
+) {
+    ui.horizontal(|ui| {
+        ui.label("file name");
+        let edit = ui.add(
+            egui::TextEdit::singleline(&mut state.export_name)
+                .hint_text("config-YYYYMMDD-HHMMSS")
+                .desired_width(200.0),
+        );
+        if edit.changed() {
+            state.confirm_overwrite = false;
+        }
+        ui.label(".toml");
+        let name = state.export_name.trim().to_string();
+        let exists = view.files.iter().any(|f| f.name == name);
+        if state.confirm_overwrite && exists {
+            if ui.button(format!("Overwrite {name}.toml?")).clicked() {
+                intents.push(Intent::ConfigExport {
+                    name,
+                    overwrite: true,
+                });
                 state.confirm_overwrite = false;
+                state.export_open = false;
             }
-            ui.label(".toml");
-            let name = state.export_name.trim().to_string();
-            let exists = view.files.iter().any(|f| f.name == name);
-            if state.confirm_overwrite && exists {
-                if ui.button(format!("Overwrite {name}.toml?")).clicked() {
-                    intents.push(Intent::ConfigExport {
-                        name,
-                        overwrite: true,
-                    });
-                    state.confirm_overwrite = false;
-                    state.export_open = false;
-                }
-            } else if ui.button("Export").clicked() {
-                if exists {
-                    state.confirm_overwrite = true;
-                } else {
-                    intents.push(Intent::ConfigExport {
-                        name,
-                        overwrite: false,
-                    });
-                    state.export_open = false;
-                }
-            }
-        });
-    }
-    if state.import_open {
-        if view.files.is_empty() {
-            ui.label("no exported configs yet");
-        }
-        for file in &view.files {
-            if ui.button(&file.name).clicked() {
-                state.clear_entries();
-                intents.push(Intent::ConfigImport(file.name.clone()));
-                state.import_open = false;
+        } else if ui.button("Export").clicked() {
+            if exists {
+                state.confirm_overwrite = true;
+            } else {
+                intents.push(Intent::ConfigExport {
+                    name,
+                    overwrite: false,
+                });
+                state.export_open = false;
             }
         }
+    });
+}
+
+/// The Import list: a button for each exported file.
+fn import(
+    ui: &mut egui::Ui,
+    view: &ConfigView,
+    state: &mut ConfigState,
+    intents: &mut Vec<Intent>,
+) {
+    if view.files.is_empty() {
+        ui.label("no exported configs yet");
     }
-    // Also when the row has the mark: its group may be closed again. The message names the
-    // field (`detail`).
-    if let Some((_, message)) = &view.rejected {
-        ui.label(RichText::new(format!("rejected: {message}")).color(WARN));
+    for file in &view.files {
+        if ui.button(&file.name).clicked() {
+            state.clear_entries();
+            intents.push(Intent::ConfigImport(file.name.clone()));
+            state.import_open = false;
+        }
     }
-    if let Some(notice) = &view.notice {
-        ui.label(notice);
-    }
-    intents
 }
 
 /// The fields of one top-level group, the nested groups under their own headers.
@@ -341,7 +396,7 @@ fn row(
             if let Some((Some(path), message)) = &view.rejected
                 && *path == f.path
             {
-                ui.label(RichText::new(message).color(WARN));
+                ui.label(RichText::new(message).color(ERROR));
             }
         });
     });
@@ -382,6 +437,6 @@ fn text_editor(
         state.text.remove(f.path);
     }
     if let Some(error) = state.errors.get(f.path) {
-        ui.label(RichText::new(error).color(WARN));
+        ui.label(RichText::new(error).color(ERROR));
     }
 }

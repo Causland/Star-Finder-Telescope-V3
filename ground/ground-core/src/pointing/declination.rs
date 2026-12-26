@@ -1,7 +1,8 @@
 //! Magnetic declination from the World Magnetic Model 2025 (degree 12).
 
+use chrono::{DateTime, Datelike, TimeZone, Utc};
 use std::sync::OnceLock;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 /// Magnetic declination in degrees, east positive, from WMM2025.
 ///
@@ -61,41 +62,14 @@ fn parse_cof(text: &str) -> Coefficients {
 
 /// UTC to a decimal year: the calendar year plus the fraction of it elapsed.
 fn decimal_year(utc: SystemTime) -> f64 {
-    let secs = match utc.duration_since(UNIX_EPOCH) {
-        Ok(d) => d.as_secs_f64(),
-        Err(e) => -e.duration().as_secs_f64(),
+    let utc = DateTime::<Utc>::from(utc);
+    let year = utc.year();
+    // Years outside the calendar are far outside the model too.
+    let new_year = |year| Utc.with_ymd_and_hms(year, 1, 1, 0, 0, 0).single();
+    let (Some(start), Some(end)) = (new_year(year), new_year(year + 1)) else {
+        return f64::from(year);
     };
-    let year = civil_year((secs / 86_400.0).floor() as i64);
-    let start = days_to_new_year(year) as f64 * 86_400.0;
-    let end = days_to_new_year(year + 1) as f64 * 86_400.0;
-    year as f64 + (secs - start) / (end - start)
-}
-
-/// Gregorian year containing the day count since 1970-01-01.
-fn civil_year(days: i64) -> i64 {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let month_from_march = (5 * doy + 2) / 153;
-    let year = yoe + era * 400;
-    // January and February belong to the year after the March-based one.
-    if month_from_march >= 10 {
-        year + 1
-    } else {
-        year
-    }
-}
-
-/// Days from 1970-01-01 to January 1st of `year`.
-fn days_to_new_year(year: i64) -> i64 {
-    // March-based calendar: January 1st is day 306 of the previous year.
-    let y = year - 1;
-    let era = y.div_euclid(400);
-    let yoe = y.rem_euclid(400);
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + 306;
-    era * 146_097 + doe - 719_468
+    f64::from(year) + (utc - start).as_seconds_f64() / (end - start).as_seconds_f64()
 }
 
 /// Declination for a decimal year; years outside 2025.0..=2030.0 are clamped to it.

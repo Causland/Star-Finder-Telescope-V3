@@ -655,7 +655,7 @@ impl Controller {
         }
         self.path_values
             .update(&self.store, self.time_sync.as_ref(), &self.segments);
-        self.series = build_series(&self.store, &self.path_values);
+        self.series = Arc::new(build_series(&self.store, &self.path_values));
     }
 }
 

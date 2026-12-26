@@ -5,6 +5,7 @@
 //! elevation increasing, right is azimuth increasing. A key's release is always handled,
 //! even when a text field took focus while it was held.
 
+use super::widgets::button;
 use super::{live, plots, track_grid, track_running, value};
 use crate::controller::{
     ConnectionView, Dir, FocusDir, Intent, JogMode, JogView, Motion, Refusal, Snapshot, StepSize,
@@ -168,15 +169,6 @@ struct Blocked {
     nudge: bool,
 }
 
-/// A button, greyed with `blocked` as its hover when that is set.
-fn button(ui: &mut egui::Ui, button: egui::Button, blocked: Option<&str>) -> egui::Response {
-    let response = ui.add_enabled(blocked.is_none(), button);
-    match blocked {
-        Some(reason) => response.on_disabled_hover_text(reason),
-        None => response,
-    }
-}
-
 /// Arrow key presses (not repeats) and releases this frame; no step while `moves_blocked`.
 fn arrow_keys(ui: &egui::Ui, state: &mut MotionState, moves_blocked: bool, out: &mut Vec<Intent>) {
     let typing = ui.ctx().text_edit_focused();
@@ -256,9 +248,31 @@ fn dir_label(dir: Dir) -> &'static str {
     }
 }
 
+/// The left column.
 fn controls(
     ui: &mut egui::Ui,
     snapshot: &Snapshot,
+    state: &mut MotionState,
+    blocked: Blocked,
+    buttons_live: bool,
+    intents: &mut Vec<Intent>,
+) {
+    jog(ui, state, blocked, buttons_live, intents);
+    jog_amounts(ui, state, intents);
+    position(ui, snapshot);
+    ui.separator();
+    go_to(ui, state, blocked, intents);
+    ui.separator();
+    sweep(ui, state, blocked, intents);
+    ui.separator();
+    nudge(ui, state, blocked, intents);
+    ui.separator();
+    focus(ui, snapshot, intents);
+}
+
+/// The Jog section: its mode and the arrow buttons.
+fn jog(
+    ui: &mut egui::Ui,
     state: &mut MotionState,
     blocked: Blocked,
     buttons_live: bool,
@@ -306,7 +320,10 @@ fn controls(
                 ui.end_row();
             }
         });
+}
 
+/// The jog rate and the step size, each with its presets.
+fn jog_amounts(ui: &mut egui::Ui, state: &mut MotionState, intents: &mut Vec<Intent>) {
     egui::Grid::new("jog-amounts")
         .num_columns(2)
         .show(ui, |ui| {
@@ -351,10 +368,10 @@ fn controls(
             });
             ui.end_row();
         });
+}
 
-    position(ui, snapshot);
-
-    ui.separator();
+/// The Go to section.
+fn go_to(ui: &mut egui::Ui, state: &mut MotionState, blocked: Blocked, intents: &mut Vec<Intent>) {
     ui.heading("Go to");
     ui.horizontal(|ui| {
         ui.label("az");
@@ -378,8 +395,10 @@ fn controls(
             });
         }
     });
+}
 
-    ui.separator();
+/// The Track sweep section.
+fn sweep(ui: &mut egui::Ui, state: &mut MotionState, blocked: Blocked, intents: &mut Vec<Intent>) {
     ui.heading("Track sweep");
     ui.label(RichText::new("from the current position at these rates").weak());
     ui.horizontal(|ui| {
@@ -417,8 +436,10 @@ fn controls(
                 .then(|| Duration::from_secs_f64(state.sweep_duration_s)),
         });
     }
+}
 
-    ui.separator();
+/// The Nudge section.
+fn nudge(ui: &mut egui::Ui, state: &mut MotionState, blocked: Blocked, intents: &mut Vec<Intent>) {
     ui.heading("Nudge");
     ui.label(RichText::new("offset the running track's path").weak());
     ui.horizontal(|ui| {
@@ -446,14 +467,11 @@ fn controls(
             }
         }
     });
-
-    focus(ui, snapshot, intents);
 }
 
 /// The Focus section: status line, In/Out buttons and the step choice. The keys `[` and `]`
 /// are handled with the header's.
 fn focus(ui: &mut egui::Ui, snapshot: &Snapshot, intents: &mut Vec<Intent>) {
-    ui.separator();
     ui.heading("Focus");
     let connected = matches!(snapshot.connection, ConnectionView::Connected { .. });
     let status = &snapshot.focus.status;
@@ -521,18 +539,18 @@ fn jog_button(
     buttons_live: bool,
     intents: &mut Vec<Intent>,
 ) {
-    let button = egui::Button::new(dir_label(dir))
+    let arrow = egui::Button::new(dir_label(dir))
         .min_size(egui::vec2(60.0, 36.0))
         .selected(state.sent.contains(&dir));
     match state.mode {
         JogMode::Rate => {
-            let response = self::button(ui, button, blocked.jog);
+            let response = button(ui, arrow, blocked.jog);
             if buttons_live && response.is_pointer_button_down_on() {
                 state.buttons.push(dir);
             }
         }
         JogMode::Step => {
-            if self::button(ui, button, blocked.moves).clicked() {
+            if button(ui, arrow, blocked.moves).clicked() {
                 intents.push(Intent::Step(dir));
             }
         }

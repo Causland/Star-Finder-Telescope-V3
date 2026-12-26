@@ -1,7 +1,8 @@
 //! The Camera page: live view, exposure and gain, and taking photos.
 
+use super::widgets::ERROR;
 use crate::controller::{ConnectionView, DecodedImage, Intent, PhotoStatus, Snapshot};
-use eframe::egui::{self, Color32, RichText, TextureHandle, TextureOptions};
+use eframe::egui::{self, RichText, TextureHandle, TextureOptions};
 use ground_core::camera::CameraSettings;
 use starfinder_proto::Mode;
 use std::sync::Arc;
@@ -27,8 +28,6 @@ pub struct CameraPage {
 const PHOTO_SIZE: egui::Vec2 = egui::vec2(400.0, 300.0);
 /// Largest size live view is drawn at: one screen point per pixel.
 const LIVE_VIEW_SIZE: egui::Vec2 = egui::vec2(640.0, 480.0);
-
-const ERROR: Color32 = Color32::from_rgb(255, 120, 80);
 
 impl CameraPage {
     /// The page as remembered from an earlier run; what is missing or unreadable is default.
