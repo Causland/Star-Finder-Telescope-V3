@@ -39,6 +39,7 @@ const TELEMETRY_KEY: &str = "telemetry_addr";
 const FIRMWARE_KEY: &str = "firmware_image";
 const CAMERA_DIR_KEY: &str = "camera_dir";
 const CAMERA_SETTINGS_KEY: &str = "camera_settings";
+const GEAR_PLAY_KEY: &str = "gear_play";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Page {
@@ -139,6 +140,8 @@ impl GroundApp {
         let camera = CameraPage::restore(stored(CAMERA_DIR_KEY), stored(CAMERA_SETTINGS_KEY));
         handle.send(Intent::CameraSettings(camera.settings));
         handle.send(Intent::CameraDir(camera.dir.trim().into()));
+        let gear_play = pointing::parse_gear_play(&stored(GEAR_PLAY_KEY).unwrap_or_default());
+        handle.send(Intent::SetGearPlay(gear_play));
         GroundApp {
             snapshot: handle.snapshot(),
             handle,
@@ -253,6 +256,8 @@ impl eframe::App for GroundApp {
         storage.set_string(FIRMWARE_KEY, self.firmware.path.clone());
         storage.set_string(CAMERA_DIR_KEY, self.camera.dir.clone());
         storage.set_string(CAMERA_SETTINGS_KEY, self.camera.settings_text());
+        let gear_play = self.snapshot.borrow().pointing.gear_play;
+        storage.set_string(GEAR_PLAY_KEY, pointing::gear_play_text(gear_play));
     }
 }
 

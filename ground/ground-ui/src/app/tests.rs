@@ -21,6 +21,7 @@ use ephemeris::{Body, Target};
 use ground_core::camera::CameraSettings;
 use ground_core::config_fields::{Kind, Value, fields, partial_config};
 use ground_core::ota::{OtaError, OtaProgress};
+use ground_core::pointing::AxisOffset;
 use starfinder_proto::{
     AxisState, CameraState, FaultReason, GpsFix, ImuState, LinkStats, Mode, OtaFailure,
     SystemState, Telemetry, TrajectoryState, Vec3, camera_state, fault_reason,
@@ -1186,6 +1187,44 @@ fn no_gps_fix_hides_the_stars_section() {
             .next()
             .is_none()
     );
+}
+
+#[test]
+fn gear_play_text_round_trips() {
+    let play = AxisOffset {
+        az_deg: 0.25,
+        el_deg: 0.1,
+    };
+    let text = super::pointing::gear_play_text(play);
+    assert_eq!(super::pointing::parse_gear_play(&text), play);
+}
+
+#[test]
+fn bad_gear_play_text_is_zero() {
+    let parse = super::pointing::parse_gear_play;
+    for bad in ["", "x 1", "0.2", "NaN 0"] {
+        assert_eq!(parse(bad), AxisOffset::default(), "{bad:?}");
+    }
+    let clamped = AxisOffset {
+        az_deg: 0.0,
+        el_deg: 0.6,
+    };
+    assert_eq!(parse("-1 9"), clamped);
+}
+
+#[test]
+fn gear_play_shows_the_controllers_value() {
+    let mut snapshot = with_stars(two_stars());
+    snapshot.pointing.gear_play = AxisOffset {
+        az_deg: 0.25,
+        el_deg: 0.1,
+    };
+    let mut harness = pointing_harness(snapshot);
+    harness.run();
+    harness.get_by_label("Gear play");
+    harness.get_by_value("0.25°");
+    harness.get_by_value("0.10°");
+    assert!(harness.state().intents.is_empty());
 }
 
 #[test]

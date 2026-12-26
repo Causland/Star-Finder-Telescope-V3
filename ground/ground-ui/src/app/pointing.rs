@@ -7,7 +7,7 @@ use super::widgets;
 use crate::controller::{Intent, Motion, OrientationView, Snapshot, TargetRow};
 use crate::times::hour_minute;
 use eframe::egui::{self, Color32, RichText};
-use ground_core::pointing::OrientPhase;
+use ground_core::pointing::{AxisOffset, MAX_GEAR_PLAY_DEG, OrientPhase};
 use ground_core::tracker::TrackPhase;
 
 pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, star_filter: &mut String) -> Vec<Intent> {
@@ -118,6 +118,50 @@ fn sync(ui: &mut egui::Ui, snapshot: &Snapshot, intents: &mut Vec<Intent>) {
             intents.push(Intent::ClearSync);
         }
     });
+    gear_play(ui, pointing.gear_play, intents);
+}
+
+fn gear_play(ui: &mut egui::Ui, before: AxisOffset, intents: &mut Vec<Intent>) {
+    let mut play = before;
+    ui.horizontal(|ui| {
+        ui.label("Gear play").on_hover_text(
+            "how far each axis rocks with its servo held; used from the next Go or Sync. Leave \
+             el at 0 if one end of the tube is heavier",
+        );
+        for (axis, deg) in [("az", &mut play.az_deg), ("el", &mut play.el_deg)] {
+            ui.label(axis);
+            ui.add(
+                egui::DragValue::new(deg)
+                    .range(0.0..=MAX_GEAR_PLAY_DEG)
+                    .speed(0.005)
+                    .fixed_decimals(2)
+                    .suffix("°"),
+            );
+        }
+    });
+    if play != before {
+        intents.push(Intent::SetGearPlay(play));
+    }
+}
+
+/// The gear play as stored: `<az> <el>`, in degrees.
+pub(super) fn gear_play_text(play: AxisOffset) -> String {
+    format!("{} {}", play.az_deg, play.el_deg)
+}
+
+/// Reads [`gear_play_text`]: each value within its range, and none at all from anything else.
+pub(super) fn parse_gear_play(text: &str) -> AxisOffset {
+    let values: Option<Vec<f64>> = text
+        .split_whitespace()
+        .map(|word| word.parse().ok().filter(|deg: &f64| deg.is_finite()))
+        .collect();
+    match values.as_deref() {
+        Some(&[az_deg, el_deg]) => AxisOffset {
+            az_deg: az_deg.clamp(0.0, MAX_GEAR_PLAY_DEG),
+            el_deg: el_deg.clamp(0.0, MAX_GEAR_PLAY_DEG),
+        },
+        _ => AxisOffset::default(),
+    }
 }
 
 fn targets(
