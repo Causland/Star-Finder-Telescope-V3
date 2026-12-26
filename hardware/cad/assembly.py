@@ -2,16 +2,16 @@
 
 from dataclasses import dataclass
 from functools import cache
-from itertools import combinations
+from itertools import combinations, product
 from typing import Literal
 
-from build123d import Box, Cylinder, Location, Pos, Rot, Shape, Vector
+from build123d import BoundBox, Box, Cylinder, Location, Pos, Rot, Shape, Vector
 
 import gears
 import vendor
-from params import (AXLE_Z, CHEEK_Y0, EL_CONTACT, IMU_TOP, IMU_X, PLATE_R, PLATE_T, PLATE_TOP,
-                    PLATE_Z0, SETBACK, Params, tube_ends)
-from parts import fork, tube_group
+from params import (AXLE_Z, CHEEK_Y0, EL_CONTACT, IMU_TOP, IMU_X, PLATE_TOP, SETBACK, Params,
+                    tube_ends)
+from parts import fork, tube_group, turntable
 from shapes import DOWN, at, span
 
 Group = Literal["tube", "turntable", "fixed"]
@@ -22,6 +22,7 @@ PETG = 1.27e-3 * 0.5  # g/mm^3, printed about half full
 ALLOWED = {
     frozenset(pair) for pair in [
         ("sector", "elevation pinion"), ("azimuth_ring", "azimuth pinion"),
+        ("azimuth_ring", "rollers"),
         # Closer than the usual gap by design; tests/test_fork.py checks them.
         ("sector", "arm_right"), ("stop pin", "arm_right"), ("axle_spacer", "arm_left"),
         ("ring_rear", "switch low"), ("cap", "switch low"),
@@ -41,13 +42,9 @@ class Placed:
 
 # Stand-ins for parts that are not designed yet, in the frame the part will use.
 def _rough(p: Params) -> dict[str, tuple[Group, Shape]]:
-    floor = gears.ring_z0(p) - 2
     return {
-        "turntable": ("turntable", Pos(0, 0, PLATE_Z0 + PLATE_T / 2) * Cylinder(PLATE_R, PLATE_T)),
         "tray": ("turntable", span((-5, 21), (-34, 34), (PLATE_TOP, 60))
                  + span((21, 72), (-54, 54), (PLATE_TOP, 60))),
-        "base": ("fixed", Pos(0, 0, floor) * Cylinder(PLATE_R, 8, align=DOWN)
-                 + Pos(0, 0, floor - 8) * Cylinder(32, 50, align=DOWN)),
     }
 
 
@@ -58,17 +55,32 @@ TELESCOPE = {"tube", "front", "focuser", "knob", "drawtube", "eyepiece", "camera
 SLIDING = {"ring_front", "ring_rear", "cap_imu", "cap", "switch_rail", "rail"}
 
 
-@cache
+_built: dict[tuple, dict[str, tuple[Group, Shape]]] = {}
+
+
 def _parts(p: Params) -> dict[str, tuple[Group, Shape]]:
+    """The printed parts, built once for each set of sizes; weights do not change them."""
+    key = p.sizes()
+    if key not in _built:
+        _built[key] = _build_parts(p)
+    return _built[key]
+
+
+def _build_parts(p: Params) -> dict[str, tuple[Group, Shape]]:
     tube = {name: ("tube", getattr(tube_group, name)(p)) for name in (*sorted(SLIDING), "cradle")}
     tube["axle_spacer"] = ("tube", fork.axle_spacer(p))
     axle = Pos(-SETBACK, 0, AXLE_Z)
     turning = {name: ("turntable", axle * shape) for name, shape in fork.switches(p).items()}
     for name in ("arm_left", "arm_right", "brace"):
         turning[name] = ("turntable", axle * getattr(fork, name)(p))
-    return tube | turning | _rough(p)
+    turning |= {"turntable": ("turntable", turntable.turntable(p)),
+                "rollers": ("turntable", turntable.rollers(p))}
+    fixed = {"base": ("fixed", turntable.base(p)),
+             "center_post": ("fixed", turntable.center_post(p))}
+    return tube | turning | fixed | _rough(p)
 
 
+_ring = cache(turntable.azimuth_ring)
 _servo = cache(vendor.servo)
 _telescope = cache(vendor.telescope)
 
@@ -133,9 +145,7 @@ def build(p: Params, az: float = 0, el: float = 0, slide: float = 0, focus: floa
     add("elevation servo", "turntable", elevation * _servo(p), p.mass_servo)
 
     bottom = gears.ring_z0(p)
-    ring = Pos(0, 0, bottom) * gears.ring_teeth(p, detail)
-    ring += Cylinder(PLATE_R, -bottom, align=DOWN) - Cylinder(70, -bottom, align=DOWN)
-    add("azimuth_ring", "fixed", ring, 0)
+    add("azimuth_ring", "fixed", _ring(p, detail), 0)
     spot = pinion_spot(180, gears.C_AZ, -az, internal=True)
     add("azimuth pinion", "turntable", Pos(0, 0, bottom) * spot * pinion, pinion.volume * PETG)
     # Upside down: the case stands above the turntable and reaches toward the center.
@@ -144,7 +154,7 @@ def build(p: Params, az: float = 0, el: float = 0, slide: float = 0, focus: floa
 
     add("esp32", "turntable", Pos(6, 0, PLATE_TOP + 4) * Rot(0, 0, 90) * vendor.esp32(p), p.mass_esp32)
     add("battery", "turntable", Pos(45, 0, PLATE_TOP + 4) * vendor.battery(p), p.mass_battery)
-    add("stand pipe", "fixed", Pos(0, 0, bottom - 10) * vendor.stand_pipe(p), 0)
+    add("stand pipe", "fixed", Pos(0, 0, turntable.pipe_stop(p)) * vendor.stand_pipe(p), 0)
     return placed
 
 
@@ -154,12 +164,14 @@ def clearances(placed: dict[str, Placed], limit: float, moving: Group
 
     Moving "tube" checks the elevation axis; moving against "fixed" checks the azimuth axis.
     """
-    boxes = {name: part.shape.bounding_box() for name, part in placed.items()}
+    # One box per solid: the rollers form a ring with a lot of empty space inside.
+    boxes = {name: [solid.bounding_box() for solid in part.shape.solids()]
+             for name, part in placed.items()}
     close = []
     for (a, part_a), (b, part_b) in combinations(placed.items(), 2):
         if (part_a.group == moving) == (part_b.group == moving) or frozenset((a, b)) in ALLOWED:
             continue
-        if _box_gap(boxes[a], boxes[b]) >= limit:
+        if all(box_gap(box_a, box_b) >= limit for box_a, box_b in product(boxes[a], boxes[b])):
             continue
         gap = part_a.shape.distance_to(part_b.shape)
         if gap < limit:
@@ -174,7 +186,7 @@ def overlaps(placed: dict[str, Placed], group: Group) -> list[tuple[str, str, fl
     shared = []
     for a, b in combinations(parts, 2):
         if (frozenset((a, b)) in ALLOWED or {a, b} <= TELESCOPE
-                or _box_gap(boxes[a], boxes[b]) >= 0):
+                or box_gap(boxes[a], boxes[b]) >= 0):
             continue
         common = parts[a] & parts[b]
         volume = sum(solid.volume for solid in common.solids()) if common else 0
@@ -183,7 +195,8 @@ def overlaps(placed: dict[str, Placed], group: Group) -> list[tuple[str, str, fl
     return shared
 
 
-def _box_gap(a, b) -> float:
+def box_gap(a: BoundBox, b: BoundBox) -> float:
+    """Never more than the real gap between what is in the boxes."""
     return max(max(getattr(a.min, axis) - getattr(b.max, axis),
                    getattr(b.min, axis) - getattr(a.max, axis)) for axis in "XYZ")
 

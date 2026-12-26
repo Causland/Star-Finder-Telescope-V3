@@ -24,7 +24,7 @@ SHOULDER_R = 4.5  # clear of the bearings' inner rings
 BEARING_STACK = 5.0 + SHOULDER_T + 5.0
 BOSS_R = 3.9  # touches only the bearing's inner ring
 HUB_T = 2.0  # wide part of the boss
-FOOT_X0, FOOT_X1 = 48.0, 112.0
+FOOT_X0, FOOT_X1 = 43.5, 112.0
 FOOT_NUT_Z = 7.0  # plastic under the nuts in the feet
 
 STOP_SLOT_W = 6.0

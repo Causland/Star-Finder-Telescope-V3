@@ -35,8 +35,8 @@ IMU_X, IMU_TOP = 145.0, 46.0
 
 # --- Fork and turntable, in the mount frame ---
 ARM_Y0 = 51.0  # inner face of the left arm; the right one mirrors it
-FOOT_BOLTS = {"M6": (-37.0, 12.0), "M5": (-13.0,)}  # x of the screws up into each arm
-ROLLER_R = 76.0
+FOOT_BOLTS = {"M6": (-41.0, 12.0), "M5": (-11.0,)}  # x of the screws up into each arm
+ROLLER_R = 74.0
 ROLLER_ANGLES = tuple(22.5 + 45 * i for i in range(8))
 
 # --- Fits, set from the test prints ---
@@ -69,6 +69,11 @@ class Params:
 
     def names(self) -> tuple[str, ...]:
         return tuple(self._values)
+
+    def sizes(self) -> tuple[float, ...]:
+        """Every value except the weights."""
+        return tuple(value for name, value in self._values.items()
+                     if not name.startswith("mass_"))
 
     def unmeasured(self, names: tuple[str, ...]) -> list[str]:
         """The given names whose value was not confirmed on the real part."""

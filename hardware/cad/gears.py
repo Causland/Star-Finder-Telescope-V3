@@ -43,9 +43,9 @@ def _tooth_gear(teeth: int) -> Shape:
 
 
 @cache
-def _tooth_ring() -> Shape:
+def _tooth_ring(height: float) -> Shape:
     outside = (RING_OUTER_R - WHEEL_R) / MODULE
-    return SpurRingGear(number_of_teeth=WHEEL_TEETH, module=MODULE, height=WIDTH,
+    return SpurRingGear(number_of_teeth=WHEEL_TEETH, module=MODULE, height=height,
                         outside_ring_coefficient=outside).build_part()
 
 
@@ -71,11 +71,11 @@ def wheel(p: Params, detail: bool = True) -> Shape:
     return _tooth_gear(WHEEL_TEETH) if detail else Cylinder(TIP_R, WIDTH, align=UP)
 
 
-def ring_teeth(p: Params, detail: bool = True) -> Shape:
-    """90-tooth internal gear, z = 0 to 8."""
+def ring_teeth(p: Params, detail: bool = True, height: float = WIDTH) -> Shape:
+    """90-tooth internal gear, standing on z = 0."""
     if detail:
-        return _tooth_ring()
-    return Cylinder(RING_OUTER_R, WIDTH, align=UP) - Cylinder(RING_TIP_R, WIDTH, align=UP)
+        return _tooth_ring(height)
+    return Cylinder(RING_OUTER_R, height, align=UP) - Cylinder(RING_TIP_R, height, align=UP)
 
 
 def sector_teeth(p: Params, detail: bool = True) -> Shape:
