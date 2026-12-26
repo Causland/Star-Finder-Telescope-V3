@@ -198,13 +198,14 @@ backlash_deg = 0.3
 | `[az]`, `[el]`, `[focus]` | `start_deg` (true axis angle at startup), `start_shaft_deg`, `gear_ratio` (shaft turns per axis turn), `reversed` (`true`/`false`), `low_stop_deg`, `low_switch_deg`, `high_stop_deg`, `high_switch_deg` (true axis angles; `none` removes the stop or switch), `servo_center_us`, `servo_deadband_us`, `servo_full_speed_offset_us`, `servo_max_speed_dps`, `servo_lag_us` (speed lag time constant), `servo_noise_dps`, `feedback_jitter_us`, `backlash_deg` (total free play of the gears, in axis degrees; the feedback does not show it), `gear_load` (`none`, `low` or `high`: the end a load, such as an unbalanced tube, pulls the axis toward, which keeps the gears on one side of their play), `sag_dps` (how fast that load turns the axis while nothing drives the servo, in axis °/s, until a hard stop; needs a `gear_load`), `center_holds` (`true`/`false`: whether a pulse in the servo's deadband holds the load) |
 | `[imu]` | `base_heading_deg` (heading of azimuth axis angle 0, clockwise from true north), `base_pitch_deg` (forward side up), `base_roll_deg` (left side up), `field_ut`, `inclination_deg`, `declination_deg` (the Earth's field), `accel_bias_g = x y z`, `accel_noise_g`, `mag_bias_ut = x y z`, `mag_noise_ut` (tube frame; noise is a standard deviation), `sample_period_us`, `seed` |
 | `[gps]` | `lat_deg`, `lon_deg`, `alt_m`, `time_to_fix_s` (first fix after startup), `never_fix` (`true`/`false`) |
+| `[camera]` | `best_focus_deg` (true focus angle of the sharpest picture), `blur_px_per_deg` (blur radius in live-view pixels for each degree away from it; 0 is always sharp), `noise_levels` (largest pixel error, of 255), `seed` |
 | `[events]` | `at = SECONDS COMMAND`, repeatable: apply a runtime command (below) once telescope time reaches SECONDS |
 
 The defaults are the mount in `hardware/cad/`: azimuth and elevation geared 6:1, focus 1:1;
 elevation starts at 45° with its low switch at −7° (hard stop −10°) and high switch at 82° (stop
 85°); focus starts at 0° with switches at ±190° (stops ±200°); azimuth has no ends (the
 firmware reads no azimuth switches); a level base heading 20°; first GPS fix at 5 s at 40° N,
-100° W. The frames and signs are documented in `host/sim/include/sim/imu.hpp` and `mount.hpp`.
+100° W; the camera is sharpest at a focus of 40°, blurring by 0.25 px a degree, without noise. The frames and signs are documented in `host/sim/include/sim/imu.hpp` and `mount.hpp`.
 
 **Fault commands.** The simulator reads runtime commands, one per line, on its standard input
 (end of input stops the reading, not the simulator); the scenario's events use the same syntax:

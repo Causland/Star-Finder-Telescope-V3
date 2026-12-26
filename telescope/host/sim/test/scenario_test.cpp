@@ -76,6 +76,9 @@ TEST(Scenario, DefaultsAreTheSimulatorsMount)
   EXPECT_EQ(scenario.imu.baseHeadingDeg, 20.0);
   EXPECT_EQ(scenario.gps.timeToFixUs, 5'000'000U);
   EXPECT_FALSE(scenario.gps.neverFix);
+  EXPECT_EQ(scenario.camera.bestFocusDeg, 40.0);
+  EXPECT_EQ(scenario.camera.blurPxPerDeg, 0.25);
+  EXPECT_EQ(scenario.camera.noiseLevels, 0.0);
   EXPECT_TRUE(scenario.events.empty());
 }
 
@@ -204,6 +207,22 @@ TEST(Scenario, GpsSectionOverridesTheReceiver)
   EXPECT_EQ(scenario->gps.altM, 40.0);
   EXPECT_EQ(scenario->gps.timeToFixUs, 2'500'000U);
   EXPECT_TRUE(scenario->gps.neverFix);
+}
+
+TEST(Scenario, CameraSectionOverridesTheCamera)
+{
+  const std::expected<sim::Scenario_t, sim::KeyValueError_t> scenario{scenarioFrom(
+      "[camera]\nbest_focus_deg = -55\nblur_px_per_deg = 0.5\nnoise_levels = 3\nseed = 7\n")};
+  if (!scenario)
+  {
+    FAIL() << scenario.error().line << ": " << scenario.error().what;
+  }
+
+  EXPECT_EQ(scenario->camera.bestFocusDeg, -55.0);
+  EXPECT_EQ(scenario->camera.blurPxPerDeg, 0.5);
+  EXPECT_EQ(scenario->camera.noiseLevels, 3.0);
+  EXPECT_EQ(scenario->camera.seed, 7U);
+  EXPECT_FALSE(scenarioFrom("[camera]\nblur_px_per_deg = -1\n"));
 }
 
 TEST(Scenario, EventsAreKeptInTimeOrder)

@@ -6,10 +6,15 @@
 #include "core/hw/camera_sensor.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <numbers>
 #include <optional>
+#include <random>
 #include <span>
+#include <utility>
 #include <vector>
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION
@@ -28,6 +33,8 @@ constexpr int JPEG_QUALITY = 80;
 constexpr int COUNTER_BITS = 16;
 constexpr int COUNTER_CELL = 8; ///< Counter block size, in pixels.
 constexpr uint8_t COUNTER_LEVEL = 200;
+constexpr double LIVE_VIEW_HEIGHT = 480.0; ///< The height the blur is given for, in pixels.
+constexpr double MIN_BLUR_PX = 0.5;        ///< A smaller blur stays within a pixel.
 
 /// @return the frame's width and height.
 struct Dims_t
@@ -57,7 +64,86 @@ void appendBytes(void* context, void* data, int size)
   out->insert(out->end(), chunk.begin(), chunk.end());
 }
 
+/// The part of a blur circle that the sharp disk fills: the disk's level, blurred, at the
+/// blur circle's centre.
+///
+/// @param[in] distance from the disk's centre, in pixels.
+/// @param[in] disk the disk's radius, in pixels.
+/// @param[in] blur the blur circle's radius, in pixels, above 0.
+///
+/// @return 0 to 1.
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): local helper; the lengths are named.
+double coverage(double distance, double disk, double blur)
+{
+  if (distance >= disk + blur)
+  {
+    return 0.0;
+  }
+  if (distance <= std::abs(disk - blur))
+  {
+    return std::min(1.0, (disk * disk) / (blur * blur));
+  }
+  // The overlap of two circles.
+  const double d2{distance * distance};
+  const double r2{disk * disk};
+  const double b2{blur * blur};
+  const double diskCos{std::clamp((d2 + r2 - b2) / (2.0 * distance * disk), -1.0, 1.0)};
+  const double blurCos{std::clamp((d2 + b2 - r2) / (2.0 * distance * blur), -1.0, 1.0)};
+  const double kite{(-distance + disk + blur) * (distance + disk - blur) *
+                    (distance - disk + blur) * (distance + disk + blur)};
+  const double overlap{(r2 * std::acos(diskCos)) + (b2 * std::acos(blurCos)) -
+                       (0.5 * std::sqrt(std::max(0.0, kite)))};
+  return overlap / (std::numbers::pi * b2);
+}
+
 } // namespace
+
+SimCamera::SimCamera(const CameraParams_t& params, std::function<double()> focusDeg)
+    : m_params{params}, m_focusDeg{std::move(focusDeg)}, m_noise{params.seed}
+{
+}
+
+void SimCamera::drawDisk(int width, int height)
+{
+  const int cx = width / 2;
+  const int cy = height / 2;
+  const int radius = height / 8;
+  double blur{};
+  if (m_focusDeg)
+  {
+    blur = std::abs(m_focusDeg() - m_params.bestFocusDeg) * m_params.blurPxPerDeg * height /
+           LIVE_VIEW_HEIGHT;
+  }
+  const bool sharp{blur < MIN_BLUR_PX};
+  const int reach{sharp ? radius : radius + static_cast<int>(std::min(std::ceil(blur), 1e4))};
+  for (int y = std::max(0, cy - reach); y <= std::min(height - 1, cy + reach); ++y)
+  {
+    for (int x = std::max(0, cx - reach); x <= std::min(width - 1, cx + reach); ++x)
+    {
+      const int distance2{((x - cx) * (x - cx)) + ((y - cy) * (y - cy))};
+      double part{distance2 <= radius * radius ? 1.0 : 0.0};
+      if (!sharp)
+      {
+        part = coverage(std::sqrt(distance2), radius, blur);
+      }
+      m_pixels[(static_cast<std::size_t>(y) * static_cast<std::size_t>(width)) +
+               static_cast<std::size_t>(x)] =
+          static_cast<uint8_t>(std::lround(part * m_centreLevel));
+    }
+  }
+}
+
+void SimCamera::addNoise()
+{
+  if (m_params.noiseLevels <= 0.0)
+  {
+    return;
+  }
+  std::uniform_real_distribution<double> noise{-m_params.noiseLevels, m_params.noiseLevels};
+  std::ranges::transform(
+      m_pixels, m_pixels.begin(), [this, &noise](uint8_t pixel)
+      { return static_cast<uint8_t>(std::clamp(std::lround(pixel + noise(m_noise)), 0L, 255L)); });
+}
 
 bool SimCamera::configure(const core::CameraSettings_t& settings)
 {
@@ -88,20 +174,8 @@ bool SimCamera::startCapture(core::Resolution resolution)
   }
 
   m_pixels.assign(static_cast<std::size_t>(width) * static_cast<std::size_t>(height), 0);
-  const int cx = width / 2;
-  const int cy = height / 2;
-  const int radius = height / 8;
-  for (int y = cy - radius; y <= cy + radius; ++y)
-  {
-    for (int x = cx - radius; x <= cx + radius; ++x)
-    {
-      if (((x - cx) * (x - cx)) + ((y - cy) * (y - cy)) <= radius * radius)
-      {
-        m_pixels[(static_cast<std::size_t>(y) * static_cast<std::size_t>(width)) +
-                 static_cast<std::size_t>(x)] = m_centreLevel;
-      }
-    }
-  }
+  drawDisk(width, height);
+  addNoise();
 
   // Frame counter: one cell per bit, most significant first, in the top-left corner.
   ++m_frameCounter;

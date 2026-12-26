@@ -10,6 +10,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <numeric>
 #include <optional>
 #include <vector>
 
@@ -167,6 +168,68 @@ TEST(SimCamera, FrameCounterChangesTheImage)
   const auto a = captureFrame(cam, core::Resolution::VGA_640x480);
   const auto b = captureFrame(cam, core::Resolution::VGA_640x480);
   EXPECT_NE(a, b);
+}
+
+/// A camera in best focus at 40°, blurred by 0.25 px for each degree away from it.
+constexpr sim::CameraParams_t BLURRING{.bestFocusDeg = 40.0, .blurPxPerDeg = 0.25};
+
+/// Render one frame at a focus angle and measure the middle row's left edge.
+///
+/// @param[in] focusDeg the focus angle, in degrees.
+/// @param[in] res the frame's resolution.
+/// @param[in] width the frame's width, in pixels.
+///
+/// @return how many pixels of the edge are neither black nor at the disk's level.
+std::ptrdiff_t edgeWidth(double focusDeg, core::Resolution res, std::size_t width)
+{
+  sim::SimCamera cam{BLURRING, [focusDeg] { return focusDeg; }};
+  EXPECT_TRUE(cam.startCapture(res));
+  const auto pixels = cam.pixels();
+  const auto row = pixels.subspan((pixels.size() / width / 2) * width, width / 2);
+  return std::ranges::count_if(row, [&cam](uint8_t level)
+                               { return level != 0 && level != cam.lastCentreLevel(); });
+}
+
+TEST(SimCamera, BlurGrowsWithTheDistanceFromBestFocus)
+{
+  constexpr auto VGA = core::Resolution::VGA_640x480;
+  EXPECT_EQ(edgeWidth(40.0, VGA, 640), 0);
+  // The edge is spread over the blur's diameter; its faint ends round to the full levels.
+  EXPECT_NEAR(static_cast<double>(edgeWidth(60.0, VGA, 640)), 10.0, 2.0);
+  EXPECT_NEAR(static_cast<double>(edgeWidth(20.0, VGA, 640)), 10.0, 2.0);
+  EXPECT_NEAR(static_cast<double>(edgeWidth(100.0, VGA, 640)), 30.0, 4.0);
+}
+
+TEST(SimCamera, APhotoBlursInProportion)
+{
+  EXPECT_NEAR(static_cast<double>(edgeWidth(60.0, core::Resolution::UXGA_1600x1200, 1600)), 25.0,
+              4.0);
+}
+
+TEST(SimCamera, BlurKeepsTheLight)
+{
+  const auto light = [](double focusDeg)
+  {
+    sim::SimCamera cam{BLURRING, [focusDeg] { return focusDeg; }};
+    EXPECT_TRUE(cam.startCapture(core::Resolution::VGA_640x480));
+    // Without the frame counter's rows.
+    const auto pixels = cam.pixels().subspan(std::size_t{640} * 8);
+    return std::accumulate(pixels.begin(), pixels.end(), 0.0);
+  };
+  EXPECT_NEAR(light(80.0) / light(40.0), 1.0, 0.01);
+  // Blurred by more than the disk's own radius.
+  EXPECT_NEAR(light(400.0) / light(40.0), 1.0, 0.02);
+}
+
+TEST(SimCamera, NoiseSpreadsThePixels)
+{
+  sim::SimCamera cam{{.noiseLevels = 4.0}, [] { return 0.0; }};
+  ASSERT_TRUE(cam.startCapture(core::Resolution::VGA_640x480));
+  const std::vector<uint8_t> first{cam.pixels().begin(), cam.pixels().end()};
+  EXPECT_LE(first.at(first.size() - 1), 4);
+  ASSERT_TRUE(cam.startCapture(core::Resolution::VGA_640x480));
+  const auto changed = std::ranges::mismatch(first, cam.pixels()).in1;
+  EXPECT_NE(changed, first.end());
 }
 
 } // namespace

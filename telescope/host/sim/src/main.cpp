@@ -361,7 +361,8 @@ int main(int argc, char** argv)
   networkEvents.bootConfig(config.snapshot());
   SimHooks hooks{tickEvents};
   core::Telemetry telemetry{VERSION, config.current().network.telemetryRateHz};
-  sim::SimCamera camera;
+  sim::SimCamera camera{scenario->camera, [&mount, &clock]
+                        { return mount.truth(clock.nowUs()).axes.at(core::FOCUS).axisDeg; }};
   runtime::CameraRunner cameraRunner{camera};
   core::CommandDispatcher dispatcher{VERSION, telemetry, config, &cameraRunner};
   sim::Runtime runtime{clock,

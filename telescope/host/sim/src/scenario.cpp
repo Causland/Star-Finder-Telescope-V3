@@ -326,6 +326,19 @@ constexpr std::array<Field<GpsParams_t>, 5> GPS_FIELDS{{
      .set = [](GpsParams_t& g, std::string_view v) { return setBool(g.neverFix, v); }},
 }};
 
+/// The keys of `[camera]`.
+constexpr std::array<Field<CameraParams_t>, 4> CAMERA_FIELDS{{
+    {.key = "best_focus_deg",
+     .set = [](CameraParams_t& c, std::string_view v) { return setDouble(c.bestFocusDeg, v); }},
+    {.key = "blur_px_per_deg",
+     .set = [](CameraParams_t& c, std::string_view v)
+     { return setNonNegative(c.blurPxPerDeg, v); }},
+    {.key = "noise_levels",
+     .set = [](CameraParams_t& c, std::string_view v) { return setNonNegative(c.noiseLevels, v); }},
+    {.key = "seed",
+     .set = [](CameraParams_t& c, std::string_view v) { return setUnsigned(c.seed, v); }},
+}};
+
 /// Set one field of a section from a table.
 ///
 /// @tparam Target the section's struct.
@@ -414,6 +427,10 @@ SetResult applyEntry(Scenario_t& scenario, const KeyValue_t& entry)
   {
     result = setField(GPS_FIELDS, scenario.gps, key, entry.value);
   }
+  else if (section == "camera")
+  {
+    result = setField(CAMERA_FIELDS, scenario.camera, key, entry.value);
+  }
   else if (section == "events" && key == "at")
   {
     std::expected<ScenarioEvent_t, std::string> event{parseEvent(entry.value)};
@@ -470,6 +487,8 @@ Scenario_t defaultScenario()
                   .neverFix = false,
                   .baud = 9600,
                   .rxBufferBytes = 1024};
+
+  scenario.camera = {.bestFocusDeg = 40.0, .blurPxPerDeg = 0.25, .noiseLevels = 0.0, .seed = 1};
   return scenario;
 }
 
