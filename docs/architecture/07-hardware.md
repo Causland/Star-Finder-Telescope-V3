@@ -61,6 +61,17 @@ telescope swings past the turntable's edge.
 - Nothing but balance and the servo's own friction holds the elevation when its output is off, in
   hold mode or without power. Balance the telescope on the rail; see that it stays put when the
   focus moves too.
+- **Gear play: at most 0.3° at the axis**, for 0.5° pointing after a sync
+  ([05](05-pointing-and-time.md)). To check it, lock the servo, rock the tube (or the
+  turntable) and read the travel at a known radius: at the gear's 67.5 mm radius 0.1° is
+  0.12 mm, so 0.3° is 0.35 mm. By geometry, 0.2 mm too much distance between the gears gives
+  0.12° of play and 0.6 mm gives 0.37°, before the printer's own error.
+- **To measure: what an unpowered servo holds.** Put a 100 mm arm on an unpowered Feedback 360
+  and hang weight from its end until the shaft turns. Do it again with the 1506 µs center pulse.
+  Through 6:1, every gram the arm holds allows about 0.6 mm of imbalance for a 1 kg tube group
+  (grams · 100 mm · 6 = 1000 g · x). The balance slide sets the tube to about a millimetre and
+  moving the focus shifts it by a few more, so a servo that holds 10 g (6 mm) leaves some margin.
+  The result with the center pulse sets the simulator's `center_holds`.
 
 ## To revisit before the mount is wired
 
@@ -104,9 +115,9 @@ Assumptions the software relies on:
 - Elevation limit switches sit at the mechanical ends of travel; the horizon limit
   is a configured angle checked against the accelerometer.
 - The Feedback 360 measures the servo shaft, not the axis, so gear backlash is
-  invisible to the axis controller. Acceptable for degree-level pointing. If PID
-  hunting or settling error shows up, options are a configured backlash offset or
-  always finishing a move from the same direction (planner side).
+  invisible to the axis controller. Up to 0.3° it keeps pointing within 0.5° after a sync
+  (see Mount). For more, options are a configured backlash offset or always finishing a
+  move from the same direction (planner side).
 
 Open hardware questions (later): power budget, connector and wiring layout, enclosure. The
 IMU's distance from the servos follows from a bench test, where a Feedback 360 spinning at

@@ -26,7 +26,8 @@ publisher, real sockets on `localhost`.
 Simulated hardware:
 
 - **Mount physics**: servo speed as a function of PWM (deadband, max speed, noise),
-  gear ratios, axis inertia/lag; produces the Feedback 360 duty-cycle signal for the
+  gear ratios, axis inertia/lag, gear play (the axis has an angle of its own, apart from the
+  shaft's), and an unbalanced tube that turns an undriven servo at a constant speed; produces the Feedback 360 duty-cycle signal for the
   `PulseCapture` interface.
 - **Limit switches**: focus travel and elevation mechanical ends at configured
   positions.
@@ -73,7 +74,10 @@ Today `telescope/tools/sim_checks.py` drives `telescope-sim` directly over the w
 protocol (no ground station yet) and covers the scenarios below that need only the
 telescope: link drop, focus jog into a limit switch, no GPS fix (the telescope side:
 no fix reported), horizon limit, config round trip, corrupt config, out-of-bounds
-`ConfigSet`, plus feedback loss and a stuck limit switch.
+`ConfigSet`, plus feedback loss, a stuck limit switch, an unbalanced tube sinking to its low
+stop in Hold, and elevation stopping at its high switch. The simulator does not say whether the
+real tube sinks: that depends on the torque that turns an unpowered servo, which has to be
+measured ([07](07-hardware.md#mount)).
 
 The first Rust end-to-end tests, `ground/ground-core/tests/sim.rs`, check the
 `ground-core` session against `telescope-sim`: Hello versions, telemetry in Hold, time

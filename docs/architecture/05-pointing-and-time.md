@@ -142,18 +142,18 @@ of `ground-ui`:
 
 **Acceptance in the simulator.** `ground-core/tests/pointing_sim.rs` runs Orient, go-to,
 sync and tracking against `telescope-sim` with a geared scenario: gear ratio 6:1 on az
-and el in both the sim's mount and the firmware config (an assumption: the real gear
-train is not built yet), a 0.4° hold band, a base pitched 1.5° and rolled −1° with a
+and el in both the sim's mount and the firmware config (the ratio that the
+mount is designed with), a 0.4° hold band, a base pitched 1.5° and rolled −1° with a
 heading of 37°, the default hard-iron bias and noise, and the sim's declination set to
 the WMM value for its place and date (the test checks the pipeline, not the model's
-agreement with an arbitrary field). Measured:
+agreement with an arbitrary field), and no gear play. Measured on 2026-12-26:
 
 | Check | Criterion | Measured |
 | --- | --- | --- |
-| Planned pointing after Orient | 2° | 0.05–0.12° |
-| Planned pointing on a second target after a sync | 0.5° | 0.02–0.21° |
-| Planned pointing on a named star after a sync | 0.5° | 0.04–0.11° |
-| Truth while tracking 120 s | 0.5° + following band | ≤ 0.42° (band ≤ 0.45°) |
+| Planned pointing after Orient | 2° | 0.06–0.13° |
+| Planned pointing on a second target after a sync | 0.5° | 0.06–0.13° |
+| Planned pointing on a named star after a sync | 0.5° | 0.05–0.12° |
+| Truth while tracking 120 s | 0.5° + following band | ≤ 0.39° (band ≤ 0.33°) |
 
 The star leg samples its track for 30 s.
 
@@ -162,6 +162,30 @@ While tracking, the setpoint moves slowly, so the firmware's hold band applies: 
 holds anywhere within 0.4° of it. A nudge smaller than the hold band therefore does
 nothing until nudges add up past the band, and then the axis jumps
 (`Axis::updateHold`).
+
+**Gear play.** The servo's feedback shows its own shaft, so play in the gears is a pointing
+error that the firmware cannot see. A sync keeps the play of the side the gears were on. The
+error therefore depends on the side a target is approached from: coming from the same side as
+at the sync, the play cancels; from the other side, all of it shows. Measured on the simulator
+(`gear_play_study`; play on both axes, a sync, then a second target at 26–30° elevation from
+both sides, 10 s each; the largest planned pointing error of each run):
+
+| Total play | No load, other side | Unbalanced tube, other side | Same side |
+| --- | --- | --- | --- |
+| 0° | 0.06° | | 0.06° |
+| 0.2° | 0.23°, 0.29°, 0.31°, 0.38° | | ≤ 0.13° |
+| 0.3° | 0.29°, 0.30°, 0.48° | 0.20° | ≤ 0.11° |
+| 0.4° | 0.44°, 0.54°, 0.56° | | ≤ 0.10° |
+| 0.6° | 0.83° | 0.48°, 0.51°, 0.63° | ≤ 0.13° |
+| 0.8° | 0.91° | | 0.17° |
+| 0.9° | | 0.73°, 0.77°, 0.81° | ≤ 0.07° |
+| 1.0° | 1.32° | | 0.32° |
+
+**The largest play that stayed under 0.5° in every run is 0.3°** (three runs with no load, one with). An
+unbalanced tube presses the elevation gears to one side, so that only the azimuth play is left;
+0.6° then passed one run of three. The error is about play × √(1 + cos² elevation) with no load
+and play × cos elevation with one, plus or minus the 0.1–0.2° that is there without play.
+At elevations below those measured it is up to 6 % (no load) or 13 % (load) larger.
 
 **Future replacements (not in V3):** two-star alignment; plate solving camera
 frames against a star catalog for automatic alignment and drift correction.

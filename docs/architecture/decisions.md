@@ -316,6 +316,14 @@ review; change freely.
 - **Why:** magnetometer readings taken in Hold are free of servo current (05), with
   no extra command. **Risk accepted:** if the gearing is not self-locking, the tube
   can drift in Hold; the drift shows in telemetry as a changing axis angle.
+- **Update (2026-12-26):** the mount has no friction pad and no counterweight, so the risk is
+  real if the tube is not balanced; the simulator can now show it (`sag_dps`). Hold, Fault,
+  Updating and a settled go-to all let an unbalanced tube sag. The tube goes through the horizon
+  limit to its stop at −10°, because no output is on to prevent it. The measured angle follows,
+  so the orientation stays valid, there is no fault, and the tube can be driven up again. During
+  a trajectory the firmware catches it: at 2°/s of sag, even with a center pulse that does not
+  hold the load, elevation stayed within 0.52° of its setpoint. Whether the real servo lets the
+  tube sag has to be measured (07, Mount).
 
 ### D29. Application core contracts: pure step, thin shell — Proposed
 
