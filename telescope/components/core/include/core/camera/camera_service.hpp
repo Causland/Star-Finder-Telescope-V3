@@ -86,6 +86,10 @@ public:
   /// Close the capture connection and stop listening.
   virtual void closeCapture() = 0;
 
+  /// Refuse every waiting capture client. Called while no photo is in progress, so a client too
+  /// late for its photo is not taken for the next one's.
+  virtual void refuseCaptureClients() = 0;
+
 protected:
   ~CameraLink() = default;
 };

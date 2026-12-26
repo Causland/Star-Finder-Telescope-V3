@@ -136,13 +136,8 @@ bool CaptureServer::captureListening(uint32_t /*captureId*/)
 
 bool CaptureServer::captureConnected()
 {
-  if (m_listenFd < 0)
+  if (m_listenFd < 0 || !m_armed)
   {
-    return false;
-  }
-  if (!m_armed)
-  {
-    refusePending();
     return false;
   }
   for (;;)
@@ -190,14 +185,15 @@ void CaptureServer::closeCapture()
 {
   closeClient();
   m_armed = false;
-  if (m_listenFd >= 0)
-  {
-    refusePending();
-  }
+  refuseCaptureClients();
 }
 
-void CaptureServer::refusePending() const
+void CaptureServer::refuseCaptureClients()
 {
+  if (m_listenFd < 0)
+  {
+    return;
+  }
   for (int fd{acceptCloseOnExec(m_listenFd)}; fd >= 0; fd = acceptCloseOnExec(m_listenFd))
   {
     close(fd);

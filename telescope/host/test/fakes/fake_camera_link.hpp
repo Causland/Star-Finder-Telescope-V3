@@ -53,6 +53,8 @@ public:
 
   void closeCapture() override { ++closeCalls; }
 
+  void refuseCaptureClients() override { ++refuseCalls; }
+
   bool connected{true};                             ///< `captureConnected()` returns this.
   bool failListen{false};                           ///< `captureListening()` returns false.
   std::optional<std::size_t> failCaptureAfterBytes; ///< `sendCapture()` fails past this total.
@@ -63,6 +65,7 @@ public:
   std::optional<uint32_t> lastListenId;        ///< Capture ID of the last `captureListening()`.
   int listenCalls{0};                          ///< Number of `captureListening()` calls.
   int closeCalls{0};                           ///< Number of `closeCapture()` calls.
+  int refuseCalls{0};                          ///< Number of `refuseCaptureClients()` calls.
   int sendCalls{0};                            ///< Number of `sendCapture()` calls.
 };
 

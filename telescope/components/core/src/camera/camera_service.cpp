@@ -137,6 +137,11 @@ void CameraService::step(uint64_t nowUs, bool updating, CameraLink& link)
     }
   }
 
+  if (m_state != CameraState::CAPTURING)
+  {
+    link.refuseCaptureClients();
+  }
+
   switch (m_state)
   {
   case CameraState::IDLE:

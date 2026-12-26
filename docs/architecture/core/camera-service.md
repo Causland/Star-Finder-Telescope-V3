@@ -94,6 +94,8 @@ the photo by at most `CAMERA_STEP_BYTES` (4096) frame bytes.
   `startCapture(UXGA)`, then send the length-delimited `CaptureHeader` (capture ID, size)
   and the JPEG. The telescope does not dial out. The link takes what it can without
   waiting; the rest stays buffered (one chunk at most) and goes first at the next step.
+  A client that connects while no photo is in progress is refused, so one too late for its
+  photo is not taken for the next one's.
 - **A photo fails** when nobody connects within 5 s, its size is not known within 5 s, the
   sensor fails, the frame does not fit the FIFO, the connection is lost, or the stream
   makes no progress for 5 s. The connection is then closed, which the ground station sees

@@ -348,6 +348,23 @@ TEST_F(CameraServiceTest, CaptureConnectTimeoutFails)
   EXPECT_EQ(m_sensor.startCalls, 0);
 }
 
+TEST_F(CameraServiceTest, CaptureClientsAreRefusedOnlyBetweenPhotos)
+{
+  m_link.connected = false;
+  core::CameraService service{m_sensor};
+  service.step(0, false, m_link);
+  EXPECT_EQ(m_link.refuseCalls, 1);
+  ASSERT_TRUE(service.liveView(true, 5.0F));
+  service.step(1, false, m_link);
+  EXPECT_EQ(m_link.refuseCalls, 2);
+
+  // The photo's own client can be waiting from the moment the capture is accepted.
+  ASSERT_TRUE(service.capture(2).has_value());
+  service.step(2, false, m_link);
+  service.step(3, false, m_link);
+  EXPECT_EQ(m_link.refuseCalls, 2);
+}
+
 TEST_F(CameraServiceTest, CaptureListenFailureFails)
 {
   m_link.failListen = true;

@@ -30,9 +30,9 @@ inline constexpr uint16_t LIVE_VIEW_PORT{8005};
 /// a client that connected before the server was armed is accepted too, since the ground
 /// station connects as soon as it has the capture reply, which can be before the camera task's
 /// next step arms the server. Any other connection is accepted and closed at once: a second
-/// client while one is held, one pending while unarmed, and any pending when a photo ends
-/// (no later photo can have been replied to yet, since the dispatcher refuses `Capture` while
-/// one is in progress and the photo ends inside a step).
+/// client while one is held, one pending between photos (`refuseCaptureClients`), and any
+/// pending when a photo ends (no later photo can have been replied to yet, since the dispatcher
+/// refuses `Capture` while one is in progress and the photo ends inside a step).
 ///
 /// Live-view datagrams go to the command client's address, set by the network task with
 /// `setLiveViewAddress`, at the port given at construction; nothing is sent while there is no
@@ -79,7 +79,7 @@ public:
   /// @return false before `listen`.
   [[nodiscard]] bool captureListening(uint32_t captureId) override;
 
-  /// Accept a pending client while armed; refuse every other pending connection.
+  /// While armed, accept a pending client and refuse any further one.
   ///
   /// @return whether a client is held.
   [[nodiscard]] bool captureConnected() override;
@@ -93,10 +93,10 @@ public:
   /// Close the client, disarm, and refuse any pending connection.
   void closeCapture() override;
 
-private:
-  /// Accept every pending connection and close it.
-  void refusePending() const;
+  /// Accept every pending connection and close it; nothing before `listen`.
+  void refuseCaptureClients() override;
 
+private:
   /// Close the client, if any.
   void closeClient();
 

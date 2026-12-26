@@ -1,6 +1,8 @@
 /// @file
 /// Tests for runtime::CaptureServer over loopback sockets.
 
+#include "core/camera/camera_service.hpp"
+#include "fakes/fake_camera_sensor.hpp"
 #include "runtime/capture_server.hpp"
 #include "runtime/udp_sender.hpp"
 
@@ -210,6 +212,7 @@ TEST(CaptureServer, LinkCallsFailBeforeListen)
   EXPECT_FALSE(server.captureListening(1));
   EXPECT_FALSE(server.captureConnected());
   EXPECT_FALSE(server.sendCapture(pattern(4)).has_value());
+  server.refuseCaptureClients();
   server.closeCapture();
 }
 
@@ -254,11 +257,11 @@ TEST_F(CaptureServerTest, ArmedServerAcceptsOneClientAndStreams)
   EXPECT_FALSE(server.captureConnected());
 }
 
-TEST_F(CaptureServerTest, UnarmedClientIsRefused)
+TEST_F(CaptureServerTest, ClientBetweenPhotosIsRefused)
 {
   const Client client{server.port()};
   ASSERT_TRUE(client.connected);
-  EXPECT_FALSE(server.captureConnected());
+  server.refuseCaptureClients();
   EXPECT_TRUE(client.closedByServer());
 }
 
@@ -272,6 +275,28 @@ TEST_F(CaptureServerTest, ClientLeftOverWhenACaptureEndsIsRefused)
 
   ASSERT_TRUE(server.captureListening(2)); // the next photo does not take the stale client
   EXPECT_FALSE(server.captureConnected());
+}
+
+TEST_F(CaptureServerTest, ClientTooLateForOnePhotoDoesNotTakeTheNext)
+{
+  test::FakeCameraSensor sensor;
+  core::CameraService service{sensor};
+  const Client late{server.port()}; // e.g. its photo already timed out
+  ASSERT_TRUE(late.connected);
+  service.step(0, false, server); // idle
+  EXPECT_TRUE(late.closedByServer());
+
+  ASSERT_TRUE(service.capture(1).has_value());
+  const Client client{server.port()};
+  ASSERT_TRUE(client.connected);
+  EXPECT_TRUE(eventually(
+      [&]
+      {
+        service.step(2, false, server);
+        return service.snapshot().state == core::CameraState::IDLE;
+      }));
+  EXPECT_EQ(service.snapshot().photosFailed, 0U);
+  EXPECT_EQ(client.receive(1).size(), 1U);
 }
 
 TEST_F(CaptureServerTest, ClientConnectingBeforeArmIsAccepted)
