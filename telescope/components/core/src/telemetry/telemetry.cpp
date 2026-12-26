@@ -6,12 +6,11 @@
 #include "core/axis_id.hpp"
 #include "core/config/config_store.hpp"
 #include "core/gps/gps.hpp"
+#include "core/link/message_encoder.hpp"
 #include "core/ota/ota_session.hpp"
 #include "core/supervisor/safety_supervisor.hpp"
 #include "core/text.hpp"
 #include "core/vec3.hpp"
-
-#include <pb_encode.h>
 
 #include <cassert>
 #include <cstddef>
@@ -208,11 +207,8 @@ float Telemetry::rateHz() const
 
 /// @details
 /// The first connection is not a reconnect.
-starfinder_Telemetry Telemetry::assemble(
-    const ControlSnapshot_t& control, const LinkSnapshot_t& link, const ConfigSnapshot_t& config,
-    // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): two counts; the names say which.
-    const std::optional<GpsFix_t>& gps, uint32_t freeHeapBytes, uint32_t logLinesDropped,
-    const OtaSnapshot_t& ota, const CameraSnapshot_t& camera) const
+starfinder_Telemetry Telemetry::assemble(const ControlSnapshot_t& control,
+                                         const TelemetryInputs_t& inputs) const
 {
   starfinder_Telemetry message = starfinder_Telemetry_init_zero;
   message.telescope_time_us = control.nowUs;
@@ -239,7 +235,7 @@ starfinder_Telemetry Telemetry::assemble(
   message.trajectory.index = control.trajectory.index;
   message.trajectory.time_to_end_us = control.trajectory.timeToEndUs;
 
-  if (gps)
+  if (const std::optional<GpsFix_t>& gps{inputs.gps})
   {
     message.has_gps = true;
     message.gps.lat_deg = gps->latDeg;
@@ -265,45 +261,38 @@ starfinder_Telemetry Telemetry::assemble(
 
   message.has_system = true;
   copyTruncated(message.system.firmware_version, m_firmwareVersion.data());
-  message.system.free_heap_bytes = freeHeapBytes;
+  message.system.free_heap_bytes = inputs.freeHeapBytes;
   message.system.has_link = true;
-  message.system.link.reconnects = link.connections > 0 ? link.connections - 1 : 0;
-  message.system.link.bytes_in = link.bytesIn;
-  message.system.link.bytes_out = link.bytesOut;
-  message.system.link.udp_drops = link.udpDrops;
-  message.system.log_lines_dropped = logLinesDropped;
+  message.system.link.reconnects = inputs.link.connections > 0 ? inputs.link.connections - 1 : 0;
+  message.system.link.bytes_in = inputs.link.bytesIn;
+  message.system.link.bytes_out = inputs.link.bytesOut;
+  message.system.link.udp_drops = inputs.link.udpDrops;
+  message.system.log_lines_dropped = inputs.logLinesDropped;
   message.system.tick_overruns = control.overruns;
-  message.system.ota_confirmed = ota.confirmed;
-  message.system.booted_pending_verify = ota.bootedPendingVerify;
-  message.system.last_ota_failure = toWire(ota.lastFailure);
+  message.system.ota_confirmed = inputs.ota.confirmed;
+  message.system.booted_pending_verify = inputs.ota.bootedPendingVerify;
+  message.system.last_ota_failure = toWire(inputs.ota.lastFailure);
   // Every fallback boots on the defaults; the boot log says why.
-  message.system.config_source = config.source == ConfigSource::STORED
+  message.system.config_source = inputs.config.source == ConfigSource::STORED
                                      ? starfinder_SystemState_ConfigSource_CONFIG_SOURCE_STORED
                                      : starfinder_SystemState_ConfigSource_CONFIG_SOURCE_DEFAULTS;
-  message.system.config_unsaved = config.unsaved;
+  message.system.config_unsaved = inputs.config.unsaved;
 
   message.has_camera = true;
-  message.camera.state = toWire(camera.state);
-  message.camera.frames_sent = camera.framesSent;
-  message.camera.frames_dropped = camera.framesDropped;
-  message.camera.photos_failed = camera.photosFailed;
-  message.camera.auto_exposure = camera.settings.autoExposure;
-  message.camera.exposure_us = camera.settings.exposureUs;
-  message.camera.gain = camera.settings.gain;
+  message.camera.state = toWire(inputs.camera.state);
+  message.camera.frames_sent = inputs.camera.framesSent;
+  message.camera.frames_dropped = inputs.camera.framesDropped;
+  message.camera.photos_failed = inputs.camera.photosFailed;
+  message.camera.auto_exposure = inputs.camera.settings.autoExposure;
+  message.camera.exposure_us = inputs.camera.settings.exposureUs;
+  message.camera.gain = inputs.camera.settings.gain;
   return message;
 }
 
 std::span<const std::byte> encodeTelemetry(const starfinder_Telemetry& message,
                                            std::span<std::byte, starfinder_Telemetry_size> out)
 {
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): std::byte and uint8_t alias.
-  auto* buffer{reinterpret_cast<pb_byte_t*>(out.data())};
-  pb_ostream_t stream = pb_ostream_from_buffer(buffer, out.size());
-  if (!pb_encode(&stream, &starfinder_Telemetry_msg, &message))
-  {
-    return {};
-  }
-  return out.first(stream.bytes_written);
+  return out.first(encodeMessage(starfinder_Telemetry_msg, &message, out).value_or(0));
 }
 
 } // namespace core

@@ -382,23 +382,20 @@ DispatchOutcome CommandDispatcher::handle(uint64_t nowUs, const starfinder_Reque
       return unsupported("camera_config");
     }
     const starfinder_CameraConfig& wire{request.command.camera_config};
-    CameraSettings_t applied;
-    CameraLimits_t limits{};
-    const RequestResult result{m_camera->configure(
-        {.autoExposure = wire.auto_exposure, .exposureUs = wire.exposure_us, .gain = wire.gain},
-        applied, limits)};
+    const std::expected<CameraApplied_t, RejectReason> result{m_camera->configure(
+        {.autoExposure = wire.auto_exposure, .exposureUs = wire.exposure_us, .gain = wire.gain})};
     if (!result)
     {
       return cameraRefusal(nowUs, result.error(), "gain");
     }
     starfinder_Response response{stamped(nowUs)};
     response.which_result = starfinder_Response_camera_config_tag;
-    response.result.camera_config = {.auto_exposure = applied.autoExposure,
-                                     .exposure_us = applied.exposureUs,
-                                     .gain = applied.gain,
-                                     .exposure_min_us = limits.exposureMinUs,
-                                     .exposure_max_us = limits.exposureMaxUs,
-                                     .gain_max = limits.gainMax};
+    response.result.camera_config = {.auto_exposure = result->settings.autoExposure,
+                                     .exposure_us = result->settings.exposureUs,
+                                     .gain = result->settings.gain,
+                                     .exposure_min_us = result->limits.exposureMinUs,
+                                     .exposure_max_us = result->limits.exposureMaxUs,
+                                     .gain_max = result->limits.gainMax};
     return response;
   }
   case starfinder_Request_config_get_tag:

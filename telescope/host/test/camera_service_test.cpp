@@ -556,15 +556,13 @@ TEST_F(CameraServiceTest, UpdatingStopsLiveViewAndRefusesCommands)
   EXPECT_EQ(service.snapshot().state, CameraState::IDLE);
   EXPECT_EQ(m_sensor.startCalls, 0);
 
-  core::CameraSettings_t applied{};
-  core::CameraLimits_t limits{};
   EXPECT_EQ(service.liveView(true, 5.0F), std::unexpected{RejectReason::WRONG_MODE});
   EXPECT_EQ(service.capture(1), std::unexpected{RejectReason::WRONG_MODE});
-  EXPECT_EQ(service.configure({}, applied, limits), std::unexpected{RejectReason::WRONG_MODE});
+  EXPECT_EQ(service.configure({}), std::unexpected{RejectReason::WRONG_MODE});
 
   service.step(2, false, m_link);
   EXPECT_TRUE(service.liveView(true, 5.0F).has_value());
-  EXPECT_TRUE(service.configure({}, applied, limits).has_value());
+  EXPECT_TRUE(service.configure({}).has_value());
 }
 
 TEST_F(CameraServiceTest, UpdatingDuringAPhotoForgetsLiveView)
@@ -583,27 +581,22 @@ TEST_F(CameraServiceTest, ConfigureWhileCapturingIsBusy)
 {
   core::CameraService service{m_sensor};
   ASSERT_TRUE(service.capture(0).has_value());
-  core::CameraSettings_t applied{};
-  core::CameraLimits_t limits{};
-  EXPECT_EQ(service.configure({}, applied, limits), std::unexpected{RejectReason::CAMERA_BUSY});
+  EXPECT_EQ(service.configure({}), std::unexpected{RejectReason::CAMERA_BUSY});
 }
 
 TEST_F(CameraServiceTest, ConfigureReturnsAppliedAndLimits)
 {
   core::CameraService service{m_sensor};
-  core::CameraSettings_t applied{};
-  core::CameraLimits_t limits{};
 
-  ASSERT_TRUE(
-      service
-          .configure({.autoExposure = false, .exposureUs = 100'000, .gain = 50.0F}, applied, limits)
-          .has_value());
-  EXPECT_FALSE(applied.autoExposure);
-  EXPECT_EQ(applied.exposureUs, 66000U);
-  EXPECT_FLOAT_EQ(applied.gain, 32.0F);
-  EXPECT_EQ(limits.exposureMinUs, 100U);
-  EXPECT_EQ(limits.exposureMaxUs, 66000U);
-  EXPECT_FLOAT_EQ(limits.gainMax, 32.0F);
+  const auto applied{
+      service.configure({.autoExposure = false, .exposureUs = 100'000, .gain = 50.0F})};
+  ASSERT_TRUE(applied.has_value());
+  EXPECT_FALSE(applied->settings.autoExposure);
+  EXPECT_EQ(applied->settings.exposureUs, 66000U);
+  EXPECT_FLOAT_EQ(applied->settings.gain, 32.0F);
+  EXPECT_EQ(applied->limits.exposureMinUs, 100U);
+  EXPECT_EQ(applied->limits.exposureMaxUs, 66000U);
+  EXPECT_FLOAT_EQ(applied->limits.gainMax, 32.0F);
   EXPECT_EQ(m_sensor.configureCalls, 0) << "configure itself must not touch the sensor";
 
   service.step(0, false, m_link);
@@ -615,16 +608,14 @@ TEST_F(CameraServiceTest, ConfigureReturnsAppliedAndLimits)
   service.step(1, false, m_link);
   EXPECT_EQ(m_sensor.configureCalls, 1) << "settings are applied once";
 
-  ASSERT_TRUE(
-      service.configure({.autoExposure = false, .exposureUs = 10, .gain = 0.5F}, applied, limits)
-          .has_value());
-  EXPECT_EQ(applied.exposureUs, 100U);
-  EXPECT_FLOAT_EQ(applied.gain, 1.0F);
+  const auto raised{service.configure({.autoExposure = false, .exposureUs = 10, .gain = 0.5F})};
+  ASSERT_TRUE(raised.has_value());
+  EXPECT_EQ(raised->settings.exposureUs, 100U);
+  EXPECT_FLOAT_EQ(raised->settings.gain, 1.0F);
 
   EXPECT_EQ(service.configure({.autoExposure = false,
                                .exposureUs = 1000,
-                               .gain = std::numeric_limits<float>::quiet_NaN()},
-                              applied, limits),
+                               .gain = std::numeric_limits<float>::quiet_NaN()}),
             std::unexpected{RejectReason::OUT_OF_RANGE});
 }
 
@@ -632,11 +623,8 @@ TEST_F(CameraServiceTest, FailedConfigureKeepsThePreviousSettings)
 {
   m_sensor.failConfigure = true;
   core::CameraService service{m_sensor};
-  core::CameraSettings_t applied{};
-  core::CameraLimits_t limits{};
   ASSERT_TRUE(
-      service.configure({.autoExposure = false, .exposureUs = 1000, .gain = 2.0F}, applied, limits)
-          .has_value());
+      service.configure({.autoExposure = false, .exposureUs = 1000, .gain = 2.0F}).has_value());
   service.step(0, false, m_link);
   EXPECT_TRUE(service.snapshot().settings.autoExposure);
   service.step(1, false, m_link);
@@ -646,11 +634,8 @@ TEST_F(CameraServiceTest, FailedConfigureKeepsThePreviousSettings)
 TEST_F(CameraServiceTest, PendingSettingsApplyBeforeThePhoto)
 {
   core::CameraService service{m_sensor};
-  core::CameraSettings_t applied{};
-  core::CameraLimits_t limits{};
   ASSERT_TRUE(
-      service.configure({.autoExposure = false, .exposureUs = 1000, .gain = 2.0F}, applied, limits)
-          .has_value());
+      service.configure({.autoExposure = false, .exposureUs = 1000, .gain = 2.0F}).has_value());
   ASSERT_TRUE(service.capture(0).has_value());
   service.step(0, false, m_link);
   EXPECT_EQ(m_sensor.configureCalls, 1);

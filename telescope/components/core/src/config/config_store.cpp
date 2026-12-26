@@ -3,8 +3,9 @@
 
 #include "core/config/config_store.hpp"
 
+#include "core/link/message_encoder.hpp"
+
 #include <pb_decode.h>
-#include <pb_encode.h>
 
 #include <cassert>
 #include <span>
@@ -81,12 +82,11 @@ std::expected<void, int> ConfigStore::save()
 {
   // cppcheck-suppress ignoredReturnValue ; false positive: it initializes `wire`.
   const starfinder_Config wire{toWire(m_current)};
-  pb_ostream_t stream{pb_ostream_from_buffer(m_blob.data(), m_blob.size())};
   // The buffer holds the largest Config, so encoding cannot fail.
-  [[maybe_unused]] const bool encoded{pb_encode(&stream, starfinder_Config_fields, &wire)};
-  assert(encoded);
-  if (auto saved{m_settings.save(std::as_bytes(std::span{m_blob}.first(stream.bytes_written)))};
-      !saved)
+  const std::optional<std::size_t> size{
+      encodeMessage(starfinder_Config_msg, &wire, std::as_writable_bytes(std::span{m_blob}))};
+  assert(size);
+  if (auto saved{m_settings.save(std::as_bytes(std::span{m_blob}.first(size.value_or(0))))}; !saved)
   {
     return saved;
   }

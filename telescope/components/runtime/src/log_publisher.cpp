@@ -3,10 +3,9 @@
 
 #include "runtime/log_publisher.hpp"
 
+#include "core/link/message_encoder.hpp"
 #include "core/log/log_line.hpp"
 #include "proto/log.pb.h"
-
-#include <pb_encode.h>
 
 #include <algorithm>
 #include <cstddef>
@@ -37,15 +36,11 @@ void LogPublisher::send(const core::LogLine_t& line)
   std::copy_n(line.text.begin(), length, static_cast<char*>(message.text));
   message.truncated = line.truncated;
 
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): std::byte and uint8_t alias.
-  auto* buffer{reinterpret_cast<pb_byte_t*>(m_datagram.data())};
-  pb_ostream_t stream = pb_ostream_from_buffer(buffer, m_datagram.size());
-  if (!pb_encode(&stream, &starfinder_LogLine_msg, &message))
+  if (const std::optional<std::size_t> size{
+          core::encodeMessage(starfinder_LogLine_msg, &message, m_datagram)})
   {
-    return;
+    m_sender.send(*address, m_port, std::span<const std::byte>{m_datagram}.first(*size));
   }
-  m_sender.send(*address, m_port,
-                std::span<const std::byte>{m_datagram}.first(stream.bytes_written));
 }
 
 } // namespace runtime

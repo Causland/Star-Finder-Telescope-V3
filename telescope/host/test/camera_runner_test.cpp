@@ -163,14 +163,10 @@ TEST(CameraRunner, SnapshotTracksService)
   runner.step(0, false, link); // starts and sends one 2000-byte VGA frame
   EXPECT_EQ(runner.snapshot().framesSent, 1U);
 
-  core::CameraSettings_t applied{};
-  core::CameraLimits_t limits{};
-  ASSERT_TRUE(
-      runner
-          .configure(
-              core::CameraSettings_t{.autoExposure = false, .exposureUs = 1000, .gain = 2.0F},
-              applied, limits)
-          .has_value());
+  ASSERT_TRUE(runner
+                  .configure(core::CameraSettings_t{
+                      .autoExposure = false, .exposureUs = 1000, .gain = 2.0F})
+                  .has_value());
   ASSERT_TRUE(runner.liveView(false, 0.0F).has_value());
   runner.step(10'000, false, link); // idle: applies the settings
   const core::CameraSnapshot_t snapshot{runner.snapshot()};

@@ -1,8 +1,10 @@
+/// @file
+/// Splits one live-view JPEG frame into datagram-sized chunks.
+
 #include "core/camera/live_view_chunker.hpp"
 
+#include "core/link/message_encoder.hpp"
 #include "proto/camera.pb.h"
-
-#include <pb_encode.h>
 
 #include <algorithm>
 #include <cstring>
@@ -34,12 +36,13 @@ std::size_t LiveViewChunker::chunkBytes(uint32_t index) const
   return std::min(CHUNK_BYTES, m_frameBytes - start);
 }
 
-bool LiveViewChunker::encode(std::span<const std::byte> chunkData, uint32_t chunkIndex,
-                             std::span<uint8_t> out, std::size_t& written) const
+std::optional<std::size_t> LiveViewChunker::encode(std::span<const std::byte> chunkData,
+                                                   uint32_t chunkIndex,
+                                                   std::span<uint8_t> out) const
 {
   if (chunkIndex >= chunkCount() || chunkData.size() != chunkBytes(chunkIndex))
   {
-    return false;
+    return std::nullopt;
   }
 
   starfinder_LiveViewChunk chunk = starfinder_LiveViewChunk_init_zero;
@@ -49,13 +52,7 @@ bool LiveViewChunker::encode(std::span<const std::byte> chunkData, uint32_t chun
   chunk.data.size = static_cast<pb_size_t>(chunkData.size());
   std::memcpy(chunk.data.bytes, chunkData.data(), chunkData.size());
 
-  pb_ostream_t stream = pb_ostream_from_buffer(out.data(), out.size());
-  if (!pb_encode(&stream, starfinder_LiveViewChunk_fields, &chunk))
-  {
-    return false;
-  }
-  written = stream.bytes_written;
-  return true;
+  return encodeMessage(starfinder_LiveViewChunk_msg, &chunk, std::as_writable_bytes(out));
 }
 
 } // namespace core

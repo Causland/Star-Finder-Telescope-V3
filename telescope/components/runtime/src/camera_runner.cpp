@@ -13,12 +13,11 @@ CameraRunner::CameraRunner(core::CameraSensor& sensor, std::size_t stepBytes)
   refresh();
 }
 
-core::RequestResult CameraRunner::configure(const core::CameraSettings_t& settings,
-                                            core::CameraSettings_t& applied,
-                                            core::CameraLimits_t& limits)
+std::expected<core::CameraApplied_t, core::RejectReason>
+CameraRunner::configure(const core::CameraSettings_t& settings)
 {
   const std::scoped_lock lock{m_mutex};
-  const auto result{m_service.configure(settings, applied, limits)};
+  const auto result{m_service.configure(settings)};
   refresh();
   return result;
 }

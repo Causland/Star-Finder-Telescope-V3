@@ -23,6 +23,7 @@ set(core_srcs
   src/imu/imu.cpp
   src/link/framing.cpp
   src/link/link_monitor.cpp
+  src/link/message_encoder.cpp
   src/log/event_logger.cpp
   src/log/log_capture.cpp
   src/log/log_forwarder.cpp

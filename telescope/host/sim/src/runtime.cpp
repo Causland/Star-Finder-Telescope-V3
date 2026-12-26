@@ -195,8 +195,12 @@ void Runtime::publishTelemetry(uint64_t nowUs)
     const std::scoped_lock lock{m_snapshotLock};
     m_telemetrySnapshot = m_published;
   }
-  m_publisher.publish(m_telemetrySnapshot, m_network.snapshot(), m_gps.fix(), FREE_HEAP_BYTES,
-                      m_logs.forwarder.dropped(), m_ota.snapshot(), m_camera.snapshot());
+  m_publisher.publish(m_telemetrySnapshot, {.link = m_network.snapshot(),
+                                            .gps = m_gps.fix(),
+                                            .freeHeapBytes = FREE_HEAP_BYTES,
+                                            .logLinesDropped = m_logs.forwarder.dropped(),
+                                            .ota = m_ota.snapshot(),
+                                            .camera = m_camera.snapshot()});
 }
 
 /// @details Event lines are formatted here, on the network thread, from the compact records the

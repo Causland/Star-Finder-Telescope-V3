@@ -288,9 +288,12 @@ void Runtime::publishTelemetry(uint64_t nowUs)
   portENTER_CRITICAL(&m_snapshotLock);
   m_telemetrySnapshot = m_published;
   portEXIT_CRITICAL(&m_snapshotLock);
-  m_publisher.publish(m_telemetrySnapshot, m_network.snapshot(), m_gps.fix(),
-                      esp_get_free_heap_size(), m_logs.forwarder.dropped(), m_ota.snapshot(),
-                      m_camera.snapshot());
+  m_publisher.publish(m_telemetrySnapshot, {.link = m_network.snapshot(),
+                                            .gps = m_gps.fix(),
+                                            .freeHeapBytes = esp_get_free_heap_size(),
+                                            .logLinesDropped = m_logs.forwarder.dropped(),
+                                            .ota = m_ota.snapshot(),
+                                            .camera = m_camera.snapshot()});
 }
 
 /// @details Event lines are formatted here, on the network task, from the compact records the

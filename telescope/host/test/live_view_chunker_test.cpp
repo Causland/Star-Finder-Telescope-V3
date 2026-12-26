@@ -32,12 +32,7 @@ using Datagram = std::array<uint8_t, 2048>;
 std::size_t encodeChunk(const core::LiveViewChunker& chunker, std::span<const std::byte> data,
                         uint32_t index, Datagram& out)
 {
-  std::size_t written = 0;
-  if (!chunker.encode(data, index, out, written))
-  {
-    return 0;
-  }
-  return written;
+  return chunker.encode(data, index, out).value_or(0);
 }
 // cppcheck-suppress-end constParameterReference
 

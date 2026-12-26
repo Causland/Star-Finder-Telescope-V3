@@ -1,8 +1,10 @@
+/// @file
+/// Camera service: live view and full-resolution photos.
+
 #include "core/camera/camera_service.hpp"
 
+#include "core/link/message_encoder.hpp"
 #include "proto/camera.pb.h"
-
-#include <pb_encode.h>
 
 #include <algorithm>
 #include <array>
@@ -30,8 +32,8 @@ CameraService::CameraService(CameraSensor& sensor, std::size_t stepBytes)
 {
 }
 
-RequestResult CameraService::configure(const CameraSettings_t& settings, CameraSettings_t& applied,
-                                       CameraLimits_t& limits)
+std::expected<CameraApplied_t, RejectReason>
+CameraService::configure(const CameraSettings_t& settings)
 {
   if (m_updating)
   {
@@ -54,9 +56,7 @@ RequestResult CameraService::configure(const CameraSettings_t& settings, CameraS
       .gain = std::max(MIN_GAIN, std::min(settings.gain, m_limits.gainMax)),
   };
   m_pending = clamped;
-  applied = clamped;
-  limits = m_limits;
-  return {};
+  return CameraApplied_t{.settings = clamped, .limits = m_limits};
 }
 
 RequestResult CameraService::liveView(bool enabled, float rateHz)
@@ -252,13 +252,14 @@ void CameraService::readLiveView(CameraLink& link)
       continue;
     }
 
-    std::size_t written{};
-    if (!m_chunker.encode(buffer.first(chunkBytes), m_chunkIndex, m_datagram, written))
+    const std::optional<std::size_t> written{
+        m_chunker.encode(buffer.first(chunkBytes), m_chunkIndex, m_datagram)};
+    if (!written)
     {
       dropFrame(); // unreachable: the chunk's size and index come from the chunker
       return;
     }
-    link.sendLiveView(std::span<const uint8_t>{m_datagram}.first(written));
+    link.sendLiveView(std::span<const uint8_t>{m_datagram}.first(*written));
     ++m_chunkIndex;
     m_chunkFill = 0;
     if (m_chunkIndex == m_chunker.chunkCount())
@@ -345,16 +346,15 @@ bool CameraService::startStream(std::size_t sizeBytes, uint64_t nowUs)
   header.capture_id = m_captureId;
   header.size_bytes = static_cast<uint32_t>(sizeBytes);
   // A one-byte length prefix: the header is at most 12 bytes.
-  std::array<uint8_t, starfinder_CaptureHeader_size + 1> frame{};
-  static_assert(frame.size() <= LiveViewChunker::CHUNK_BYTES);
-  pb_ostream_t stream = pb_ostream_from_buffer(frame.data(), frame.size());
-  if (!pb_encode_ex(&stream, &starfinder_CaptureHeader_msg, &header, PB_ENCODE_DELIMITED))
+  static_assert(starfinder_CaptureHeader_size + 1 <= LiveViewChunker::CHUNK_BYTES);
+  const std::optional<std::size_t> size{encodeMessage(starfinder_CaptureHeader_msg, &header,
+                                                      m_buffer, MessageFraming::LENGTH_PREFIXED)};
+  if (!size)
   {
     return false;
   }
-  std::ranges::copy(std::as_bytes(std::span{frame}.first(stream.bytes_written)), m_buffer.begin());
   m_unsentBegin = 0;
-  m_unsentEnd = stream.bytes_written;
+  m_unsentEnd = *size;
   m_captureRemaining = sizeBytes;
   m_lastProgressUs = nowUs;
   return true;

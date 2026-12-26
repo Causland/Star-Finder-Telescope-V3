@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 
 namespace core
@@ -37,15 +38,15 @@ public:
   /// @param[in] chunkData the chunk's bytes; exactly `chunkBytes(chunkIndex)` of them.
   /// @param[in] chunkIndex position of the chunk, below `chunkCount()`.
   /// @param[out] out buffer for the datagram.
-  /// @param[out] written set to the datagram's length on success.
   ///
-  /// @return false if the index or size is invalid or `out` is too small.
-  [[nodiscard]] bool encode(std::span<const std::byte> chunkData, uint32_t chunkIndex,
-                            std::span<uint8_t> out, std::size_t& written) const;
+  /// @return the datagram's length, or none if the index or size is invalid or `out` is too
+  ///         small.
+  [[nodiscard]] std::optional<std::size_t>
+  encode(std::span<const std::byte> chunkData, uint32_t chunkIndex, std::span<uint8_t> out) const;
 
 private:
-  uint32_t m_frameId;
-  std::size_t m_frameBytes;
+  uint32_t m_frameId;       ///< ID repeated in every chunk.
+  std::size_t m_frameBytes; ///< Total size of the frame.
 };
 
 } // namespace core

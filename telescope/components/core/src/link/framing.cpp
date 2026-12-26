@@ -3,8 +3,9 @@
 
 #include "core/link/framing.hpp"
 
+#include "core/link/message_encoder.hpp"
+
 #include <pb_decode.h>
-#include <pb_encode.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -25,16 +26,6 @@ const pb_byte_t* asPb(std::span<const std::byte> bytes)
 {
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): std::byte and uint8_t alias.
   return reinterpret_cast<const pb_byte_t*>(bytes.data());
-}
-
-/// Views writable bytes as the unsigned chars nanopb expects.
-///
-/// @param[in] bytes the bytes.
-/// @return the same memory as `pb_byte_t`.
-pb_byte_t* asPbMut(std::span<std::byte> bytes)
-{
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): std::byte and uint8_t alias.
-  return reinterpret_cast<pb_byte_t*>(bytes.data());
 }
 
 } // namespace
@@ -74,12 +65,9 @@ std::optional<starfinder_Request> decodeRequest(std::span<const std::byte> paylo
 std::span<const std::byte> encodeResponse(const starfinder_Response& response,
                                           std::span<std::byte, MAX_RESPONSE_FRAME> out)
 {
-  pb_ostream_t stream = pb_ostream_from_buffer(asPbMut(out), out.size());
-  if (!pb_encode_ex(&stream, &starfinder_Response_msg, &response, PB_ENCODE_DELIMITED))
-  {
-    return {};
-  }
-  return out.first(stream.bytes_written);
+  const std::optional<std::size_t> size{
+      encodeMessage(starfinder_Response_msg, &response, out, MessageFraming::LENGTH_PREFIXED)};
+  return out.first(size.value_or(0));
 }
 
 } // namespace core

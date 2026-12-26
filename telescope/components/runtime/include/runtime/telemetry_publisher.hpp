@@ -54,16 +54,10 @@ public:
   ///
   /// @param[in] control the control loop's latest snapshot, or none before its first tick, in
   ///            which case nothing is sent.
-  /// @param[in] link the network loop's snapshot; the sender's bytes and drops are added to it.
-  /// @param[in] gps the GPS fix, or none.
-  /// @param[in] freeHeapBytes free heap, in bytes.
-  /// @param[in] logLinesDropped log lines the forwarder lost so far.
-  /// @param[in] ota the OTA session's snapshot.
-  /// @param[in] camera the camera service's snapshot.
-  void publish(const std::optional<core::ControlSnapshot_t>& control, core::LinkSnapshot_t link,
-               const std::optional<core::GpsFix_t>& gps, uint32_t freeHeapBytes,
-               uint32_t logLinesDropped, const core::OtaSnapshot_t& ota,
-               const core::CameraSnapshot_t& camera);
+  /// @param[in] inputs the rest of the message. The link's snapshot is the network loop's; the
+  ///            sender's bytes and drops are added to it. The config is filled in here.
+  void publish(const std::optional<core::ControlSnapshot_t>& control,
+               core::TelemetryInputs_t inputs);
 
 private:
   const CommandServer& m_server;     ///< Knows the client's address.

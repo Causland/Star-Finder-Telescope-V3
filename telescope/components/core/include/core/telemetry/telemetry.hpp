@@ -30,6 +30,18 @@ inline constexpr float MIN_TELEMETRY_RATE_HZ{1.0F};
 inline constexpr float MAX_TELEMETRY_RATE_HZ{50.0F};
 /// @}
 
+/// What a telemetry message says besides the control loop's state.
+struct TelemetryInputs_t
+{
+  LinkSnapshot_t link{};                      ///< The link's snapshot.
+  ConfigSnapshot_t config{};                  ///< The config store's snapshot.
+  std::optional<GpsFix_t> gps = std::nullopt; ///< The GPS fix; without one the message has none.
+  uint32_t freeHeapBytes{};                   ///< Free heap, in bytes.
+  uint32_t logLinesDropped{};                 ///< Log lines lost, from `LogForwarder::dropped()`.
+  OtaSnapshot_t ota{};                        ///< The OTA session's snapshot.
+  CameraSnapshot_t camera{};                  ///< The camera service's snapshot.
+};
+
 /// Paces and builds the telemetry message (docs/architecture/core/telemetry.md).
 ///
 /// It reads only the snapshots it is given, so every field of one message describes the same
@@ -66,20 +78,11 @@ public:
   /// Build one message.
   ///
   /// @param[in] control the control loop's snapshot; its tick's time stamps the message.
-  /// @param[in] link the link's snapshot.
-  /// @param[in] config the config store's snapshot.
-  /// @param[in] gps the GPS fix, or none, which leaves the message without one.
-  /// @param[in] freeHeapBytes free heap, in bytes.
-  /// @param[in] logLinesDropped log lines the forwarder lost, from `LogForwarder::dropped()`.
-  /// @param[in] ota the OTA session's snapshot.
-  /// @param[in] camera the camera service's snapshot.
+  /// @param[in] inputs everything else the message says.
   ///
   /// @return the message.
-  [[nodiscard]] starfinder_Telemetry
-  assemble(const ControlSnapshot_t& control, const LinkSnapshot_t& link,
-           const ConfigSnapshot_t& config, const std::optional<GpsFix_t>& gps,
-           uint32_t freeHeapBytes, uint32_t logLinesDropped, const OtaSnapshot_t& ota,
-           const CameraSnapshot_t& camera) const;
+  [[nodiscard]] starfinder_Telemetry assemble(const ControlSnapshot_t& control,
+                                              const TelemetryInputs_t& inputs) const;
 
 private:
   /// Terminated version string.

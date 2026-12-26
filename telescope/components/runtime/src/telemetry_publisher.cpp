@@ -27,22 +27,18 @@ bool TelemetryPublisher::due(uint64_t nowUs)
 /// An encoding failure sends nothing. It cannot happen: the buffer holds the largest message,
 /// and the only string is always terminated.
 void TelemetryPublisher::publish(const std::optional<core::ControlSnapshot_t>& control,
-                                 core::LinkSnapshot_t link,
-                                 const std::optional<core::GpsFix_t>& gps, uint32_t freeHeapBytes,
-                                 uint32_t logLinesDropped, const core::OtaSnapshot_t& ota,
-                                 const core::CameraSnapshot_t& camera)
+                                 core::TelemetryInputs_t inputs)
 {
   const std::optional<uint32_t> address{m_server.clientAddress()};
   if (!control || !address)
   {
     return;
   }
-  link.bytesOut += m_sender.bytesOut();
-  link.udpDrops = m_sender.drops();
+  inputs.link.bytesOut += m_sender.bytesOut();
+  inputs.link.udpDrops = m_sender.drops();
+  inputs.config = m_config.snapshot();
   const std::span<const std::byte> bytes{
-      core::encodeTelemetry(m_telemetry.assemble(*control, link, m_config.snapshot(), gps,
-                                                 freeHeapBytes, logLinesDropped, ota, camera),
-                            m_datagram)};
+      core::encodeTelemetry(m_telemetry.assemble(*control, inputs), m_datagram)};
   if (!bytes.empty())
   {
     m_sender.send(*address, m_port, bytes);

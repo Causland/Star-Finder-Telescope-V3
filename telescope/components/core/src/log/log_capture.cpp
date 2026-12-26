@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string_view>
 
@@ -20,29 +21,23 @@ namespace
 constexpr char ESCAPE{'\x1b'}; ///< Starts an ANSI sequence.
 
 /// @param[in] letter a candidate level letter.
-/// @param[out] level the level, if the letter is one.
-/// @return the letter names a level.
-bool levelFromLetter(char letter, LogLevel& level)
+/// @return the level it names, or none.
+std::optional<LogLevel> levelFromLetter(char letter)
 {
   switch (letter)
   {
   case 'E':
-    level = LogLevel::ERROR;
-    return true;
+    return LogLevel::ERROR;
   case 'W':
-    level = LogLevel::WARN;
-    return true;
+    return LogLevel::WARN;
   case 'I':
-    level = LogLevel::INFO;
-    return true;
+    return LogLevel::INFO;
   case 'D':
-    level = LogLevel::DEBUG;
-    return true;
+    return LogLevel::DEBUG;
   case 'V':
-    level = LogLevel::VERBOSE;
-    return true;
+    return LogLevel::VERBOSE;
   default:
-    return false;
+    return std::nullopt;
   }
 }
 
@@ -112,7 +107,7 @@ LogLine_t parseLogLine(std::string_view raw, bool rawTruncated)
   // The prefix is `L (`: the letter, a space, an opening bracket.
   if (text.size() >= 3 && text[1] == ' ' && text[2] == '(')
   {
-    (void)levelFromLetter(text[0], level);
+    level = levelFromLetter(text[0]).value_or(level);
   }
   LogLine_t line{makeLogLine(level, text)};
   line.truncated = line.truncated || cut;

@@ -31,9 +31,9 @@ struct CameraSettings_t
 /// Range of the manual exposure and gain the sensor accepts.
 struct CameraLimits_t
 {
-  uint32_t exposureMinUs;
-  uint32_t exposureMaxUs;
-  float gainMax;
+  uint32_t exposureMinUs{}; ///< Shortest manual exposure, in µs.
+  uint32_t exposureMaxUs{}; ///< Longest manual exposure, in µs.
+  float gainMax{};          ///< Largest manual gain multiplier.
 };
 
 /// One camera sensor that captures JPEG frames into a hardware FIFO.

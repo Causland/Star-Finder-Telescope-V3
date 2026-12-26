@@ -100,6 +100,13 @@ protected:
   ~CameraLink() = default;
 };
 
+/// What accepted settings come to.
+struct CameraApplied_t
+{
+  CameraSettings_t settings; ///< To be applied: manual values clamped to the sensor's limits.
+  CameraLimits_t limits;     ///< The sensor's limits.
+};
+
 /// The camera commands, as the command dispatcher sees them. None performs sensor or link
 /// I/O: each only records the request, which the next `CameraService::step` carries out.
 class CameraControl
@@ -114,14 +121,10 @@ public:
   /// Accept new exposure and gain, applied at the next step.
   ///
   /// @param[in] settings the requested settings.
-  /// @param[out] applied the settings that will be applied: manual values clamped to the
-  ///                     sensor's limits. Set only on acceptance.
-  /// @param[out] limits the sensor's limits. Set only on acceptance.
-  /// @return accepted; `WRONG_MODE` while updating; `CAMERA_BUSY` while capturing;
+  /// @return what will be applied; `WRONG_MODE` while updating; `CAMERA_BUSY` while capturing;
   ///         `OUT_OF_RANGE` for a gain that is not a number.
-  [[nodiscard]] virtual RequestResult configure(const CameraSettings_t& settings,
-                                                CameraSettings_t& applied,
-                                                CameraLimits_t& limits) = 0;
+  [[nodiscard]] virtual std::expected<CameraApplied_t, RejectReason>
+  configure(const CameraSettings_t& settings) = 0;
 
   /// Turn live view on at `rateHz`, or off.
   ///
@@ -175,8 +178,8 @@ public:
   /// @param[in] stepBytes most frame bytes one step reads; at least 1.
   explicit CameraService(CameraSensor& sensor, std::size_t stepBytes = CAMERA_STEP_BYTES);
 
-  [[nodiscard]] RequestResult configure(const CameraSettings_t& settings, CameraSettings_t& applied,
-                                        CameraLimits_t& limits) override;
+  [[nodiscard]] std::expected<CameraApplied_t, RejectReason>
+  configure(const CameraSettings_t& settings) override;
   [[nodiscard]] RequestResult liveView(bool enabled, float rateHz) override;
   [[nodiscard]] std::expected<uint32_t, RejectReason> capture(uint64_t nowUs) override;
   [[nodiscard]] uint16_t capturePort() const override;

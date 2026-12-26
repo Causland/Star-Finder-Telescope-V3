@@ -38,9 +38,8 @@ public:
 
   // Dispatcher side.
 
-  [[nodiscard]] core::RequestResult configure(const core::CameraSettings_t& settings,
-                                              core::CameraSettings_t& applied,
-                                              core::CameraLimits_t& limits) override;
+  [[nodiscard]] std::expected<core::CameraApplied_t, core::RejectReason>
+  configure(const core::CameraSettings_t& settings) override;
   [[nodiscard]] core::RequestResult liveView(bool enabled, float rateHz) override;
   [[nodiscard]] std::expected<uint32_t, core::RejectReason> capture(uint64_t nowUs) override;
   [[nodiscard]] uint16_t capturePort() const override;

@@ -153,18 +153,17 @@ starfinder_Config kpConfig(std::size_t axis, double kp)
 class FakeCameraControl final : public core::CameraControl
 {
 public:
-  core::RequestResult configure(const core::CameraSettings_t& settings,
-                                core::CameraSettings_t& applied,
-                                core::CameraLimits_t& limits) override
+  std::expected<core::CameraApplied_t, RejectReason>
+  configure(const core::CameraSettings_t& settings) override
   {
     requested = settings;
     if (refusal)
     {
       return std::unexpected{*refusal};
     }
-    applied = {.autoExposure = settings.autoExposure, .exposureUs = 9'000, .gain = 2.5F};
-    limits = {.exposureMinUs = 100, .exposureMaxUs = 40'000, .gainMax = 8.0F};
-    return {};
+    return core::CameraApplied_t{
+        .settings = {.autoExposure = settings.autoExposure, .exposureUs = 9'000, .gain = 2.5F},
+        .limits = {.exposureMinUs = 100, .exposureMaxUs = 40'000, .gainMax = 8.0F}};
   }
 
   core::RequestResult liveView(bool enabled, float rateHz) override

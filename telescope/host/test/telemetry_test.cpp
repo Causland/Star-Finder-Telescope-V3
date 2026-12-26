@@ -38,25 +38,12 @@ protected:
   /// @return the message.
   [[nodiscard]] starfinder_Telemetry assemble() const
   {
-    return m_telemetry.assemble(m_control, m_link, m_config, m_gps, m_freeHeapBytes,
-                                m_logLinesDropped, m_ota, m_camera);
+    return m_telemetry.assemble(m_control, m_inputs);
   }
 
   core::Telemetry m_telemetry{"v1", 10.0F}; ///< Under test.
-  // cppcheck-suppress unusedStructMember ; false positive: `assemble` reads it.
-  core::CameraSnapshot_t m_camera;   ///< The camera service's snapshot.
-  core::ControlSnapshot_t m_control; ///< The control loop's snapshot.
-  // cppcheck-suppress unusedStructMember ; false positive: `assemble` reads it.
-  core::LinkSnapshot_t m_link; ///< The link's snapshot.
-  // cppcheck-suppress unusedStructMember ; false positive: `assemble` reads it.
-  core::ConfigSnapshot_t m_config;     ///< The config store's snapshot.
-  std::optional<core::GpsFix_t> m_gps; ///< The GPS fix.
-  // cppcheck-suppress unusedStructMember ; false positive: `assemble` reads it.
-  uint32_t m_freeHeapBytes{}; ///< Free heap, in bytes.
-  // cppcheck-suppress unusedStructMember ; false positive: `assemble` reads it.
-  uint32_t m_logLinesDropped{}; ///< Lines the log forwarder lost.
-  // cppcheck-suppress unusedStructMember ; false positive: `assemble` reads it.
-  core::OtaSnapshot_t m_ota; ///< The OTA session's snapshot.
+  core::ControlSnapshot_t m_control;        ///< The control loop's snapshot.
+  core::TelemetryInputs_t m_inputs;         ///< The other snapshots.
 };
 
 /// Expects every field of a wire axis to match a snapshot that has a setpoint and an output.
@@ -78,13 +65,13 @@ void expectAxis(const starfinder_AxisState& wire, const core::AxisSnapshot_t& ax
 
 TEST_F(TelemetryTest, OtaFieldsFromSnapshot)
 {
-  m_ota = {.confirmed = false, .lastFailure = core::OtaFailure::HASH};
+  m_inputs.ota = {.confirmed = false, .lastFailure = core::OtaFailure::HASH};
   const starfinder_Telemetry message{assemble()};
   EXPECT_FALSE(message.system.ota_confirmed);
   EXPECT_EQ(message.system.last_ota_failure, starfinder_OtaFailure_OTA_FAILURE_HASH);
   EXPECT_FALSE(message.system.booted_pending_verify);
 
-  m_ota = {.confirmed = true, .bootedPendingVerify = true};
+  m_inputs.ota = {.confirmed = true, .bootedPendingVerify = true};
   const starfinder_Telemetry booted{assemble()};
   EXPECT_TRUE(booted.system.ota_confirmed);
   EXPECT_TRUE(booted.system.booted_pending_verify);
@@ -242,11 +229,11 @@ TEST_F(TelemetryTest, MissingImuVectorsStayAbsent)
 
 TEST_F(TelemetryTest, MapsSystem)
 {
-  m_link.connections = 3;
-  m_link.bytesIn = 10;
-  m_link.bytesOut = 20;
-  m_link.udpDrops = 4;
-  m_freeHeapBytes = 1234;
+  m_inputs.link.connections = 3;
+  m_inputs.link.bytesIn = 10;
+  m_inputs.link.bytesOut = 20;
+  m_inputs.link.udpDrops = 4;
+  m_inputs.freeHeapBytes = 1234;
   m_control.overruns = 5;
 
   const starfinder_Telemetry message{assemble()};
@@ -278,7 +265,7 @@ TEST_F(TelemetryTest, LogLinesDroppedIsTheForwardersCount)
 {
   EXPECT_EQ(assemble().system.log_lines_dropped, 0U);
 
-  m_logLinesDropped = 136;
+  m_inputs.logLinesDropped = 136;
 
   EXPECT_EQ(assemble().system.log_lines_dropped, 136U);
 }
@@ -290,11 +277,11 @@ TEST_F(TelemetryTest, GpsIsAbsentWithoutAFix)
 
 TEST_F(TelemetryTest, MapsGps)
 {
-  m_gps = core::GpsFix_t{.latDeg = -33.8583333,
-                         .lonDeg = 151.2125,
-                         .altM = 46.9,
-                         .utcUnixMs = 1'797'304'365'000,
-                         .ageUs = 250'000};
+  m_inputs.gps = core::GpsFix_t{.latDeg = -33.8583333,
+                                .lonDeg = 151.2125,
+                                .altM = 46.9,
+                                .utcUnixMs = 1'797'304'365'000,
+                                .ageUs = 250'000};
 
   const starfinder_Telemetry message{assemble()};
 
@@ -308,12 +295,12 @@ TEST_F(TelemetryTest, MapsGps)
 
 TEST_F(TelemetryTest, MapsConfigSourceAndUnsaved)
 {
-  m_config = {.source = core::ConfigSource::STORED, .unsaved = true};
+  m_inputs.config = {.source = core::ConfigSource::STORED, .unsaved = true};
   starfinder_Telemetry message{assemble()};
   EXPECT_EQ(message.system.config_source, starfinder_SystemState_ConfigSource_CONFIG_SOURCE_STORED);
   EXPECT_TRUE(message.system.config_unsaved);
 
-  m_config = {.source = core::ConfigSource::INVALID, .unsaved = false};
+  m_inputs.config = {.source = core::ConfigSource::INVALID, .unsaved = false};
   message = assemble();
   EXPECT_EQ(message.system.config_source,
             starfinder_SystemState_ConfigSource_CONFIG_SOURCE_DEFAULTS);
@@ -330,11 +317,11 @@ TEST(TelemetryRateTest, StartsAtTheGivenRate)
 
 TEST_F(TelemetryTest, CameraStateIsAssembled)
 {
-  m_camera = {.state = core::CameraState::LIVE_VIEW,
-              .framesSent = 12,
-              .framesDropped = 3,
-              .photosFailed = 1,
-              .settings = {.autoExposure = false, .exposureUs = 7'000, .gain = 2.0F}};
+  m_inputs.camera = {.state = core::CameraState::LIVE_VIEW,
+                     .framesSent = 12,
+                     .framesDropped = 3,
+                     .photosFailed = 1,
+                     .settings = {.autoExposure = false, .exposureUs = 7'000, .gain = 2.0F}};
 
   const starfinder_Telemetry message{assemble()};
 
@@ -350,9 +337,9 @@ TEST_F(TelemetryTest, CameraStateIsAssembled)
 
 TEST_F(TelemetryTest, CaptureAndIdleStatesMapToTheWire)
 {
-  m_camera.state = core::CameraState::CAPTURING;
+  m_inputs.camera.state = core::CameraState::CAPTURING;
   EXPECT_EQ(assemble().camera.state, starfinder_CameraState_State_STATE_CAPTURING);
-  m_camera.state = core::CameraState::IDLE;
+  m_inputs.camera.state = core::CameraState::IDLE;
   EXPECT_EQ(assemble().camera.state, starfinder_CameraState_State_STATE_IDLE);
 }
 
@@ -362,7 +349,7 @@ TEST_F(TelemetryTest, LongVersionIsTruncated)
 
   const starfinder_Telemetry message{
       // cppcheck-suppress ignoredReturnValue ; false positive: it initializes `message`.
-      telemetry.assemble(m_control, m_link, m_config, m_gps, m_freeHeapBytes, 0, {}, {})};
+      telemetry.assemble(m_control, m_inputs)};
 
   EXPECT_EQ(std::string_view{message.system.firmware_version}, std::string(47, 'x'));
 }
