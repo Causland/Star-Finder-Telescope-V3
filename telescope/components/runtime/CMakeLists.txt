@@ -14,6 +14,7 @@ set(runtime_srcs
   src/ota_service.cpp
   src/control_runner.cpp
   src/network_loop.cpp
+  src/tcp_socket.cpp
   src/telemetry_publisher.cpp
   src/udp_sender.cpp)
 

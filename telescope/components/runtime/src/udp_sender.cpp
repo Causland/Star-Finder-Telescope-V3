@@ -3,6 +3,8 @@
 
 #include "runtime/udp_sender.hpp"
 
+#include "close_on_exec.hpp"
+
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -15,19 +17,6 @@
 
 namespace runtime
 {
-
-namespace
-{
-
-#ifdef __linux__
-/// Socket type flag that makes a new socket close-on-exec, so a re-exec'd simulator does
-/// not inherit it. lwIP has no `exec`, so it needs none.
-constexpr int CLOSE_ON_EXEC{SOCK_CLOEXEC};
-#else
-constexpr int CLOSE_ON_EXEC{0};
-#endif
-
-} // namespace
 
 UdpSender::~UdpSender()
 {

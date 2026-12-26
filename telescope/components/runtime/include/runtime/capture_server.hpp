@@ -4,6 +4,7 @@
 #pragma once
 
 #include "core/camera/camera_service.hpp"
+#include "runtime/tcp_socket.hpp"
 #include "runtime/udp_sender.hpp"
 
 #include <atomic>
@@ -52,7 +53,7 @@ public:
   CaptureServer(CaptureServer&&) = delete;
   CaptureServer& operator=(CaptureServer&&) = delete;
   /// Closes the client and the listener.
-  ~CaptureServer();
+  ~CaptureServer() = default;
 
   /// Opens the listening socket on all IPv4 interfaces.
   ///
@@ -103,15 +104,11 @@ public:
   void refuseCaptureClients() override;
 
 private:
-  /// Close the client, if any.
-  void closeClient();
-
   UdpSender& m_sender;                        ///< Live-view socket.
   uint16_t m_liveViewPort;                    ///< Ground station's live-view port; 0 is off.
   std::atomic<uint32_t> m_liveViewAddress{0}; ///< Command client's IPv4, host order; 0 is none.
-  int m_listenFd{-1};                         ///< Listening socket, or -1.
-  int m_clientFd{-1};                         ///< Capture client socket, or -1.
-  uint16_t m_port{};                          ///< Bound port.
+  TcpListener m_listener;                     ///< Listening socket.
+  TcpSocket m_client;                         ///< Capture client, if any.
   bool m_armed{false};                        ///< A photo is waiting for its client.
 };
 

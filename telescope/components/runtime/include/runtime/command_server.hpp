@@ -4,6 +4,7 @@
 #pragma once
 
 #include "core/link/framing.hpp"
+#include "runtime/tcp_socket.hpp"
 
 #include <array>
 #include <cstddef>
@@ -30,7 +31,7 @@ public:
   CommandServer(CommandServer&&) = delete;
   CommandServer& operator=(CommandServer&&) = delete;
   /// Closes the client and the listener.
-  ~CommandServer();
+  ~CommandServer() = default;
 
   /// Opens the listening socket on all IPv4 interfaces.
   /// @param[in] port TCP port; 0 picks a free one (see `port()`).
@@ -81,9 +82,8 @@ public:
   [[nodiscard]] uint64_t bytesOut() const;
 
 private:
-  int m_listenFd{-1};                                      ///< Listening socket, or -1.
-  int m_clientFd{-1};                                      ///< Client socket, or -1.
-  uint16_t m_port{};                                       ///< Bound port.
+  TcpListener m_listener;                                  ///< Listening socket.
+  TcpSocket m_client;                                      ///< Client, if any.
   uint32_t m_clientAddress{};                              ///< Client IPv4, host order.
   std::array<std::byte, core::MAX_RESPONSE_FRAME> m_out{}; ///< Queued output.
   std::size_t m_outLength{};                               ///< Valid bytes in `m_out`.

@@ -4,6 +4,7 @@
 #pragma once
 
 #include "runtime/ota_service.hpp"
+#include "runtime/tcp_socket.hpp"
 
 #include <array>
 #include <cstddef>
@@ -30,7 +31,7 @@ public:
   OtaServer(OtaServer&&) = delete;
   OtaServer& operator=(OtaServer&&) = delete;
   /// Closes the client and the listener.
-  ~OtaServer();
+  ~OtaServer() = default;
 
   /// Opens the listening socket on all IPv4 interfaces.
   ///
@@ -54,11 +55,6 @@ private:
   /// Size of `m_buffer`, the most bytes read per pass.
   static constexpr std::size_t BUFFER_BYTES{4096};
 
-  /// Block until the listener or client is readable, or the timeout expires.
-  ///
-  /// @param[in] timeoutMs the longest wait, in ms.
-  void wait(int timeoutMs) const;
-
   /// Accept every pending connection; keep one if the session can take it.
   ///
   /// @param[in] nowUs telescope clock, in µs.
@@ -69,13 +65,9 @@ private:
   /// @param[in] nowUs telescope clock, in µs.
   void receive(uint64_t nowUs);
 
-  /// Close the client, if any.
-  void closeClient();
-
   OtaService& m_service;                          ///< The session fed.
-  int m_listenFd{-1};                             ///< Listening socket, or -1.
-  int m_clientFd{-1};                             ///< Client socket, or -1.
-  uint16_t m_port{};                              ///< Bound port.
+  TcpListener m_listener;                         ///< Listening socket.
+  TcpSocket m_client;                             ///< Client, if any.
   std::array<std::byte, BUFFER_BYTES> m_buffer{}; ///< Received image bytes.
 };
 
