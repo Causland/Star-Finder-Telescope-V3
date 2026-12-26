@@ -5,10 +5,11 @@
 //! previous one has ended, so commands reach the session in the order they were given. A
 //! new stop cancels the task before it (a move or a stop still being retried); a new move
 //! cancels a stop still being retried (the move replaces it) but lets an earlier move
-//! finish. Only a rate jog may replace a stop the telescope has not accepted yet; a step,
-//! go-to or track start is refused until it has, and one that fails after a manual move
-//! stops the mount. Cancelling never interrupts the wait for the task before, which keeps the order
-//! through a chain of cancelled tasks.
+//! finish. Once a stop has failed (it shows as unconfirmed) only a rate jog may replace it;
+//! a step, go-to or track start is refused until the telescope accepts it. A stop still
+//! waiting for its first answer is replaced by any move. A step, go-to or track start that
+//! fails after a manual move stops the mount. Cancelling never interrupts the wait for the
+//! task before, which keeps the order through a chain of cancelled tasks.
 
 use super::connection::trajectory_abort;
 use super::jog::{JogCommand, Prelude, move_prelude, positive};

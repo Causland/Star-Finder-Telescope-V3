@@ -60,16 +60,23 @@ const WARN: Color32 = Color32::from_rgb(255, 120, 80);
 pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut ConfigState) -> Vec<Intent> {
     let mut intents = Vec::new();
     let view = &snapshot.config;
+    let connected = matches!(snapshot.connection, ConnectionView::Connected { .. });
     if view.telescope.is_none() {
-        let loading = view.busy == Some(ConfigOp::Load);
-        ui.label(if loading {
-            "loading…"
+        if view.busy == Some(ConfigOp::Load) {
+            ui.label("loading…");
+        } else if connected {
+            ui.label("the config is not loaded");
+            if let Some(notice) = &view.notice {
+                ui.label(notice);
+            }
+            if ui.button("Reload").clicked() {
+                intents.push(Intent::ConfigReload);
+            }
         } else {
-            "not connected"
-        });
+            ui.label("not connected");
+        }
         return intents;
     }
-    let connected = matches!(snapshot.connection, ConnectionView::Connected { .. });
     let idle = connected && view.busy.is_none();
     let system = snapshot.telemetry.as_ref().and_then(|t| t.system.as_ref());
     let unsaved = system.is_some_and(|s| s.config_unsaved);

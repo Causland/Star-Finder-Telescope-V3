@@ -204,6 +204,24 @@ async fn stop_when_idle_sends_trajectory_abort() {
 }
 
 #[tokio::test]
+async fn a_stop_is_logged_before_the_telescope_answers() {
+    let (controller, mut fake, port) = connected().await;
+    send_telemetry_to(port, hold(1_000_000)).await;
+    wait_snapshot(&controller, |s| s.telemetry.is_some()).await;
+    controller.send(Intent::Stop);
+    assert!(is_abort(&next(&mut fake).await));
+    // Not answered yet, and well inside the request timeout.
+    let mut snapshot = controller.snapshot();
+    let shown = snapshot.wait_for(|s| {
+        s.log
+            .iter()
+            .any(|entry| entry.text == "stop: trajectory abort")
+    });
+    assert!(timeout(Duration::from_millis(500), shown).await.is_ok());
+    fake.accept().await;
+}
+
+#[tokio::test]
 async fn rejected_stop_is_retried_until_accepted() {
     let (controller, mut fake, port) = connected().await;
     send_telemetry_to(port, hold(1_000_000)).await;
@@ -2977,6 +2995,36 @@ mod config {
         snapshot.config.notice.clone().unwrap()
     }
 
+    /// The kind of the log entry with this text.
+    fn kind_of(controller: &ControllerHandle, text: &str) -> LogKind {
+        let snapshot = controller.snapshot().borrow().clone();
+        let entry = snapshot.log.iter().find(|entry| entry.text == text);
+        entry
+            .unwrap_or_else(|| panic!("no {text:?} in the log"))
+            .kind
+    }
+
+    #[tokio::test]
+    async fn a_failed_import_is_logged_as_a_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        let (controller, _fake) = with_folder(dir.path()).await;
+        controller.send(Intent::ConfigImport("missing".into()));
+        let notice = notice_with(&controller, "import: ").await;
+        assert_eq!(
+            kind_of(&controller, &format!("config {notice}")),
+            LogKind::Warning
+        );
+        controller.send(Intent::ConfigExport {
+            name: "ok".into(),
+            overwrite: false,
+        });
+        let notice = notice_with(&controller, "exported to").await;
+        assert_eq!(
+            kind_of(&controller, &format!("config {notice}")),
+            LogKind::Info
+        );
+    }
+
     #[tokio::test]
     async fn export_writes_the_telescope_values_not_staged_edits() {
         let dir = tempfile::tempdir().unwrap();
@@ -3012,6 +3060,10 @@ mod config {
         controller.send(export(false));
         let notice = notice_with(&controller, "exists").await;
         assert_eq!(notice, "bench.toml exists");
+        assert_eq!(
+            kind_of(&controller, "config bench.toml exists"),
+            LogKind::Warning
+        );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "marker");
         controller.send(export(true));
         wait_snapshot(&controller, |s| {

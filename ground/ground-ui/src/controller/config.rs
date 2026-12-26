@@ -230,8 +230,8 @@ impl Controller {
         }
     }
 
-    fn config_notice(&mut self, text: String) {
-        self.log(LogKind::Info, format!("config {text}"));
+    fn config_notice(&mut self, kind: LogKind, text: String) {
+        self.log(kind, format!("config {text}"));
         self.telescope_config.view.notice = Some(text);
     }
 
@@ -276,7 +276,10 @@ impl Controller {
     /// Writes the telescope's config (not the staged edits) to `<name>.toml`.
     pub(super) fn config_export(&mut self, name: &str, overwrite: bool) {
         let Some(telescope) = self.telescope_config.view.telescope else {
-            self.config_notice("export: the config is not loaded yet".into());
+            self.config_notice(
+                LogKind::Warning,
+                "export: the config is not loaded yet".into(),
+            );
             return;
         };
         let now = SystemTime::now();
@@ -295,18 +298,21 @@ impl Controller {
             std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
             Ok(path)
         });
-        let text = match result {
-            Ok(path) => format!("exported to {}", path.display()),
-            Err(error) => error,
+        let (kind, text) = match result {
+            Ok(path) => (LogKind::Info, format!("exported to {}", path.display())),
+            Err(error) => (LogKind::Warning, error),
         };
-        self.config_notice(text);
+        self.config_notice(kind, text);
         self.config_list_files();
     }
 
     /// Stages what the file changes from the telescope's config; sends nothing.
     pub(super) fn config_import(&mut self, name: &str) {
         if self.telescope_config.view.telescope.is_none() {
-            self.config_notice("import: the config is not loaded yet".into());
+            self.config_notice(
+                LogKind::Warning,
+                "import: the config is not loaded yet".into(),
+            );
             return;
         }
         let imported = self
@@ -318,7 +324,7 @@ impl Controller {
         let imported = match imported {
             Ok(imported) => imported,
             Err(error) => {
-                self.config_notice(format!("import: {error}"));
+                self.config_notice(LogKind::Warning, format!("import: {error}"));
                 return;
             }
         };
@@ -335,7 +341,7 @@ impl Controller {
         if !imported.skipped.is_empty() {
             text.push_str(&format!("; skipped: {}", imported.skipped.join(", ")));
         }
-        self.config_notice(text);
+        self.config_notice(LogKind::Info, text);
     }
 
     pub(super) fn config_unstage(&mut self, path: &'static str) {

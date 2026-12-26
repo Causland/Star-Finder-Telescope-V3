@@ -90,18 +90,21 @@ pub(super) async fn send_stop_until_accepted(
         }
         let manual_stop = manual_stop_wanted(mode(session), manual, first, manual_refused);
         first = false;
-        let (kind, result) = match tracker.take() {
-            Some(tracker) => ("track stop", tracker.stop().await),
-            None if manual_stop => ("manual stop", session.manual_stop().await.map_err(into)),
-            None => (
-                "trajectory abort",
-                trajectory_abort(session).await.map_err(into),
-            ),
+        let tracker = tracker.take();
+        let kind = match &tracker {
+            Some(_) => "track stop",
+            None if manual_stop => "manual stop",
+            None => "trajectory abort",
         };
         if last_kind != Some(kind) {
             report(StopEvent::Sending(kind));
             last_kind = Some(kind);
         }
+        let result = match tracker {
+            Some(tracker) => tracker.stop().await,
+            None if manual_stop => session.manual_stop().await.map_err(into),
+            None => trajectory_abort(session).await.map_err(into),
+        };
         match result {
             Ok(()) if kind == "track stop" && !matches!(link(session), LinkState::Connected) => {
                 // The tracker left the stop to the session, for after the redial.

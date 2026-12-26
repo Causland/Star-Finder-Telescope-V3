@@ -1370,6 +1370,22 @@ fn config_page_shows_not_connected_without_a_config() {
 }
 
 #[test]
+fn a_config_that_failed_to_load_can_be_loaded_again() {
+    let mut snapshot = connected(None);
+    snapshot.config.notice = Some("loading the config failed: no".into());
+    let mut harness = config_harness(snapshot);
+    assert!(harness.query_by_label("not connected").is_none());
+    harness.get_by_label("the config is not loaded");
+    harness.get_by_label("loading the config failed: no");
+    harness.get_by_label("Reload").click();
+    harness.run();
+    assert!(matches!(
+        harness.state().intents[..],
+        [Intent::ConfigReload]
+    ));
+}
+
+#[test]
 fn every_group_is_listed() {
     let harness = config_harness(config_snapshot(&[]));
     for name in [
