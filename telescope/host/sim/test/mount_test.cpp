@@ -101,6 +101,17 @@ sim::MountParams_t gearedAxis(double backlashDeg, sim::GearLoad load)
   return params;
 }
 
+/// @param[in] backlashDeg the elevation's gear play, in degrees of the axis.
+/// @param[in] load the way the elevation's load pulls.
+/// @return `gearedAxis()` starting at 45°, whose load turns an undriven servo at 2°/s of axis.
+sim::MountParams_t saggingAxis(double backlashDeg, sim::GearLoad load)
+{
+  sim::MountParams_t params{gearedAxis(backlashDeg, load)};
+  params.axes.at(core::EL).startDeg = 45.0;
+  params.axes.at(core::EL).sagDps = 2.0;
+  return params;
+}
+
 /// @param[in] mount the mount.
 /// @param[in] nowUs the time, in µs.
 /// @return the elevation's true state at that time.
@@ -618,6 +629,98 @@ TEST(Mount, GearPlayDoesNotDependOnHowOftenTheMountIsRead)
 
   EXPECT_NEAR(elAt(often, SECOND_US).axisDeg, elAt(once, SECOND_US).axisDeg, 0.01);
   EXPECT_NEAR(elAt(often, SECOND_US).shaftDeg, elAt(once, SECOND_US).shaftDeg, 1e-6);
+}
+
+TEST(Mount, ALoadTurnsAnUnpoweredServo)
+{
+  sim::Mount mount{saggingAxis(0.0, sim::GearLoad::LOW)};
+
+  const sim::AxisTruth_t truth{elAt(mount, SECOND_US)};
+
+  EXPECT_NEAR(truth.axisDeg, 43.0, 0.01);
+  EXPECT_NEAR(truth.shaftDeg, -12.0, 0.01);
+  EXPECT_EQ(truth.pulseUs, std::nullopt);
+  EXPECT_DOUBLE_EQ(truth.commandedSpeedDps, 0.0);
+}
+
+TEST(Mount, ALoadCanPullUp)
+{
+  sim::Mount mount{saggingAxis(0.0, sim::GearLoad::HIGH)};
+
+  EXPECT_NEAR(elAt(mount, SECOND_US).axisDeg, 47.0, 0.01);
+}
+
+TEST(Mount, ALoadTurnsAReversedAxisTheSameWay)
+{
+  sim::MountParams_t params{saggingAxis(0.0, sim::GearLoad::LOW)};
+  params.axes.at(core::EL).reversed = true;
+  sim::Mount mount{params};
+
+  const sim::AxisTruth_t truth{elAt(mount, SECOND_US)};
+
+  EXPECT_NEAR(truth.axisDeg, 43.0, 0.01);
+  EXPECT_NEAR(truth.shaftDeg, 12.0, 0.01);
+}
+
+TEST(Mount, ABalancedAxisStaysPut)
+{
+  sim::Mount mount{saggingAxis(0.0, sim::GearLoad::NONE)};
+
+  const sim::AxisTruth_t truth{elAt(mount, 10 * SECOND_US)};
+
+  EXPECT_NEAR(truth.axisDeg, 45.0, 0.01);
+  EXPECT_NEAR(truth.shaftDeg, 0.0, 0.01);
+}
+
+TEST(Mount, TheCenterPulseHoldsTheLoad)
+{
+  sim::Mount mount{saggingAxis(0.0, sim::GearLoad::LOW)};
+
+  mount.setPulseUs(0, core::AxisId::EL, sim::ServoParams_t{}.centerUs);
+
+  EXPECT_NEAR(elAt(mount, SECOND_US).axisDeg, 45.0, 0.01);
+}
+
+TEST(Mount, TheCenterPulseMayNotHoldTheLoad)
+{
+  sim::MountParams_t params{saggingAxis(0.0, sim::GearLoad::LOW)};
+  params.axes.at(core::EL).centerHolds = false;
+  sim::Mount mount{params};
+
+  mount.setPulseUs(0, core::AxisId::EL, sim::ServoParams_t{}.centerUs);
+
+  EXPECT_NEAR(elAt(mount, SECOND_US).axisDeg, 43.0, 0.01);
+}
+
+TEST(Mount, ADrivenServoDoesNotSag)
+{
+  sim::MountParams_t params{saggingAxis(0.0, sim::GearLoad::LOW)};
+  sim::Mount sagging{params};
+  params.axes.at(core::EL).sagDps = 0.0;
+  sim::Mount held{params};
+
+  sagging.setPulseUs(0, core::AxisId::EL, fullSpeedUpUs());
+  held.setPulseUs(0, core::AxisId::EL, fullSpeedUpUs());
+
+  EXPECT_NEAR(elAt(sagging, 100 * MS_US).shaftDeg, elAt(held, 100 * MS_US).shaftDeg, 0.01);
+}
+
+TEST(Mount, SagEndsAtTheHardStop)
+{
+  sim::MountParams_t params{saggingAxis(1.0, sim::GearLoad::LOW)};
+  params.axes.at(core::EL).startDeg = 1.0;
+  params.axes.at(core::EL).low = {.stopDeg = 0.0, .switchDeg = 3.0};
+  sim::Mount mount{params};
+
+  for (const uint64_t atUs : {2 * SECOND_US, 10 * SECOND_US})
+  {
+    const sim::AxisTruth_t truth{elAt(mount, atUs)};
+    EXPECT_NEAR(truth.axisDeg, 0.0, 0.01);
+    EXPECT_TRUE(truth.atLowStop);
+    EXPECT_TRUE(truth.lowSwitch);
+    EXPECT_NEAR(truth.shaftSpeedDps, 0.0, 0.01);
+    EXPECT_NEAR(truth.shaftDeg, -6.0, 0.05);
+  }
 }
 
 } // namespace

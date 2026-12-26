@@ -224,7 +224,7 @@ struct Field
 };
 
 /// The keys of an axis section (`[az]`, `[el]`, `[focus]`).
-constexpr std::array<Field<AxisParams_t>, 17> AXIS_FIELDS{{
+constexpr std::array<Field<AxisParams_t>, 19> AXIS_FIELDS{{
     {.key = "start_deg",
      .set = [](AxisParams_t& a, std::string_view v) { return setDouble(a.startDeg, v); }},
     {.key = "start_shaft_deg",
@@ -269,6 +269,10 @@ constexpr std::array<Field<AxisParams_t>, 17> AXIS_FIELDS{{
      .set = [](AxisParams_t& a, std::string_view v) { return setNonNegative(a.backlashDeg, v); }},
     {.key = "gear_load",
      .set = [](AxisParams_t& a, std::string_view v) { return setGearLoad(a.gearLoad, v); }},
+    {.key = "sag_dps",
+     .set = [](AxisParams_t& a, std::string_view v) { return setNonNegative(a.sagDps, v); }},
+    {.key = "center_holds",
+     .set = [](AxisParams_t& a, std::string_view v) { return setBool(a.centerHolds, v); }},
 }};
 
 /// The keys of `[mount]`.

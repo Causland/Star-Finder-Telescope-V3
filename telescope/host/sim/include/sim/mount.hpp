@@ -77,6 +77,12 @@ struct AxisParams_t
   /// either side of where the gears are. The servo's feedback does not show it. Not below 0.
   double backlashDeg{};
   GearLoad gearLoad{GearLoad::NONE}; ///< The side of the play that a load keeps the axis on.
+  /// How fast the load turns the axis, toward its side, while nothing drives the servo, in °/s;
+  /// 0 when the servo holds the load. No effect without a load. Not below 0.
+  double sagDps{};
+  /// Whether a pulse in the servo's deadband holds the load. If not, only a pulse that turns the
+  /// servo resists it.
+  bool centerHolds{true};
 };
 
 /// The whole mount.
@@ -219,6 +225,11 @@ private:
   /// @param[in] end the switch's end.
   /// @return whether the switch reads pressed now. The caller holds `m_mutex`.
   [[nodiscard]] bool switchLocked(std::size_t axis, LimitEnd end) const;
+
+  /// @param[in] axis an axis index.
+  /// @return the shaft speed the axis's load turns its servo at now, in °/s; 0 while the servo or
+  ///         a stop holds the load. The caller holds `m_mutex`.
+  [[nodiscard]] double sagSpeedDpsLocked(std::size_t axis) const;
 
   /// Move the axis to where the gears, the load, and the stops put it, after the shaft has
   /// moved. The caller holds `m_mutex`.

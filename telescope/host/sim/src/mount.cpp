@@ -241,8 +241,8 @@ MountTruth_t Mount::truth(uint64_t nowUs)
 
 /// @details Each axis is integrated in steps that end at every multiple of `MAX_STEP_US` and
 /// of the noise interval, so the commanded speed is constant within a step and the steps fall
-/// at the same times however often the mount is called. An axis at rest with no command is
-/// skipped.
+/// at the same times however often the mount is called. An axis at rest with no command and no
+/// sag is skipped.
 uint64_t Mount::advanceLocked(uint64_t nowUs)
 {
   const uint64_t atUs{std::max(nowUs, m_lastUs)};
@@ -250,7 +250,8 @@ uint64_t Mount::advanceLocked(uint64_t nowUs)
   {
     const AxisState_t& state{m_axes.at(axis)};
     const ServoParams_t& servo{m_params.axes.at(axis).servo};
-    if (state.shaftSpeedDps == 0.0 && commandedSpeedDps(servo, state.pulseUs) == 0.0)
+    if (state.shaftSpeedDps == 0.0 && commandedSpeedDps(servo, state.pulseUs) == 0.0 &&
+        sagSpeedDpsLocked(axis) == 0.0)
     {
       continue;
     }
@@ -273,14 +274,19 @@ uint64_t Mount::advanceLocked(uint64_t nowUs)
 
 /// @details A first-order lag toward the commanded speed (plus this interval's noise), solved
 /// exactly: v(t) = vc + (v0 − vc)·e^(−t/τ), x(t) = x0 + vc·t + (v0 − vc)·τ·(1 − e^(−t/τ)). A
-/// shaft at a stop and driven into it stalls there; one that reaches a stop stops dead.
+/// shaft at a stop and driven into it stalls there; one that reaches a stop stops dead. A load
+/// that turns the servo takes the place of the commanded speed, without the noise.
 void Mount::stepAxisLocked(std::size_t axis, uint64_t fromUs, uint64_t toUs)
 {
   const ServoParams_t& servo{m_params.axes.at(axis).servo};
   AxisState_t& state{m_axes.at(axis)};
 
   double targetDps{commandedSpeedDps(servo, state.pulseUs)};
-  if (targetDps != 0.0 && servo.speedNoiseDps > 0.0 && servo.speedNoiseIntervalUs > 0)
+  if (targetDps == 0.0)
+  {
+    targetDps = sagSpeedDpsLocked(axis);
+  }
+  else if (servo.speedNoiseDps > 0.0 && servo.speedNoiseIntervalUs > 0)
   {
     const uint64_t random{
         randomAt(m_params.seed, NOISE_STREAM + axis, fromUs / servo.speedNoiseIntervalUs)};
@@ -367,6 +373,27 @@ bool Mount::switchLocked(std::size_t axis, LimitEnd end) const
     return params.low.switchDeg && axisDeg <= *params.low.switchDeg;
   }
   return params.high.switchDeg && axisDeg >= *params.high.switchDeg;
+}
+
+/// @details The stop on the load's side carries the load once the axis is on it, so the shaft
+/// does not run on through the gear play.
+double Mount::sagSpeedDpsLocked(std::size_t axis) const
+{
+  const AxisParams_t& params{m_params.axes.at(axis)};
+  const AxisState_t& state{m_axes.at(axis)};
+  const bool held{state.pulseUs &&
+                  (params.centerHolds || commandedSpeedDps(params.servo, state.pulseUs) != 0.0)};
+  const bool onStop{(params.gearLoad == GearLoad::LOW && params.low.stopDeg &&
+                     state.axisDeg <= *params.low.stopDeg) ||
+                    (params.gearLoad == GearLoad::HIGH && params.high.stopDeg &&
+                     state.axisDeg >= *params.high.stopDeg)};
+  if (held || onStop)
+  {
+    return 0.0;
+  }
+  const double sign{params.reversed ? -1.0 : 1.0};
+  return sign * static_cast<double>(std::to_underlying(params.gearLoad)) * params.sagDps *
+         params.gearRatio;
 }
 
 /// @details With a load the axis rests against one side of the play. Without, it stays where it

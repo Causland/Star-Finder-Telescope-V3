@@ -55,6 +55,8 @@ void expectSameAxis(const sim::AxisParams_t& actual, const sim::AxisParams_t& ex
   EXPECT_EQ(actual.high.switchDeg, expected.high.switchDeg);
   EXPECT_EQ(actual.backlashDeg, expected.backlashDeg);
   EXPECT_EQ(actual.gearLoad, expected.gearLoad);
+  EXPECT_EQ(actual.sagDps, expected.sagDps);
+  EXPECT_EQ(actual.centerHolds, expected.centerHolds);
 }
 
 TEST(Scenario, DefaultsAreTheSimulatorsMount)
@@ -111,7 +113,7 @@ TEST(Scenario, AxisSectionsOverrideTheirAxis)
                    "high_switch_deg = 85\nservo_center_us = 1500\nservo_deadband_us = 20\n"
                    "servo_full_speed_offset_us = 200\nservo_max_speed_dps = 600\n"
                    "servo_lag_us = 0\nservo_noise_dps = 0\nfeedback_jitter_us = 0\n"
-                   "backlash_deg = 0.3\ngear_load = low\n"
+                   "backlash_deg = 0.3\ngear_load = low\nsag_dps = 2\ncenter_holds = false\n"
                    "[focus]\nstart_deg = -170\n")};
   if (!scenario)
   {
@@ -137,6 +139,8 @@ TEST(Scenario, AxisSectionsOverrideTheirAxis)
   EXPECT_EQ(el.servo.feedbackJitterUs, 0U);
   EXPECT_EQ(el.backlashDeg, 0.3);
   EXPECT_EQ(el.gearLoad, sim::GearLoad::LOW);
+  EXPECT_EQ(el.sagDps, 2.0);
+  EXPECT_FALSE(el.centerHolds);
   EXPECT_EQ(scenario->mount.axes.at(core::FOCUS).startDeg, -170.0);
   // The other axes keep their defaults.
   expectSameAxis(scenario->mount.axes.at(core::AZ), sim::defaultScenario().mount.axes.at(core::AZ));
