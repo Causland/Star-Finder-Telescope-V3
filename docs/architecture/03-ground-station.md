@@ -195,7 +195,10 @@ snapshot and page state in, intents out.
   follows it until it leaves the telescope's reach, by setting or by climbing past 80°
   (a star that does neither, until you Stop), as a track: the Motion page's plots and
   nudges work on it as on a sweep. Sync replaces the running path with the synced one;
-  the nudges are then in the sync and start again from zero. A button the controller
+  the nudges are then in the sync and start again from zero. Go and nudges end from the
+  side the target moves to ([05](05-pointing-and-time.md)), and Sync stays greyed until
+  they have. **Gear play** takes the measured play of each axis (0 to 0.6°, kept between
+  runs, used from the next Go or Sync). A button the controller
   would refuse is greyed and its hover says why. Orient is refused without a fix, while
   a jog is held, a stop is unconfirmed or a track runs; Go for the same reasons, and
   also without an orientation, while a track runs (Stop first), or when the plan check
@@ -310,7 +313,8 @@ snapshot and page state in, intents out.
   [05](05-pointing-and-time.md#mount-model)): `orient` (spin, hard-iron fit, quiet
   reading, solve the base's orientation; every exit after the spin was commanded stops
   the mount, through `stop_when_reconnected` while the link is down), `declination_deg` (WMM2025), `SkyPath` (a target
-  in axis angles, with the sync and the nudge), `check_plan` / `plan_end` (reachable
+  in axis angles, with the sync, the nudge and the gear play), `Landing` (a path entered
+  from the side its target moves to), `check_plan` / `plan_end` (reachable
   elevation, axis rates and accelerations from `ConfigGet`), `settled_axes` and
   `sync_offset`. Tested against a geared `telescope-sim` in
   `ground-core/tests/pointing_sim.rs`.

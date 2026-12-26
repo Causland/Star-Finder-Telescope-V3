@@ -132,7 +132,15 @@ of `ground-ui`:
   every sample is within the axes' hold band (`hold_band_deg`, read at Orient) plus 0.2°
   of its setpoint (0.6° in the geared scenario below), minus the model's at the window's
   middle. The running path is replaced by
-  the synced one without stopping; the offset applies to every later go-to.
+  the synced one without stopping; the offset applies to every later go-to. It is
+  refused until the last go-to or nudge has landed (below), as the axes also look settled
+  while they wait beside the target. The side each axis's gears are on is kept with it.
+- **Landing:** every go-to, and every nudge of a track that follows a target, first waits
+  beside the path by the hold band + the gear play + 0.5° (0.9° without play), on the side the
+  target comes from, then turns onto the path the way the target moves (`Landing`). The
+  waiting time covers the slew at the axis caps, so a nudge takes about 6 s. A nudge lands
+  only the axes it moves. Elevation goes straight to the path if waiting would take it below
+  the horizon limit + 0.5° or above 80°.
 - **Stale orientation:** a new session, a telescope reboot (time sync sees the clock go
   back, or advance less than the laptop's by more than 2 s across a reconnect) or an
   `epoch` change on either axis discards the orientation and the sync and
@@ -150,20 +158,20 @@ agreement with an arbitrary field), and no gear play. Measured on 2026-12-26:
 
 | Check | Criterion | Measured |
 | --- | --- | --- |
-| Planned pointing after Orient | 2° | 0.06–0.13° |
+| Planned pointing after Orient | 2° | 0.06–0.14° |
 | Planned pointing on a second target after a sync | 0.5° | 0.06–0.13° |
 | Planned pointing on a named star after a sync | 0.5° | 0.05–0.12° |
-| Truth while tracking 120 s | 0.5° + following band | ≤ 0.39° (band ≤ 0.33°) |
+| Truth while tracking 120 s | 0.5° + following band | ≤ 0.42° (band ≤ 0.37°) |
 
 The star leg samples its track for 30 s.
 
 "Planned pointing" is where the tube would point with the axes on their setpoints.
 While tracking, the setpoint moves slowly, so the firmware's hold band applies: an axis
-holds anywhere within 0.4° of it. A nudge smaller than the hold band therefore does
-nothing until nudges add up past the band, and then the axis jumps
-(`Axis::updateHold`).
+holds anywhere within 0.4° of it (`Axis::updateHold`). A nudge of a test sweep smaller than
+the hold band therefore does nothing until nudges add up past the band. A nudge of a target
+lands, so a small one takes effect too.
 
-**Gear play.** The servo's feedback shows its own shaft, so play in the gears is a pointing
+**Gear play without landings.** The servo's feedback shows its own shaft, so play in the gears is a pointing
 error that the firmware cannot see. A sync keeps the play of the side the gears were on. The
 error therefore depends on the side a target is approached from: coming from the same side as
 at the sync, the play cancels; from the other side, all of it shows. Measured on the simulator
@@ -186,6 +194,29 @@ unbalanced tube presses the elevation gears to one side, so that only the azimut
 0.6° then passed one run of three. The error is about play × √(1 + cos² elevation) with no load
 and play × cos elevation with one, plus or minus the 0.1–0.2° that is there without play.
 At elevations below those measured it is up to 6 % (no load) or 13 % (load) larger.
+
+**Gear play with landings.** Tracking turns each axis the way its target moves, which keeps
+the gears on that side, so that is the side every move ends on. A target that moves the same way
+as the sync target needs nothing more. One that moves the other way, such as a setting star after
+a sync on a rising one, has the gears on the other side: `SkyPath` then adds the gear play that
+the user entered on the Pointing page (`with_gear_play`), also when a target passes its highest
+point while it is followed. With no gear play entered, Go says which axis is affected.
+
+Every move waits beside the path, also one that already travels the right way: a long slew was
+seen to run about 5° past its setpoint and come back, which leaves the gears on the wrong side.
+
+Measured with 0.4° of play on both axes, after a sync on the Moon, on the highest star for each
+way the axes can turn (`same_side_approach_cancels_gear_play_of_four_tenths` and
+`same_side_study`; the largest planned pointing error over 20 s):
+
+| Play | Play entered | Target moves as at the sync | Target moves the other way in one or both axes |
+| --- | --- | --- | --- |
+| 0.4° | 0.4° | ≤ 0.07° (4 visits) | ≤ 0.13° (8 visits) |
+| 0.6° | 0.6° | 0.03° (1 visit) | ≤ 0.06° (3 visits) |
+| 0.4° | 0 | 0.04° (1 visit) | 0.31°, 0.31°, 0.33° |
+| 0.3° | 0 | 0.12° (1 visit) | 0.12°, 0.13°, 0.23° |
+
+These stars were at 42° to 77° elevation; azimuth play counts for more lower in the sky.
 
 **Future replacements (not in V3):** two-star alignment; plate solving camera
 frames against a star catalog for automatic alignment and drift correction.

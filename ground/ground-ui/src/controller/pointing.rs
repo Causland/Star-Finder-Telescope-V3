@@ -575,8 +575,13 @@ impl Controller {
     /// Sets the gear play used from the next go-to or sync: from 0 to `MAX_GEAR_PLAY_DEG`, and 0
     /// for what is not a number.
     pub(super) fn set_gear_play(&mut self, play: AxisOffset) {
-        // `max` gives 0 for NaN.
-        let usable = |deg: f64| deg.max(0.0).min(MAX_GEAR_PLAY_DEG);
+        let usable = |deg: f64| {
+            if deg.is_finite() {
+                deg.clamp(0.0, MAX_GEAR_PLAY_DEG)
+            } else {
+                0.0
+            }
+        };
         self.pointing.gear_play = AxisOffset {
             az_deg: usable(play.az_deg),
             el_deg: usable(play.el_deg),

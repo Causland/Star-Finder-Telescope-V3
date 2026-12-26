@@ -45,6 +45,9 @@ To point at a target: on the Pointing page, **Orient** (a full azimuth turn and 
 reading, about a minute; needs a GPS fix), then **Go** on a target (the Moon, a planet, or a named star from the filterable Stars list).
 Centre it with the
 Motion page's nudges, then **Sync on** it: later targets start from the corrected model.
+Each Go and nudge first stops about 1° beside the target, then moves onto it, so that the gears
+always rest on the same side; Sync is greyed until then. Enter the measured **Gear play** of each
+axis on the Pointing page, or sync again when a target moves the other way than the synced one.
 A telescope reboot or a lost axis turn count discards the orientation; Orient again.
 
 The Config page lists every telescope parameter, grouped. Typing a value stages it (the row
@@ -76,7 +79,9 @@ base) and checks Orient, go-to, sync and tracking against the simulator's truth;
 a few minutes. One test puts 0.2° of play in the gears and comes to a target from both sides.
 For other amounts, `gear_play_study` prints the pointing error per side as `STUDY` lines:
 `GEAR_PLAY_DEG=0.4 GEAR_LOAD=none cargo test -p ground-core --features test-support --test pointing_sim gear_play_study -- --ignored --nocapture`
-(`GEAR_LOAD=low` is a tube that is not balanced). The simulator is found at
+(`GEAR_LOAD=low` is a tube that is not balanced). `same_side_study` does the same for moves that
+land from the side the target moves to, with `SAME_SIDE` as the gear play entered, as `SIDES`
+lines. The simulator is found at
 `telescope/build/host/sim/telescope-sim`, or at the path in `TELESCOPE_SIM`. Without it
 those tests fail with the build command; they never skip.
 

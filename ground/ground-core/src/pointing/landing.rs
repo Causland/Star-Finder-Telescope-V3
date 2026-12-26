@@ -41,8 +41,10 @@ impl Landing {
     /// way the target moves and its elevation; `base` may differ from it by a nudge. `axes`
     /// says whether azimuth and elevation land; an axis left out follows `base`.
     ///
-    /// An axis goes straight to the path if it already travels far enough the way the target
-    /// moves. So does elevation where the overshoot would leave the telescope's reach.
+    /// Every move waits at the overshoot, also one that already travels the way the target moves
+    /// and only stops short of it: a long slew runs a few degrees past its setpoint and comes
+    /// back, which leaves the gears on the wrong side. Elevation goes straight to the path where
+    /// the overshoot would leave the telescope's reach.
     pub fn plan(
         base: Arc<dyn Path>,
         sky: &SkyPath,
@@ -54,18 +56,17 @@ impl Landing {
     ) -> Landing {
         let goal = base.at(now);
         let sides = sky.sides(now);
-        let out = |lands: bool, side: Turn, travel_deg: f64, caps: AxisCaps, play_deg: f64| {
-            let overshoot_deg = caps.hold_band_deg + play_deg + OVERSHOOT_SPARE_DEG;
-            if !lands || travel_deg * side.sign() >= overshoot_deg {
-                0.0
+        let out = |lands: bool, side: Turn, caps: AxisCaps, play_deg: f64| {
+            if lands {
+                -side.sign() * (caps.hold_band_deg + play_deg + OVERSHOOT_SPARE_DEG)
             } else {
-                -side.sign() * overshoot_deg
+                0.0
             }
         };
         let az_travel_deg = goal.az_deg - measured.az_deg;
         let el_travel_deg = goal.el_deg - measured.el_deg;
-        let az_out_deg = out(axes[0], sides.az, az_travel_deg, limits.az, play.az_deg);
-        let mut el_out_deg = out(axes[1], sides.el, el_travel_deg, limits.el, play.el_deg);
+        let az_out_deg = out(axes[0], sides.az, limits.az, play.az_deg);
+        let mut el_out_deg = out(axes[1], sides.el, limits.el, play.el_deg);
         let reach_deg = limits.horizon_limit_deg + HORIZON_SPARE_DEG..=MAX_ELEVATION_DEG;
         if !reach_deg.contains(&(sky.sky(now).el_deg + el_out_deg)) {
             el_out_deg = 0.0;
@@ -191,17 +192,14 @@ mod tests {
     }
 
     #[test]
-    fn goes_straight_when_already_travelling_that_way() {
+    fn stops_short_of_the_path_wherever_the_move_starts() {
+        // A long slew runs past its setpoint and comes back, so one that already travels the
+        // finishing way must not go straight to the path either.
         let sky = sky(40.0, 0.004, -0.003);
-        // From below in az and from above in el: both already travel the finishing way.
-        let landing = land(&sky, [true, true], at(50.0, 60.0), NO_PLAY);
-        assert_out(out(&landing, &sky, 0.0), (0.0, 0.0));
-        // From the other sides.
-        let landing = land(&sky, [true, true], at(150.0, 20.0), NO_PLAY);
-        assert_out(out(&landing, &sky, 0.0), (-0.9, 0.9));
-        // The right way, but by less than the overshoot.
-        let landing = land(&sky, [true, true], at(99.5, 40.5), NO_PLAY);
-        assert_out(out(&landing, &sky, 0.0), (-0.9, 0.9));
+        for measured in [at(50.0, 60.0), at(150.0, 20.0), at(99.5, 40.5)] {
+            let landing = land(&sky, [true, true], measured, NO_PLAY);
+            assert_out(out(&landing, &sky, 0.0), (-0.9, 0.9));
+        }
     }
 
     #[test]

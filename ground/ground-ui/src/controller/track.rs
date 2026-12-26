@@ -345,8 +345,8 @@ impl Controller {
     }
 
     /// Starts tracking `path` from `now`, plotted from then; `sky` is the path as a sky
-    /// path and the landing on it, for a go-to-target track. The caller has checked that no track runs, a session
-    /// and time sync exist, and logged the command.
+    /// path and the landing on it, for a go-to-target track. The caller has checked that no
+    /// track runs, a session and time sync exist, and logged the command.
     pub(super) fn start_track(
         &mut self,
         now: SystemTime,

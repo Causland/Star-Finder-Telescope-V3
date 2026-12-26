@@ -61,8 +61,10 @@ telescope swings past the turntable's edge.
 - Nothing but balance and the servo's own friction holds the elevation when its output is off, in
   hold mode or without power. Balance the telescope on the rail; see that it stays put when the
   focus moves too.
-- **Gear play: at most 0.3° at the axis**, for 0.5° pointing after a sync
-  ([05](05-pointing-and-time.md)). To check it, lock the servo, rock the tube (or the
+- **Gear play: at most 0.3° at the axis**, for 0.5° pointing after a sync without a gear play
+  entered ([05](05-pointing-and-time.md)). Enter the measured play on the ground station's
+  Pointing page; with it, up to 0.6° was fine in the simulator. For elevation, enter 0 if one end of the tube is
+  clearly heavier: the gears then never change side. To check it, lock the servo, rock the tube (or the
   turntable) and read the travel at a known radius: at the gear's 67.5 mm radius 0.1° is
   0.12 mm, so 0.3° is 0.35 mm. By geometry, 0.2 mm too much distance between the gears gives
   0.12° of play and 0.6 mm gives 0.37°, before the printer's own error.

@@ -15,9 +15,9 @@ mod common;
 use common::{SimOptions, SimProcess, SimTruth, wait_for};
 use ephemeris::{Body, Ephemeris, Horizontal, Meeus, Observer, Target, separation_deg};
 use ground_core::pointing::{
-    AxisOffset, ELEVATION_MARGIN_DEG, FIRMWARE_DEFAULT_LIMITS, OrientConfig, Oriented, PLAN_WINDOW,
-    SkyPath, check_plan, declination_deg, fetch_limits, orient, plan_end, settled_axes,
-    sync_offset,
+    AxisOffset, ELEVATION_MARGIN_DEG, FIRMWARE_DEFAULT_LIMITS, Landing, OrientConfig, Oriented,
+    PLAN_WINDOW, Sides, SkyPath, check_plan, declination_deg, fetch_limits, orient, plan_end,
+    settled_axes, sync_offset,
 };
 use ground_core::session::{Session, SessionConfig, UdpBind};
 use ground_core::test_support::{local_live_view, local_logs};
@@ -283,6 +283,11 @@ struct Rig {
     telemetry: Arc<Mutex<VecDeque<Tel>>>,
     recorder: tokio::task::JoinHandle<()>,
     play: GearPlay,
+    /// The gear play as the user entered it, for moves that land from the side the target moves
+    /// to, as the ground station makes them; `None` for moves straight to the path.
+    same_side: Option<AxisOffset>,
+    /// The sides at the sync.
+    synced: Option<Sides>,
     /// Truth shaft angle over the gear ratio − firmware axis angle, per axis.
     axis_offset: AxisOffset,
     started: Instant,
@@ -295,9 +300,11 @@ impl Drop for Rig {
 }
 
 impl Rig {
-    /// [`Rig::start_with`] with no gear play.
+    /// [`Rig::start_with`] with no gear play, and moves as the ground station makes them.
     async fn start(need: usize) -> Rig {
-        Rig::start_with(need, GearPlay::NONE).await
+        let mut rig = Rig::start_with(need, GearPlay::NONE).await;
+        rig.same_side = Some(AxisOffset::default());
+        rig
     }
 
     /// Starts the geared sim at a location with at least `need` targets reachable, connects,
@@ -354,6 +361,8 @@ impl Rig {
             telemetry,
             recorder,
             play,
+            same_side: None,
+            synced: None,
             axis_offset: AxisOffset::default(),
             started,
         }
@@ -472,6 +481,27 @@ impl Rig {
     /// for `STAY_UP`, at or below `MAX_TARGET_EL_DEG` over `STAY_UP`, and whose 10 min plan passes
     /// `check_plan` now; the highest first. Never skips: panics with the candidates if none.
     async fn star_target(&self, oriented: &Oriented) -> Target {
+        self.star_targets(oriented).await[0]
+    }
+
+    /// The highest star of [`Rig::star_target`]'s kind for each pair of sides there is one for,
+    /// with its sides.
+    async fn star_per_sides(&self, oriented: &Oriented) -> Vec<(Target, Sides)> {
+        let now = SystemTime::now();
+        let current = self.latest().measured.az_deg;
+        let mut found: Vec<(Target, Sides)> = Vec::new();
+        for star in self.star_targets(oriented).await {
+            let path = self.path(star, oriented, AxisOffset::default(), now, current, None);
+            let sides = path.sides(now);
+            if found.iter().all(|(_, known)| *known != sides) {
+                found.push((star, sides));
+            }
+        }
+        found
+    }
+
+    /// The candidates of [`Rig::star_target`], the highest first.
+    async fn star_targets(&self, oriented: &Oriented) -> Vec<Target> {
         let limits = fetch_limits(&self.session).await.expect("limits");
         let now = SystemTime::now();
         let current = self.latest().measured.az_deg;
@@ -501,7 +531,37 @@ impl Rig {
             .collect();
         println!("[{}] star candidates: {report:?}", self.elapsed());
         assert!(!stars.is_empty(), "no reachable star with a passing plan");
-        stars[0].0
+        stars.into_iter().map(|(star, _)| star).collect()
+    }
+
+    /// Syncs on one target, then goes to a star for each pair of sides: per star, its figures
+    /// over 20 s and whether an axis turns the other way than at the sync.
+    async fn figures_per_sides(&mut self) -> Vec<(Stats, bool)> {
+        let (oriented, sync, _) = self.orient_and_sync().await;
+        let synced = self.synced.expect("synced");
+        let mut figures = Vec::new();
+        for (star, sides) in self.star_per_sides(&oriented).await {
+            let (_path, tracker) = self.go_to(star, &oriented, sync).await;
+            let stats = Stats::of(&self.sample(star, Duration::from_secs(20)).await);
+            println!(
+                "SIDES play={:.2} same_side={} synced={synced:?} star={} sides={sides:?} \
+                 planned_max={:.3} truth_max={:.3}",
+                self.play.deg,
+                self.same_side.is_some(),
+                star.name(),
+                stats.planned_max_deg,
+                stats.truth_max_deg
+            );
+            figures.push((stats, sides != synced));
+            tracker.stop().await.unwrap();
+            wait_for(&mut self.session.state(), Duration::from_secs(2), |s| {
+                s.telemetry
+                    .as_ref()
+                    .is_some_and(|t| t.message.mode() == Mode::Hold)
+            })
+            .await;
+        }
+        figures
     }
 
     fn path(
@@ -533,23 +593,31 @@ impl Rig {
         oriented: &Oriented,
         sync: AxisOffset,
     ) -> (SkyPath, Tracker) {
-        let now = SystemTime::now();
-        let path = self.path(
-            target,
-            oriented,
-            sync,
-            now,
-            self.latest().measured.az_deg,
-            None,
-        );
         let limits = fetch_limits(&self.session).await.expect("limits");
+        let now = SystemTime::now();
+        let measured = self.latest().measured;
+        let mut path = self.path(target, oriented, sync, now, measured.az_deg, None);
+        if let (Some(play), Some(synced)) = (self.same_side, self.synced) {
+            path = path.with_gear_play(play, synced);
+        }
         check_plan(&path, now, PLAN_WINDOW, &limits).expect("plan");
+        let (entered, landed): (Arc<dyn Path>, _) = match self.same_side {
+            Some(play) => {
+                let base = Arc::new(path.clone());
+                let landing =
+                    Landing::plan(base, &path, [true, true], now, measured, play, &limits);
+                let landed = landing.landed();
+                (Arc::new(landing), landed)
+            }
+            None => (Arc::new(path.clone()), now),
+        };
         let tracker = self
             .session
-            .track(Arc::new(path.clone()), TrackerConfig::default())
+            .track(entered, TrackerConfig::default())
             .await
             .expect("track");
         let slew = self.on_path(&path).await;
+        sleep(landed.duration_since(SystemTime::now()).unwrap_or_default()).await;
         println!(
             "[{}] on {} after {:.1} s",
             self.elapsed(),
@@ -731,6 +799,7 @@ impl Rig {
                 });
                 let mid = from + to.duration_since(from).unwrap() / 2;
                 let sync = sync_offset(&path, mid, measured);
+                self.synced = Some(path.sides(mid));
                 println!(
                     "[{}] synced on {}: az {:+.3}° el {:+.3}° (nudge was az {:+.3}° el {:+.3}°)",
                     self.elapsed(),
@@ -752,6 +821,18 @@ impl Rig {
             }
             nudge.az_deg += CENTRE_GAIN * d_az;
             nudge.el_deg += CENTRE_GAIN * d_el;
+            if let Some(play) = self.same_side {
+                path = path.with_nudge(nudge);
+                let (now, measured) = (SystemTime::now(), self.latest().measured);
+                let limits = FIRMWARE_DEFAULT_LIMITS;
+                let base = Arc::new(path.clone());
+                let landing =
+                    Landing::plan(base, &path, [true, true], now, measured, play, &limits);
+                let landed = landing.landed();
+                tracker.replace_path(Arc::new(landing)).await.unwrap();
+                sleep(landed.duration_since(SystemTime::now()).unwrap_or_default()).await;
+                continue;
+            }
             // An axis holding inside its band stays put when its setpoint steps by less than
             // the band at a slow rate (`Axis::updateHold`), so a small nudge alone may not move
             // it. Step out past the band first, then back: each move then ends with the axis
@@ -1045,6 +1126,50 @@ async fn gear_play_of_a_fifth_of_a_degree_keeps_a_synced_target_within_half_a_de
             stats.planned_max_deg
         );
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn same_side_approach_cancels_gear_play_of_four_tenths() {
+    let play = GearPlay {
+        deg: 0.4,
+        el_load: "none",
+    };
+    let mut rig = Rig::start_with(2, play).await;
+    rig.same_side = Some(AxisOffset {
+        az_deg: 0.4,
+        el_deg: 0.4,
+    });
+    let figures = rig.figures_per_sides().await;
+    assert!(
+        figures.iter().any(|(_, other)| *other),
+        "no star turned the other way than the sync target"
+    );
+    for (stats, _) in figures {
+        assert!(
+            stats.planned_max_deg < SYNC_TOLERANCE_DEG,
+            "planned pointing off by {:.3}°",
+            stats.planned_max_deg
+        );
+    }
+}
+
+/// What `same_side_approach_cancels_gear_play_of_four_tenths` is measured against: the same play
+/// with moves straight to the path (`SAME_SIDE` unset), or landed with `SAME_SIDE` as the play
+/// entered. The figures are the `SIDES` lines.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "a measurement, run by hand"]
+async fn same_side_study() {
+    let deg = std::env::var("GEAR_PLAY_DEG").map_or(0.4, |v| v.parse().expect("GEAR_PLAY_DEG"));
+    let el_load = "none";
+    let mut rig = Rig::start_with(2, GearPlay { deg, el_load }).await;
+    rig.same_side = std::env::var("SAME_SIDE").ok().map(|v| {
+        let entered: f64 = v.parse().expect("SAME_SIDE");
+        AxisOffset {
+            az_deg: entered,
+            el_deg: entered,
+        }
+    });
+    rig.figures_per_sides().await;
 }
 
 /// `GEAR_PLAY_DEG` (0 by default) and `GEAR_LOAD` (`none` by default, `low`, `high`) set the

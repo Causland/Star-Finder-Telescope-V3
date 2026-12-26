@@ -450,3 +450,16 @@ review; change freely.
 - **Why:** the docs left the sign open, and the pointing slice needs one. Matching
   sky azimuth keeps the model simple. On real hardware the axis is made to match with
   the firmware's per-axis `reversed` config.
+
+### D39. Moves end on the side the target moves to — Decided
+
+- **Chosen:** the ground station ends each go-to and nudge of a target by turning every axis
+  the way the target moves, and adds a gear play entered by the user when that way differs from
+  the one at the sync. The gears stay 6:1 and the firmware knows nothing of gear play.
+- **Considered:** always ending in one fixed direction (tracking a target that moves the other
+  way undoes it after one hold band); returning to a fixed side at every catch-up while
+  tracking (the target would leave the view for seconds each minute); a higher gear ratio (the
+  same play at the same wheel radius); correcting in the firmware.
+- **Why:** tracking keeps the gears on the side of motion by itself, so the error is constant
+  for a whole track and a sync removes it. **Cost:** a go-to takes a few seconds longer, a nudge
+  about 6 s, and targets that move the other way need the play measured or a new sync.
