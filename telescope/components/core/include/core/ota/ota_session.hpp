@@ -99,6 +99,10 @@ public:
   /// @details
   /// Refused unless idle with no deferred abort pending and `0 < sizeBytes ≤ slot size`.
   /// A refusal from idle enters `FAILED(BEGIN)` so the supervisor leaves Updating.
+  ///
+  /// @param[in] nowUs telescope clock, in µs.
+  /// @param[in] sizeBytes the image's size, in bytes.
+  /// @param[in] sha256 the image's expected SHA-256.
   [[nodiscard]] RequestResult start(uint64_t nowUs, uint32_t sizeBytes,
                                     const Sha256Digest& sha256) override;
 
@@ -145,6 +149,8 @@ public:
 
 private:
   /// End the update with a failure; defers `abort` if the slot was opened.
+  ///
+  /// @param[in] failure why the update failed.
   void fail(OtaFailure failure);
 
   FirmwareUpdateTarget& m_target;             ///< The inactive slot.

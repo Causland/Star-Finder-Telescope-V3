@@ -116,6 +116,8 @@ private:
   }
 
   /// Apply `change` to the request under the lock and mark it new.
+  ///
+  /// @param[in] change called with the request, a `Request_t&`, to edit it.
   template <typename Change>
   void update(Change change)
   {
@@ -370,6 +372,10 @@ private:
   /// its average shaft speed over the last three quarters (the first quarter lets the
   /// servo reach speed).
   ///
+  /// @param[in] nowUs telescope clock, in µs.
+  /// @param[in] snap the axis's snapshot.
+  /// @param[in] request the request that started the sweep.
+  ///
   /// @return the pulse width sent, or none once the sweep has finished.
   std::optional<uint32_t> sweepStep(uint64_t nowUs, const core::AxisSnapshot_t& snap,
                                     const Request_t& request)
@@ -419,6 +425,11 @@ private:
   }
 
   /// Queue one CSV row.
+  ///
+  /// @param[in] nowUs telescope clock, in µs.
+  /// @param[in] snap the axis's snapshot.
+  /// @param[in] shaped the shaper's output.
+  /// @param[in] pulseUs the pulse width sent, in µs; none while stopped.
   void postRow(uint64_t nowUs, const core::AxisSnapshot_t& snap, const core::ShaperOutput_t& shaped,
                std::optional<uint32_t> pulseUs)
   {

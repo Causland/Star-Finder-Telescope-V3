@@ -15,6 +15,8 @@
 namespace
 {
 
+/// @param[in] digest the digest.
+///
 /// @return the digest as lowercase hex.
 std::string hex(const core::Sha256Digest& digest)
 {

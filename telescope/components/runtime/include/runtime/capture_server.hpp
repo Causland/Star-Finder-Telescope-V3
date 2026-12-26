@@ -72,9 +72,13 @@ public:
   void setLiveViewAddress(std::optional<uint32_t> address);
 
   /// Send one datagram to the live-view address and port, best effort; nothing without either.
+  ///
+  /// @param[in] datagram the encoded datagram.
   void sendLiveView(std::span<const uint8_t> datagram) override;
 
   /// Arm the server for one photo, dropping any client still held.
+  ///
+  /// @param[in] captureId the photo's ID; not used.
   ///
   /// @return false before `listen`.
   [[nodiscard]] bool captureListening(uint32_t captureId) override;
@@ -85,6 +89,8 @@ public:
   [[nodiscard]] bool captureConnected() override;
 
   /// Write what the client's socket takes of `bytes` now, without waiting.
+  ///
+  /// @param[in] bytes the next bytes of the stream.
   ///
   /// @return the bytes taken (0 when the socket buffer is full); none, with the client closed,
   ///         if it hung up or failed, or if no client is held.

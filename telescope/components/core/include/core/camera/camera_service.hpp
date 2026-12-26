@@ -66,9 +66,13 @@ public:
   CameraLink& operator=(CameraLink&&) = delete;
 
   /// Send one `LiveViewChunk` datagram to the ground station, best effort.
+  ///
+  /// @param[in] datagram the encoded datagram.
   virtual void sendLiveView(std::span<const uint8_t> datagram) = 0;
 
   /// Open the capture port for the photo `captureId` and accept one connection.
+  ///
+  /// @param[in] captureId the photo's ID.
   ///
   /// @return false if the port cannot be opened.
   [[nodiscard]] virtual bool captureListening(uint32_t captureId) = 0;
@@ -77,6 +81,8 @@ public:
   [[nodiscard]] virtual bool captureConnected() = 0;
 
   /// Send the next bytes of the capture stream without waiting.
+  ///
+  /// @param[in] bytes the next bytes of the stream.
   ///
   /// @return how many of `bytes` were taken, from the start: fewer than all (0 included) when
   ///         the connection cannot take more now; none if the connection was lost.
@@ -176,6 +182,8 @@ public:
   [[nodiscard]] uint16_t capturePort() const override;
 
   /// Set the port reported by `capturePort`.
+  ///
+  /// @param[in] port the TCP port photos are fetched from.
   void setCapturePort(uint16_t port);
 
   /// Advance by one bounded step: apply pending settings, then live view or the photo.
@@ -211,27 +219,44 @@ private:
   void applyPendingSettings();
 
   /// Advance live view: start a frame each period, read and send the one in progress.
+  ///
+  /// @param[in] nowUs telescope clock, in µs.
+  /// @param[in] link where datagrams go.
   void stepLiveView(uint64_t nowUs, CameraLink& link);
 
   /// Read and send up to `m_stepBytes` of the live-view frame in progress.
+  ///
+  /// @param[in] link where datagrams go.
   void readLiveView(CameraLink& link);
 
   /// Abandon the live-view frame in progress, counting it dropped.
   void dropFrame();
 
   /// Advance the photo in progress.
+  ///
+  /// @param[in] nowUs telescope clock, in µs.
+  /// @param[in] link where the capture stream goes.
   void stepCapture(uint64_t nowUs, CameraLink& link);
 
   /// Queue the photo's header once its size is known.
+  ///
+  /// @param[in] sizeBytes the photo's size; 0 if the capture failed.
+  /// @param[in] nowUs telescope clock, in µs.
   ///
   /// @return false if the photo failed.
   [[nodiscard]] bool startStream(std::size_t sizeBytes, uint64_t nowUs);
 
   /// Send the unsent bytes, then read and send up to `m_stepBytes` of the photo; finish it
   /// when complete, fail it when stalled.
+  ///
+  /// @param[in] nowUs telescope clock, in µs.
+  /// @param[in] link where the capture stream goes.
   void streamCapture(uint64_t nowUs, CameraLink& link);
 
   /// Offer the unsent bytes to the link.
+  ///
+  /// @param[in] nowUs telescope clock, in µs.
+  /// @param[in] link where the capture stream goes.
   ///
   /// @return false if the connection was lost.
   [[nodiscard]] bool flushUnsent(uint64_t nowUs, CameraLink& link);
@@ -240,6 +265,9 @@ private:
   [[nodiscard]] uint64_t periodUs() const;
 
   /// End the photo, failed or not, and return to the state it was taken from.
+  ///
+  /// @param[in] failed the photo failed, and is counted as such.
+  /// @param[in] link the link whose capture connection is closed.
   void endCapture(bool failed, CameraLink& link);
 
   CameraSensor& m_sensor;                         ///< The camera.

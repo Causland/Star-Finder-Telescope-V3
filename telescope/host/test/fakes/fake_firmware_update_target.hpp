@@ -77,6 +77,8 @@ public:
 
 private:
   /// Run `onCall`, then log the call.
+  ///
+  /// @param[in] call the call's name.
   void record(std::string_view call)
   {
     if (onCall)

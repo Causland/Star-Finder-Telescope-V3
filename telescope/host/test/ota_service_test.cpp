@@ -33,6 +33,8 @@ class OtaServiceTest : public testing::Test
 {
 protected:
   /// Make the target's `call` block until `release()`; `waitBlocked()` returns once it does.
+  ///
+  /// @param[in] call the call's name, as `onCall` gets it.
   void blockOn(std::string_view call)
   {
     target.onCall = [this, call](std::string_view name)

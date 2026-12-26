@@ -46,6 +46,8 @@ ControlSnapshot_t snap(uint64_t nowUs, Mode mode = Mode::HOLD)
 }
 
 /// Observe a baseline snapshot and discard the initial-mode record.
+///
+/// @param[in,out] detector the detector.
 void prime(TickEventDetector& detector)
 {
   detector.observe(snap(0));

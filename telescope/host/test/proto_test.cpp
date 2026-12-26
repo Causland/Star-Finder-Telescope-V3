@@ -23,6 +23,10 @@ namespace
 using Buffer = std::array<pb_byte_t, 2048 + 64>;
 
 /// Encodes `message` into `buffer`; returns the encoded length, or 0 on failure.
+///
+/// @param[in] fields the message's nanopb descriptor.
+/// @param[in] message the message.
+/// @param[out] buffer the buffer to write to.
 template <typename Message>
 std::size_t encode(const pb_msgdesc_t* fields, const Message& message, Buffer& buffer)
 {
@@ -35,6 +39,11 @@ std::size_t encode(const pb_msgdesc_t* fields, const Message& message, Buffer& b
 }
 
 /// Decodes `length` bytes of `buffer` into `message`.
+///
+/// @param[in] fields the message's nanopb descriptor.
+/// @param[in] buffer the encoded bytes.
+/// @param[in] length how many bytes of `buffer` to decode.
+/// @param[out] message the decoded message.
 template <typename Message>
 bool decode(const pb_msgdesc_t* fields, const Buffer& buffer, std::size_t length, Message& message)
 {

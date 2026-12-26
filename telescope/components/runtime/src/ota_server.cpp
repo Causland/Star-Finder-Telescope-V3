@@ -30,6 +30,9 @@ constexpr int CLOSE_ON_EXEC{0};
 #endif
 
 /// Puts a socket into non-blocking mode.
+///
+/// @param[in] fd the socket.
+///
 /// @return true on success.
 bool setNonBlocking(int fd)
 {
@@ -37,6 +40,8 @@ bool setNonBlocking(int fd)
   return flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0;
 }
 
+/// @param[in] err an `errno` value.
+///
 /// @return true if `err` means "try again later".
 bool wouldBlock(int err)
 {
@@ -44,6 +49,9 @@ bool wouldBlock(int err)
 }
 
 /// Accepts a pending connection, close-on-exec where the platform has `exec`.
+///
+/// @param[in] listenFd the listening socket.
+///
 /// @return the new socket, or -1.
 int acceptCloseOnExec(int listenFd)
 {

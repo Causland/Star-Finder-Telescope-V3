@@ -34,6 +34,8 @@ class OtaSessionTest : public testing::Test
 {
 protected:
   /// Accept an update of `size` bytes and open the slot.
+  ///
+  /// @param[in] size the image's size, in bytes.
   void startAndConnect(uint32_t size)
   {
     ASSERT_TRUE(session.start(0, size, HASH).has_value());
@@ -41,6 +43,9 @@ protected:
   }
 
   /// Feed `n` bytes.
+  ///
+  /// @param[in] nowUs telescope clock, in µs.
+  /// @param[in] n the number of bytes.
   void feed(uint64_t nowUs, size_t n)
   {
     const auto b = bytes();

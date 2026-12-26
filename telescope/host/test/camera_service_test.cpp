@@ -30,6 +30,8 @@ using core::RejectReason;
 constexpr uint64_t PERIOD_5HZ_US = 200'000;
 
 /// Decode one live-view datagram.
+///
+/// @param[in] datagram the encoded chunk.
 starfinder_LiveViewChunk decodeChunk(const std::vector<uint8_t>& datagram)
 {
   starfinder_LiveViewChunk chunk = starfinder_LiveViewChunk_init_zero;
@@ -46,6 +48,8 @@ struct CaptureStream_t
 };
 
 /// Split a capture stream into its length-delimited header and the rest.
+///
+/// @param[in] bytes every byte of the stream.
 std::optional<CaptureStream_t> parseCapture(const std::vector<std::byte>& bytes)
 {
   const auto* data = reinterpret_cast<const uint8_t*>(bytes.data());
@@ -64,6 +68,9 @@ class CameraServiceTest : public ::testing::Test
 {
 protected:
   /// Step until the photo in progress ends, one µs apart from `startUs`; at most 200 steps.
+  ///
+  /// @param[in,out] service the service taking the photo.
+  /// @param[in] startUs the time of the first step, in µs.
   ///
   /// @return the time of the last step.
   uint64_t stepUntilCaptureEnds(core::CameraService& service, uint64_t startUs)

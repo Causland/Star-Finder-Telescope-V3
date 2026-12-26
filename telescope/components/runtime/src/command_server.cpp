@@ -44,6 +44,9 @@ int acceptCloseOnExec(int listenFd, sockaddr* peer, socklen_t* len)
 }
 
 /// Puts a socket into non-blocking mode.
+///
+/// @param[in] fd the socket.
+///
 /// @return true on success.
 bool setNonBlocking(int fd)
 {
@@ -51,6 +54,8 @@ bool setNonBlocking(int fd)
   return flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0;
 }
 
+/// @param[in] err an `errno` value.
+///
 /// @return true if `err` means "try again later".
 bool wouldBlock(int err)
 {

@@ -67,6 +67,8 @@ public:
   }
 
   /// Sends all of `bytes`.
+  ///
+  /// @param[in] bytes the bytes.
   void send(std::span<const std::byte> bytes) const
   {
     EXPECT_EQ(::send(m_fd, bytes.data(), bytes.size(), MSG_NOSIGNAL),
@@ -115,6 +117,9 @@ protected:
   }
 
   /// Wait until `done` holds, polling it.
+  ///
+  /// @param[in] done the condition.
+  ///
   /// @return true if it held within `FAILURE_BOUND`.
   [[nodiscard]] static bool eventually(const std::function<bool()>& done)
   {

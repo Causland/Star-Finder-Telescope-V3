@@ -51,6 +51,10 @@ public:
   /// Never waits for the OTA task: if it holds the session (a deferred `abort` or
   /// `markValid` writes flash), the update is refused with `OTA_FAILED` and the next
   /// `tick` reports a failure. Any refusal by the session is reported by the next `tick` too.
+  ///
+  /// @param[in] nowUs telescope clock, in µs.
+  /// @param[in] sizeBytes the image's size, in bytes.
+  /// @param[in] sha256 the image's expected SHA-256.
   [[nodiscard]] core::RequestResult start(uint64_t nowUs, uint32_t sizeBytes,
                                           const core::Sha256Digest& sha256) override;
 
@@ -73,9 +77,14 @@ public:
   [[nodiscard]] bool accepting() const;
 
   /// See `core::OtaSession::connected`.
+  ///
+  /// @param[in] nowUs telescope clock, in µs.
   [[nodiscard]] bool connected(uint64_t nowUs);
 
   /// See `core::OtaSession::data`.
+  ///
+  /// @param[in] nowUs telescope clock, in µs.
+  /// @param[in] bytes the next bytes of the image.
   void data(uint64_t nowUs, std::span<const std::byte> bytes);
 
   /// See `core::OtaSession::service`.

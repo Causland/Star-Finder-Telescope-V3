@@ -35,6 +35,8 @@ constexpr auto FAILURE_BOUND{5s};
 constexpr uint32_t LOOPBACK{0x7F00'0001};
 
 /// Give every socket a receive timeout of `FAILURE_BOUND`, so a test fails instead of hanging.
+///
+/// @param[in] fd the socket.
 void setReceiveTimeout(int fd)
 {
   timeval timeout{};
@@ -66,6 +68,8 @@ public:
   ~Client() { hangUp(); }
 
   /// Read exactly `count` bytes, or fewer if the server closes or `FAILURE_BOUND` passes.
+  ///
+  /// @param[in] count the number of bytes to read.
   [[nodiscard]] std::vector<std::byte> receive(std::size_t count) const
   {
     std::vector<std::byte> bytes(count);
@@ -132,6 +136,8 @@ public:
   ~Receiver() { close(m_fd); }
 
   /// Receive one datagram, or nothing within `timeout`.
+  ///
+  /// @param[in] timeout the longest wait.
   [[nodiscard]] std::vector<uint8_t> receive(std::chrono::milliseconds timeout) const
   {
     timeval tv{};
@@ -151,6 +157,9 @@ private:
 };
 
 /// Call `done` until it holds.
+///
+/// @param[in] done the condition.
+///
 /// @return true if it held within `FAILURE_BOUND`.
 [[nodiscard]] bool eventually(const std::function<bool()>& done)
 {
@@ -167,6 +176,8 @@ private:
 }
 
 /// A byte pattern of `count` bytes.
+///
+/// @param[in] count the number of bytes.
 [[nodiscard]] std::vector<std::byte> pattern(std::size_t count)
 {
   std::vector<std::byte> bytes(count);

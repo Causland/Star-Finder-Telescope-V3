@@ -17,6 +17,9 @@ namespace
 {
 
 /// Capture one frame and read all of it.
+///
+/// @param[in,out] cam the camera.
+/// @param[in] res the frame's resolution.
 std::vector<std::byte> captureFrame(sim::SimCamera& cam, core::Resolution res)
 {
   EXPECT_TRUE(cam.startCapture(res));
@@ -27,6 +30,9 @@ std::vector<std::byte> captureFrame(sim::SimCamera& cam, core::Resolution res)
   return out;
 }
 
+/// @param[in] b the bytes.
+/// @param[in] i the index of the high byte.
+///
 /// @return the big-endian 16-bit value at `i`.
 unsigned be16(const std::vector<std::byte>& b, std::size_t i)
 {
@@ -34,6 +40,8 @@ unsigned be16(const std::vector<std::byte>& b, std::size_t i)
 }
 
 /// Find the SOF0 marker and return {width, height}.
+///
+/// @param[in] b the JPEG's bytes.
 std::optional<std::array<unsigned, 2>> sofDimensions(const std::vector<std::byte>& b)
 {
   for (std::size_t i = 2; i + 9 < b.size();)

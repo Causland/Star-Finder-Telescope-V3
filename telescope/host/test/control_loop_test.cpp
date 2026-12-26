@@ -113,6 +113,8 @@ public:
   [[nodiscard]] const std::vector<Call_t>& calls() const { return m_calls; }
 
   /// Script the result of later calls.
+  ///
+  /// @param[in] result the result.
   void setResult(const core::RequestResult& result) { m_result = result; }
 
 private:

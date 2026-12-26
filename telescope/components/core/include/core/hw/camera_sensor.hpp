@@ -54,6 +54,8 @@ public:
 
   /// Apply exposure and gain, clamping manual values to `limits()`.
   ///
+  /// @param[in] settings the exposure and gain to apply.
+  ///
   /// @return false if the sensor could not be configured.
   [[nodiscard]] virtual bool configure(const CameraSettings_t& settings) = 0;
 
@@ -61,6 +63,8 @@ public:
   [[nodiscard]] virtual CameraLimits_t limits() const = 0;
 
   /// Begin capturing one frame at `resolution`.
+  ///
+  /// @param[in] resolution the frame's resolution.
   ///
   /// @return false if the capture could not be started.
   [[nodiscard]] virtual bool startCapture(Resolution resolution) = 0;
@@ -72,6 +76,8 @@ public:
   [[nodiscard]] virtual std::optional<std::size_t> frameSize() = 0;
 
   /// Read the next bytes of the captured frame into `out`.
+  ///
+  /// @param[out] out the buffer to fill from its start.
   ///
   /// @return the number of bytes written to `out`; 0 once the frame is read out or the
   ///         read failed.

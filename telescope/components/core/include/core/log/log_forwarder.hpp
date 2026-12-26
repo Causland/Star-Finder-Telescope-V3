@@ -105,6 +105,8 @@ private:
   void drainSource();
 
   /// Add a line, dropping the oldest if the queue is full. Applies the level filter.
+  ///
+  /// @param[in] line the line.
   void enqueue(const LogLine_t& line);
 
   LogSource& m_source;                            ///< Captured platform log output.

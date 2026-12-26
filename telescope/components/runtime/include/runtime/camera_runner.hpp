@@ -46,11 +46,17 @@ public:
   [[nodiscard]] uint16_t capturePort() const override;
 
   /// See `core::CameraService::setCapturePort`.
+  ///
+  /// @param[in] port the TCP port photos are fetched from.
   void setCapturePort(uint16_t port);
 
   // Camera task side.
 
   /// Advance the service by one bounded step; see `core::CameraService::step`.
+  ///
+  /// @param[in] nowUs telescope clock, in µs.
+  /// @param[in] updating the supervisor is in Updating.
+  /// @param[in] link where datagrams and the capture stream go.
   void step(uint64_t nowUs, bool updating, core::CameraLink& link);
 
   /// Get the service's state for telemetry, from any thread, without waiting for a step.

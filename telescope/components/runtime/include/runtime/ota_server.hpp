@@ -55,12 +55,18 @@ private:
   static constexpr std::size_t BUFFER_BYTES{4096};
 
   /// Block until the listener or client is readable, or the timeout expires.
+  ///
+  /// @param[in] timeoutMs the longest wait, in ms.
   void wait(int timeoutMs) const;
 
   /// Accept every pending connection; keep one if the session can take it.
+  ///
+  /// @param[in] nowUs telescope clock, in µs.
   void acceptPending(uint64_t nowUs);
 
   /// Read what the client sent and pass it to the session; close on hang-up or error.
+  ///
+  /// @param[in] nowUs telescope clock, in µs.
   void receive(uint64_t nowUs);
 
   /// Close the client, if any.

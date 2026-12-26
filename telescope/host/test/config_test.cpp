@@ -108,6 +108,8 @@ TEST(Config, PartialChangeTouchesOnlyItsField)
 }
 
 /// A change setting `az.pid.kp`.
+///
+/// @param[in] kp the gain.
 starfinder_Config azKp(double kp)
 {
   starfinder_Config changes{noChanges()};
@@ -270,6 +272,8 @@ TEST(Config, MissingLogForwarderSectionKeepsTheDefaults)
 }
 
 /// A change setting the log forwarder's lines per step.
+///
+/// @param[in] lines the number of lines.
 starfinder_Config linesPerStep(uint32_t lines)
 {
   starfinder_Config changes{noChanges()};
@@ -349,6 +353,9 @@ struct Expected
 };
 
 /// One axis's message.
+///
+/// @param[in] wire the configuration message.
+/// @param[in] axis the axis's index.
 // cppcheck-suppress constParameterReference ; false positive: returned as a mutable reference.
 starfinder_AxisConfig& wireAxis(starfinder_Config& wire, std::size_t axis)
 {
@@ -360,12 +367,17 @@ starfinder_AxisConfig& wireAxis(starfinder_Config& wire, std::size_t axis)
 }
 
 /// Read a field as a double.
+///
+/// @param[in] field the field.
 double read(const FieldRef& field)
 {
   return std::visit([](const auto* value) { return static_cast<double>(*value); }, field);
 }
 
 /// Write a field from a double.
+///
+/// @param[in] field the field; what it refers to is set.
+/// @param[in] value the value.
 void write(const FieldRef& field, double value)
 {
   std::visit([value](auto* target)
@@ -373,6 +385,8 @@ void write(const FieldRef& field, double value)
 }
 
 /// Whether a field is an unsigned integer or a flag, which cannot go below zero.
+///
+/// @param[in] field the field.
 bool isUnsigned(const FieldRef& field)
 {
   return !std::holds_alternative<double*>(field) && !std::holds_alternative<float*>(field);
@@ -663,6 +677,10 @@ core::Config_t roomyConfig()
 }
 
 /// Check one field's bounds, wire mapping, and boot flag.
+///
+/// @param[in] field the field and its bounds.
+/// @param[in] axis the axis's index.
+/// @param[in] path the path a rejection must name.
 void expectField(const Expected& field, std::size_t axis, const std::string& path)
 {
   SCOPED_TRACE(path);

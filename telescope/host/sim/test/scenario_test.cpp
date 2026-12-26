@@ -32,6 +32,9 @@ std::expected<sim::Scenario_t, sim::KeyValueError_t> scenarioFrom(std::string_vi
 }
 
 /// Expect two axes to have the same parameters.
+///
+/// @param[in] actual the parameters under test.
+/// @param[in] expected the parameters wanted.
 void expectSameAxis(const sim::AxisParams_t& actual, const sim::AxisParams_t& expected)
 {
   EXPECT_EQ(actual.servo.centerUs, expected.servo.centerUs);

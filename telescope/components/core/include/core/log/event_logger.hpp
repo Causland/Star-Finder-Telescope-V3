@@ -131,6 +131,10 @@ private:
   static constexpr std::size_t GATE_COUNT{(AXIS_COUNT * 2) + 1}; ///< Limits, then IMU.
   std::array<ChangeGate_t, GATE_COUNT> m_gates{};
   /// Update a gate; return the changes it suppressed when an event for `value` is due now.
+  ///
+  /// @param[in,out] gate the gate of the value.
+  /// @param[in] nowUs telescope clock, in µs.
+  /// @param[in] value the value now.
   static std::optional<uint32_t> gateDue(ChangeGate_t& gate, uint64_t nowUs, bool value);
   uint32_t m_overrunsLogged{};     ///< Overruns already recorded.
   uint64_t m_lastOverrunEventUs{}; ///< Time of the last overrun record.
@@ -169,6 +173,8 @@ public:
 
 private:
   /// Record the boot config line, if `bootConfig` ran.
+  ///
+  /// @param[in] nowUs telescope clock, in µs.
   void pushBootConfig(uint64_t nowUs);
 
   EventRing m_ring;

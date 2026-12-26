@@ -170,6 +170,8 @@ public:
 
 private:
   /// Move the shaft at the current pulse's speed up to `atUs`.
+  ///
+  /// @param[in] atUs the time to move to, in µs.
   void advance(uint64_t atUs)
   {
     if (m_lastUs && m_pulseUs)
@@ -181,6 +183,8 @@ private:
 
   /// Shaft speed for a pulse: zero in the deadband, then linear from the slowest to the
   /// fastest speed.
+  ///
+  /// @param[in] pulseUs the pulse width, in µs.
   [[nodiscard]] double speedDps(uint32_t pulseUs) const
   {
     const double offsetUs{static_cast<double>(pulseUs) - m_curve.centerUs};
@@ -261,9 +265,13 @@ public:
   }
 
   /// Choose where samples come from.
+  ///
+  /// @param[in] mode the source.
   void setMode(ImuMode mode) { m_mode.store(mode); }
 
   /// Report this tube elevation, in degrees, instead of the sensors'.
+  ///
+  /// @param[in] tubeDeg the tube elevation, in degrees.
   void force(double tubeDeg)
   {
     m_forcedDeg.store(tubeDeg);
@@ -305,11 +313,15 @@ public:
   }
 
   /// Start or stop printing lines.
+  ///
+  /// @param[in] on true to print lines.
   void setPrinting(bool on) { m_printing.store(on); }
 
 private:
   /// Add a byte to the line, printing it at a line end or when full: at a wrong baud rate line
   /// ends never come. Bytes that are not text print as `.`.
+  ///
+  /// @param[in] ch the byte.
   void add(char ch)
   {
     if (ch != '\r' && ch != '\n')
@@ -335,6 +347,8 @@ private:
 };
 
 /// Name of a mode, for printing.
+///
+/// @param[in] mode the mode.
 const char* modeName(core::Mode mode)
 {
   switch (mode)
@@ -354,6 +368,8 @@ const char* modeName(core::Mode mode)
 }
 
 /// Name of a fault cause, for printing.
+///
+/// @param[in] reason the fault cause; none when not in Fault.
 const char* faultName(const std::optional<core::FaultReason_t>& reason)
 {
   if (!reason)
@@ -375,6 +391,8 @@ const char* faultName(const std::optional<core::FaultReason_t>& reason)
 }
 
 /// Name of a refusal reason, for printing.
+///
+/// @param[in] reason the refusal reason.
 const char* reasonName(core::RejectReason reason)
 {
   switch (reason)
@@ -572,6 +590,9 @@ private:
   }
 
   /// Hand an intent to the runtime under a new local tag, and print the tag.
+  ///
+  /// @param[in] body the intent.
+  /// @param[in] what what is printed after the tag.
   ///
   /// @return accepted, or `BUSY` if the runtime's queue is full.
   core::RequestResult send(const core::IntentBody& body, const char* what)
@@ -837,6 +858,9 @@ private:
 
   /// An axis's position for the next command: the shaped position while moving, else the
   /// measured angle.
+  ///
+  /// @param[in] snap the control loop's snapshot.
+  /// @param[in] axis the axis's index.
   static double positionDeg(const core::ControlSnapshot_t& snap, std::size_t axis)
   {
     const std::optional<core::Setpoint_t>& setpoint{snap.shaped.at(axis).setpoint};
@@ -844,6 +868,8 @@ private:
   }
 
   /// An axis's last output pulse as text, empty while stopped.
+  ///
+  /// @param[in] axis the axis's snapshot.
   static std::array<char, 16> pulseText(const core::AxisSnapshot_t& axis)
   {
     std::array<char, 16> text{};
@@ -855,6 +881,8 @@ private:
   }
 
   /// A permit as text: `off`, or the allowed directions (`+`, `-`, `+-`), or `0` for none.
+  ///
+  /// @param[in] permit the permit.
   static std::array<char, 4> permitText(const core::Permit_t& permit)
   {
     if (permit.outputsOff)
@@ -879,6 +907,9 @@ private:
   }
 
   /// Queue one CSV row.
+  ///
+  /// @param[in] snap the control loop's snapshot.
+  /// @param[in] tickUs how long the tick took, in µs.
   void postRow(const core::ControlSnapshot_t& snap, uint32_t tickUs)
   {
     const auto setpointText{[](const core::ShaperOutput_t& shaped)

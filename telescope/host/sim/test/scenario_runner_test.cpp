@@ -84,6 +84,8 @@ protected:
   }
 
   /// Write text to the runner's input.
+  ///
+  /// @param[in] text the text.
   void send(std::string_view text) const
   {
     ASSERT_EQ(write(m_pipe.at(1), text.data(), text.size()), static_cast<ssize_t>(text.size()));

@@ -22,6 +22,9 @@ namespace
 {
 
 /// A change setting one axis's `pid.kp`.
+///
+/// @param[in] axis the axis.
+/// @param[in] kp the gain.
 starfinder_Config kpChange(core::AxisId axis, double kp)
 {
   starfinder_Config changes starfinder_Config_init_zero;
@@ -34,6 +37,8 @@ starfinder_Config kpChange(core::AxisId axis, double kp)
 }
 
 /// A config message as the store writes it.
+///
+/// @param[in] config the message.
 std::vector<std::byte> blob(const starfinder_Config& config)
 {
   std::array<pb_byte_t, starfinder_Config_size> buffer{};
@@ -48,6 +53,9 @@ class ConfigStoreTest : public ::testing::Test
 {
 protected:
   /// `pid.kp` of an axis in the current config.
+  ///
+  /// @param[in] store the store.
+  /// @param[in] axis the axis's index.
   [[nodiscard]] static double kp(const core::ConfigStore& store, std::size_t axis)
   {
     return store.current().control.axes.at(axis).pid.kP;

@@ -41,11 +41,15 @@ public:
   }
 
   /// Sends all of `bytes`.
+  ///
+  /// @param[in] bytes the bytes.
   void send(std::span<const std::byte> bytes) const
   {
     EXPECT_EQ(::send(m_fd, bytes.data(), bytes.size(), 0), static_cast<ssize_t>(bytes.size()));
   }
   /// Reads up to `buffer.size()` bytes, blocking.
+  ///
+  /// @param[out] buffer the buffer to fill from its start.
   [[nodiscard]] ssize_t read(std::span<std::byte> buffer) const
   {
     return recv(m_fd, buffer.data(), buffer.size(), 0);
@@ -78,6 +82,8 @@ protected:
   }
 
   /// Receives into `out` once data arrives (bounded wait); none if the client closed.
+  ///
+  /// @param[out] out the buffer to fill from its start.
   [[nodiscard]] std::optional<std::size_t> receiveSome(std::span<std::byte> out)
   {
     for (int i{0}; i < 20; ++i)

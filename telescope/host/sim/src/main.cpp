@@ -246,6 +246,8 @@ std::optional<sim::Scenario_t> loadScenario(const std::optional<std::string>& pa
 }
 
 /// Name of a mode, for logging.
+///
+/// @param[in] mode the mode.
 const char* modeName(core::Mode mode)
 {
   switch (mode)
@@ -326,6 +328,9 @@ int reboot(std::span<char* const> argv, uint16_t commandPort, uint16_t otaPort,
 
 /// Build the telescope on simulated hardware and run it until SIGINT or SIGTERM; restart it on
 /// SIGUSR1, which the runtime raises when a firmware update asks for a reboot.
+///
+/// @param[in] argc the number of arguments.
+/// @param[in] argv the arguments; the first is the program's name.
 int main(int argc, char** argv)
 {
   const std::optional<Options_t> options{
