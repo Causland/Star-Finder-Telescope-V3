@@ -149,7 +149,7 @@ async fn go_to_reaches_target() {
     wait_for(&mut session.state(), Duration::from_secs(10), |s| {
         latest(s).is_some_and(|t| {
             let (az, el) = angles(t);
-            (az - az_target).abs() <= 3.0 && (el - el_target).abs() <= 3.0
+            (az - az_target).abs() <= 0.6 && (el - el_target).abs() <= 0.6
         })
     })
     .await;

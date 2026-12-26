@@ -71,7 +71,7 @@ cargo test
 `ground-core/tests/`, and `ground-ui/tests/controller_sim.rs`. To test `ground-core` alone, turn
 on its test helpers: `cargo test -p ground-core --features test-support`.
 `pointing_sim.rs` runs a geared scenario (gear ratio 6:1
-on az and el, an assumption until the gear train is built; a 0.4° hold band; a tilted
+on az and el, the ratio the mount is designed with; a 0.4° hold band; a tilted
 base) and checks Orient, go-to, sync and tracking against the simulator's truth; it takes
 a few minutes. The simulator is found at
 `telescope/build/host/sim/telescope-sim`, or at the path in `TELESCOPE_SIM`. Without it

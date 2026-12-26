@@ -30,15 +30,18 @@ TELESCOPE_DIR = Path(__file__).resolve().parents[1]
 DEFAULT_SIM = TELESCOPE_DIR / "build" / "host" / "sim" / "telescope-sim"
 
 START_TIMEOUT_S = 10
-# The simulator's compiled-in defaults that the checks rely on (host/sim/src/main.cpp).
-HOLD_BAND_DEG = 3.0
+# The firmware's defaults that the checks rely on
+# (components/core/include/core/config/default_config.hpp): azimuth and elevation, then focus.
+HOLD_BAND_DEG = 0.4
+FOCUS_HOLD_BAND_DEG = 3.0
 # The firmware settles an axis on its measured angle (within the hold band) and cuts power then;
 # the true angle also carries the feedback's error, the error of the boot offset read from it,
 # and the coast after the power cut. True angles are held to the band plus this margin.
-TRUE_ANGLE_MARGIN_DEG = 1.0
+TRUE_ANGLE_MARGIN_DEG = 0.4
 LINK_SILENCE_TIMEOUT_S = 3.0
 TRAJECTORY_SETTLE_TIMEOUT_S = 5.0
 HORIZON_LIMIT_DEG = 10.0
+HORIZON_HYSTERESIS_DEG = 2.0
 GPS_TIME_TO_FIX_S = 5.0
 # Ping at least this often while waiting, so the link never looks silent.
 KEEPALIVE_S = 1.0
@@ -599,24 +602,9 @@ def idle(ctx, link, seconds):
 
 def check_horizon_limit(ctx):
     # A level base, so the tube's elevation is the elevation axis angle: start 6° above the
-    # horizon limit (10°), well above the elevation low switch (3°). Elevation is geared 10:1,
-    # as on the real mount: with the default gear ratio 1, the servo's slowest speed past its
-    # deadband (about 45 °/s) is above the 10 °/s asked for, so elevation moves in bursts that
-    # overshoot the setpoint by degrees and the stopping point depends on the burst. The
-    # firmware is told the same ratio (a saved ConfigSet, applied at boot).
+    # horizon limit (10°), well above the elevation low switch (-7°).
     start_el = HORIZON_LIMIT_DEG + 6.0
-    scenario = f"[el]\nstart_deg = {start_el:g}\ngear_ratio = 10\n"
-    sim = ctx.start(scenario)
-    link = sim.connect()
-    r = config_set(ctx, link, "el.gear_ratio=10")
-    lc.expect(r.WhichOneof("result") == "config_set",
-              f"ConfigSet el.gear_ratio=10: applied (got {r.WhichOneof('result')}, "
-              f"{lc.reason_name(ctx.pb, r)})")
-    lc.expect_accepted(link.call(lc.request(ctx.pb, config_save=ctx.pb.ConfigSave())),
-                       "ConfigSave", ctx.pb)
-    link.close()
-    sim.stop()
-    sim = ctx.start(scenario)
+    sim = ctx.start(f"[el]\nstart_deg = {start_el:g}\n")
     link = sim.connect()
     true = truth(ctx, link)
     lc.expect(abs(true["tube_el_deg"] - start_el) < 0.01,
@@ -642,7 +630,10 @@ def check_horizon_limit(ctx):
     lc.expect(lowest >= HORIZON_LIMIT_DEG - margin,
               f"elevation stops at the horizon limit: true tube elevation {lowest:.2f}° "
               f">= {HORIZON_LIMIT_DEG - margin:g}°")
-    lc.expect(lowest <= HORIZON_LIMIT_DEG + 0.5,
+    # The setpoint freezes when the limit latches. The tube has run ahead of it by then, so the
+    # firmware drives it back up to the setpoint: it rests above the limit, but inside the
+    # latch's hysteresis.
+    lc.expect(lowest <= HORIZON_LIMIT_DEG + HORIZON_HYSTERESIS_DEG,
               f"elevation went down to the limit (true tube elevation {lowest:.2f}°)")
     el_drift = abs(after["el"]["axis_deg"] - before["el"]["axis_deg"])
     lc.expect(el_drift < 0.2, f"elevation stays put at the limit (moved {el_drift:.3f}° in 1.5 s)")
@@ -708,8 +699,8 @@ def check_focus_limit_switch(ctx):
     idle(ctx, link, 0.5)
     away = truth(ctx, link)
     error = telemetry(ctx, link).focus.angle_deg - (measured + 30.0)
-    lc.expect(abs(error) <= HOLD_BAND_DEG,
-              f"the jog away reaches its target within the {HOLD_BAND_DEG:g}° hold band "
+    lc.expect(abs(error) <= FOCUS_HOLD_BAND_DEG,
+              f"the jog away reaches its target within the {FOCUS_HOLD_BAND_DEG:g}° hold band "
               f"(measured error {error:+.2f}°, true move "
               f"{away['focus']['axis_deg'] - focus['axis_deg']:+.2f}°)")
     lc.expect(not away["focus"]["low_switch"], "the focus low switch is released")

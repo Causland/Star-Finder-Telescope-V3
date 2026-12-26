@@ -22,10 +22,10 @@ use std::time::{Duration, SystemTime};
 use tokio::sync::watch;
 use tokio::time::{Instant, timeout};
 
-/// How far measured angles may sit from the target: hold band (3°) plus catch-up
+/// How far measured angles may sit from the target: hold band (0.4°) plus catch-up
 /// overshoot. The axis holds until the error exceeds the band (`Axis::updateHold`), so
-/// measured error briefly passes 3° by design.
-const MEASURED_BAND_DEG: f64 = 4.0;
+/// measured error briefly passes 0.4° by design.
+const MEASURED_BAND_DEG: f64 = 1.0;
 /// How far the telescope's own setpoint may sit from the path once the shaper follows it
 /// (outside the catch-up after a start or a splice). Seen: about 1e-4°, from float32
 /// angles and the time mapping; this proves the tracker uploads the path's points. The

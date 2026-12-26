@@ -59,8 +59,13 @@ TEST(Scenario, DefaultsAreTheSimulatorsMount)
   const sim::Scenario_t scenario{sim::defaultScenario()};
 
   EXPECT_EQ(scenario.mount.axes.at(core::EL).startDeg, 45.0);
-  EXPECT_EQ(scenario.mount.axes.at(core::EL).low.switchDeg, std::optional<double>{3.0});
-  EXPECT_EQ(scenario.mount.axes.at(core::EL).high.stopDeg, std::optional<double>{93.0});
+  EXPECT_EQ(scenario.mount.axes.at(core::EL).low.switchDeg, std::optional<double>{-7.0});
+  EXPECT_EQ(scenario.mount.axes.at(core::EL).low.stopDeg, std::optional<double>{-10.0});
+  EXPECT_EQ(scenario.mount.axes.at(core::EL).high.switchDeg, std::optional<double>{82.0});
+  EXPECT_EQ(scenario.mount.axes.at(core::EL).high.stopDeg, std::optional<double>{85.0});
+  EXPECT_EQ(scenario.mount.axes.at(core::EL).gearRatio, 6.0);
+  EXPECT_EQ(scenario.mount.axes.at(core::AZ).gearRatio, 6.0);
+  EXPECT_EQ(scenario.mount.axes.at(core::FOCUS).gearRatio, 1.0);
   EXPECT_EQ(scenario.mount.axes.at(core::FOCUS).low.switchDeg, std::optional<double>{-190.0});
   EXPECT_EQ(scenario.mount.axes.at(core::AZ).low.stopDeg, std::nullopt);
   EXPECT_EQ(scenario.imu.baseHeadingDeg, 20.0);

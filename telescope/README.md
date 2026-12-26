@@ -191,8 +191,9 @@ at = 15 feedback_lost el off
 | `[gps]` | `lat_deg`, `lon_deg`, `alt_m`, `time_to_fix_s` (first fix after startup), `never_fix` (`true`/`false`) |
 | `[events]` | `at = SECONDS COMMAND`, repeatable: apply a runtime command (below) once telescope time reaches SECONDS |
 
-The defaults: elevation starts at 45° with its low switch at 3° (hard stop 0°) and high switch at
-90° (stop 93°); focus starts at 0° with switches at ±190° (stops ±200°); azimuth has no ends (the
+The defaults are the mount in `hardware/cad/`: azimuth and elevation geared 6:1, focus 1:1;
+elevation starts at 45° with its low switch at −7° (hard stop −10°) and high switch at 82° (stop
+85°); focus starts at 0° with switches at ±190° (stops ±200°); azimuth has no ends (the
 firmware reads no azimuth switches); a level base heading 20°; first GPS fix at 5 s at 40° N,
 100° W. The frames and signs are documented in `host/sim/include/sim/imu.hpp` and `mount.hpp`.
 
@@ -226,7 +227,7 @@ turns it off), holding one line of JSON:
 
 ```json
 {"t_us":1500000,"tube_az_deg":32.5,"tube_el_deg":45,"gps_fix":true,
- "az":{"axis_deg":12.5,"shaft_deg":12.5,"shaft_speed_dps":0,"pulse_us":null,
+ "az":{"axis_deg":12.5,"shaft_deg":75,"shaft_speed_dps":0,"pulse_us":null,
        "commanded_speed_dps":0,"low_switch":false,"high_switch":false,
        "low_switch_stuck":null,"high_switch_stuck":null,"at_low_stop":false,
        "at_high_stop":false,"feedback_lost":false},

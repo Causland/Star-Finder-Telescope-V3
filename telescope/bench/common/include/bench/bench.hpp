@@ -4,6 +4,7 @@
 #pragma once
 
 #include "core/axis/axis.hpp"
+#include "core/config/config.hpp"
 #include "core/config/default_config.hpp"
 #include "core/setpoint/shaper.hpp"
 #include "esp32/mcpwm_pulse_capture.hpp"
@@ -40,11 +41,21 @@ inline constexpr uint32_t LOOP_HZ{100};
 /// Control loop period.
 inline constexpr TickType_t LOOP_PERIOD{pdMS_TO_TICKS(1000 / LOOP_HZ)};
 
-/// The bench servo; the firmware's default axis, measured on the servo bench (servo/README.md).
+/// The bench servo; the firmware's ungeared axis, measured on the servo bench (servo/README.md).
 inline constexpr core::AxisConfig_t AXIS_CONFIG{core::DEFAULT_AXIS_CONFIG};
 
 /// Shaper settle tolerance: the hold band.
 inline constexpr core::ShaperConfig_t SHAPER_CONFIG{core::DEFAULT_SHAPER_CONFIG};
+
+/// The firmware's defaults with a bare servo on every axis: the benches have no gears.
+inline constexpr core::Config_t CONFIG{
+    []
+    {
+      core::Config_t config{core::DEFAULT_CONFIG};
+      config.control.axes = {AXIS_CONFIG, AXIS_CONFIG, AXIS_CONFIG};
+      config.control.shapers = {SHAPER_CONFIG, SHAPER_CONFIG, SHAPER_CONFIG};
+      return config;
+    }()};
 
 /// One bench servo's drivers.
 struct ServoDrivers

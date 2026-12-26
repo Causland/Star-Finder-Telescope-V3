@@ -960,7 +960,7 @@ extern "C" void app_main()
 {
   esp32::startNvs();
   static esp32::NvsSettingsStore settings;
-  static core::ConfigStore config{core::DEFAULT_CONFIG, settings};
+  static core::ConfigStore config{bench::CONFIG, settings};
   if (const auto& field{config.invalidField()})
   {
     std::printf("config: %s (%s), booting on defaults\n",

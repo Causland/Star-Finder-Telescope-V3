@@ -3,6 +3,7 @@
 
 #include "core/axis_id.hpp"
 #include "core/az_el.hpp"
+#include "core/config/default_config.hpp"
 #include "core/control/control_loop.hpp"
 #include "core/hw/imu_sensor.hpp"
 #include "core/link_state.hpp"
@@ -10,6 +11,7 @@
 #include "core/supervisor/safety_supervisor.hpp"
 #include "sim/hardware.hpp"
 #include "sim/mount.hpp"
+#include "sim/scenario.hpp"
 #include "sim/time_source.hpp"
 
 #include <gtest/gtest.h>
@@ -30,48 +32,13 @@ constexpr uint64_t TICK_US{10'000};
 /// One second, in µs.
 constexpr uint64_t SECOND_US{1'000'000};
 
-// The firmware defaults, as in src/main.cpp.
-
-/// Every axis: the bench servo.
-constexpr core::AxisConfig_t AXIS_CONFIG{
-    .feedback = {.dutyMin = 0.029,
-                 .dutyMax = 0.971,
-                 .periodMinUs = 950,
-                 .periodMaxUs = 1250,
-                 .staleTimeoutUs = 60'000,
-                 .maxShaftSpeedDps = 900.0},
-    .pid = {.kP = 0.01, .kD = 0.0005, .integralLimit = 0.2, .derivativeFilterUs = 20'000},
-    .output = {.centerUs = 1506,
-               .deadbandUs = 30,
-               .maxOffsetUs = 220,
-               .minSpeedDps = 45.0,
-               .maxSpeedDps = 710.0},
-    .gearRatio = 1.0,
-    .reversed = false,
-    .holdBandDeg = 3.0,
-};
-
-/// Shaper settle tolerance: the hold band.
-constexpr core::ShaperConfig_t SHAPER_CONFIG{.settleToleranceDeg = AXIS_CONFIG.holdBandDeg};
-
-/// Control loop defaults.
-constexpr core::ControlLoopConfig_t CONTROL_CONFIG{
-    .supervisor = {.horizonLimitDeg = 10.0,
-                   .horizonHysteresisDeg = 2.0,
-                   .caps = {{{.maxRateDps = 90.0, .maxAccelDps2 = 180.0},
-                             {.maxRateDps = 30.0, .maxAccelDps2 = 60.0},
-                             {.maxRateDps = 30.0, .maxAccelDps2 = 60.0}}},
-                   .imuImplausibleTimeoutUs = 500'000,
-                   .settleTimeoutUs = 5'000'000},
-    .imu = {.gravityToleranceG = 0.1, .filterTimeConstantUs = 100'000, .staleTimeoutUs = 200'000},
-    .axes = {AXIS_CONFIG, AXIS_CONFIG, AXIS_CONFIG},
-    .shapers = {SHAPER_CONFIG, SHAPER_CONFIG, SHAPER_CONFIG},
-};
-
 /// Inputs from outside the tick: link up, so Manual is kept.
 constexpr core::TickInputs_t INPUTS{.link = core::LinkState::CONNECTED};
 
-/// True elevation the mount starts at, in degrees.
+/// Largest error of a settled go-to, in degrees: the hold band of azimuth and elevation.
+constexpr double GO_TO_LIMIT_DEG{core::DEFAULT_CONFIG.control.axes.at(core::AZ).holdBandDeg};
+
+/// True elevation the default mount starts at, in degrees.
 constexpr double START_EL_DEG{45.0};
 
 /// Telescope time that a test moves by hand.
@@ -113,20 +80,6 @@ public:
 private:
   const sim::TimeSource& m_time; ///< Telescope time.
 };
-
-/// The simulator's mount, as `mountParams()` in src/main.cpp builds it.
-sim::MountParams_t mountParams()
-{
-  sim::MountParams_t params{};
-  sim::AxisParams_t& el{params.axes.at(core::EL)};
-  el.startDeg = START_EL_DEG;
-  el.low = {.stopDeg = 0.0, .switchDeg = 3.0};
-  el.high = {.stopDeg = 93.0, .switchDeg = 90.0};
-  sim::AxisParams_t& focus{params.axes.at(core::FOCUS)};
-  focus.low = {.stopDeg = -200.0, .switchDeg = -190.0};
-  focus.high = {.stopDeg = 200.0, .switchDeg = 190.0};
-  return params;
-}
 
 /// A control loop on the simulated mount, ticked every 10 ms of simulated time.
 class ClosedLoopTest : public ::testing::Test
@@ -205,8 +158,8 @@ protected:
     RecordProperty("az_error_at_rest_deg", std::to_string(azErrorDeg));
     RecordProperty("el_error_at_rest_deg", std::to_string(elErrorDeg));
 
-    EXPECT_LE(std::abs(azErrorDeg), AXIS_CONFIG.holdBandDeg);
-    EXPECT_LE(std::abs(elErrorDeg), AXIS_CONFIG.holdBandDeg);
+    EXPECT_LE(std::abs(azErrorDeg), GO_TO_LIMIT_DEG);
+    EXPECT_LE(std::abs(elErrorDeg), GO_TO_LIMIT_DEG);
     EXPECT_EQ(m_loop.snapshot().supervisor.faultReason, std::nullopt);
     // A settled go-to leaves the mode Manual with no target; StopManual returns to Hold.
     EXPECT_EQ(mode(), core::Mode::MANUAL);
@@ -216,7 +169,7 @@ protected:
   }
 
   SteppedTime m_time;                                                 ///< Simulated telescope time.
-  sim::Mount m_mount{mountParams()};                                  ///< The simulated mount.
+  sim::Mount m_mount{sim::defaultScenario().mount};                   ///< The simulated mount.
   sim::SimPwmOutput m_azPwm{m_mount, m_time, core::AxisId::AZ};       ///< Az servo.
   sim::SimPwmOutput m_elPwm{m_mount, m_time, core::AxisId::EL};       ///< El servo.
   sim::SimPwmOutput m_focusPwm{m_mount, m_time, core::AxisId::FOCUS}; ///< Focus servo.
@@ -233,7 +186,7 @@ protected:
   sim::SimLimitSwitch m_focusHigh{m_mount, m_time, core::AxisId::FOCUS, sim::LimitEnd::HIGH};
   StartElevationImu m_imu{m_time}; ///< The tube level at the starting elevation.
   /// The firmware's control loop.
-  core::ControlLoop m_loop{CONTROL_CONFIG,
+  core::ControlLoop m_loop{core::DEFAULT_CONFIG.control,
                            {.az = {.capture = m_azCapture, .pwm = m_azPwm},
                             .el = {.capture = m_elCapture, .pwm = m_elPwm},
                             .focus = {.capture = m_focusCapture, .pwm = m_focusPwm},

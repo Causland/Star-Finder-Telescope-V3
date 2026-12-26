@@ -46,7 +46,9 @@ telescope swings past the turntable's edge.
 | Solid stops | −10° and 85° |
 | Camera and eyepiece | Pointing up when the telescope is level |
 
-- The firmware's default gear ratio is 1. Set `gear_ratio` to 6 for azimuth and elevation.
+- The firmware's defaults carry the 6:1 ratio and a 0.4° hold band for azimuth and elevation. A
+  telescope with a saved config keeps its old values until `ConfigReset`, `ConfigSave` and a
+  reboot.
 - The switch angles depend on the switches' real size and need checking on the built mount.
 - The elevation servo stays at least 150 mm from the IMU over the whole travel. It sits on the
   fork, so its distance changes with elevation. The azimuth servo is farther away.

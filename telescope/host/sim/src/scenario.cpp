@@ -409,10 +409,13 @@ Scenario_t defaultScenario()
 {
   Scenario_t scenario{};
 
+  // The mount's gears and elevation ends (docs/architecture/07-hardware.md, Mount).
+  scenario.mount.axes.at(core::AZ).gearRatio = 6.0;
   AxisParams_t& el{scenario.mount.axes.at(core::EL)};
+  el.gearRatio = 6.0;
   el.startDeg = 45.0;
-  el.low = {.stopDeg = 0.0, .switchDeg = 3.0};
-  el.high = {.stopDeg = 93.0, .switchDeg = 90.0};
+  el.low = {.stopDeg = -10.0, .switchDeg = -7.0};
+  el.high = {.stopDeg = 85.0, .switchDeg = 82.0};
   AxisParams_t& focus{scenario.mount.axes.at(core::FOCUS)};
   focus.low = {.stopDeg = -200.0, .switchDeg = -190.0};
   focus.high = {.stopDeg = 200.0, .switchDeg = 190.0};

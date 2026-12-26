@@ -102,8 +102,8 @@ temporary folder (`ControllerConfig::log_dir`), never the real `$XDG_DATA_HOME`.
 
 `ground/ground-core/tests/tracker_sim.rs` checks the trajectory tracker the same way,
 with a small config (`step` 0.5 s, `lead` 6 s, `refill_below` 3 s) and paths built from
-the measured angles. Measured angles are held to 4°, not the 3° hold band: the axis holds
-until its error exceeds the band, so the measured error briefly passes 3° by design.
+the measured angles. Measured angles are held to 1°, not the 0.4° hold band: the axis holds
+until its error exceeds the band, so the measured error briefly passes 0.4° by design.
 Where the axes follow a path (outside the catch-up after a start or a splice), the
 telescope's own setpoint must also match the path within 0.05°, the proof that the
 tracker uploads the right points (loose enough for the drift of the time mapping as the

@@ -61,20 +61,21 @@ pub enum PlanRefusal {
     },
 }
 
-/// The firmware's defaults (`DEFAULTS` in `telescope/main/main.cpp`, also the sim's in
-/// `telescope/host/sim/src/main.cpp`): used for a field the ConfigGet reply leaves out.
+/// The firmware's and the simulator's defaults (`DEFAULT_CONFIG` in
+/// `telescope/components/core/include/core/config/default_config.hpp`): used for a field the
+/// ConfigGet reply leaves out.
 /// `proto/config.proto` does not state values; ConfigGet carries every field, so these apply
 /// only to a firmware that predates one of them.
 pub const FIRMWARE_DEFAULT_LIMITS: PointingLimits = PointingLimits {
     az: AxisCaps {
         max_rate_dps: 90.0,
         max_accel_dps2: 180.0,
-        hold_band_deg: 3.0,
+        hold_band_deg: 0.4,
     },
     el: AxisCaps {
         max_rate_dps: 30.0,
         max_accel_dps2: 60.0,
-        hold_band_deg: 3.0,
+        hold_band_deg: 0.4,
     },
     horizon_limit_deg: 10.0,
 };
@@ -444,7 +445,7 @@ mod tests {
                 el: AxisCaps {
                     max_rate_dps: 30.0,
                     max_accel_dps2: 60.0,
-                    hold_band_deg: 3.0,
+                    hold_band_deg: 0.4,
                 },
                 horizon_limit_deg: 15.0,
             }
