@@ -164,7 +164,8 @@ RequestResult SafetySupervisor::decide(SupervisorRequest request, const Supervis
     {
       return WRONG_MODE;
     }
-    if (inputs.trajectoryBufferEmpty)
+    // A clear decided earlier in this step empties the buffer once the step is applied.
+    if (inputs.trajectoryBufferEmpty || out.clearTrajectory)
     {
       return std::unexpected{RejectReason::TRAJECTORY_EMPTY};
     }

@@ -338,6 +338,29 @@ TEST_F(SafetySupervisorTest, StartTrajectoryWithEmptyBufferIsRefusedInHold)
   EXPECT_EQ(out.results.at(0).error(), RejectReason::TRAJECTORY_EMPTY);
 }
 
+TEST_F(SafetySupervisorTest, StartTrajectoryAfterAnAbortInTheSameStepIsRefused)
+{
+  const SupervisorOutputs_t out{
+      step({SupervisorRequest::ABORT_TRAJECTORY, SupervisorRequest::START_TRAJECTORY})};
+
+  EXPECT_EQ(out.mode, Mode::HOLD);
+  EXPECT_TRUE(out.clearTrajectory);
+  EXPECT_EQ(out.results.at(1), std::unexpected{RejectReason::TRAJECTORY_EMPTY});
+}
+
+TEST_F(SafetySupervisorTest, StartTrajectoryInTheStepTheLastOneEndsIsRefused)
+{
+  enter(Mode::TRAJECTORY);
+  m_inputs.trajectoryEndReached = true;
+  m_inputs.azSettled = true;
+  m_inputs.elSettled = true;
+
+  const SupervisorOutputs_t out{step({SupervisorRequest::START_TRAJECTORY})};
+
+  EXPECT_EQ(out.mode, Mode::HOLD);
+  EXPECT_EQ(out.results.at(0), std::unexpected{RejectReason::TRAJECTORY_EMPTY});
+}
+
 TEST_F(SafetySupervisorTest, StartTrajectoryWithEmptyBufferIsRefusedInManual)
 {
   enter(Mode::MANUAL);

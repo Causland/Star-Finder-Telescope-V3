@@ -84,7 +84,7 @@ Sign convention: positive elevation is up (away from the horizon).
 | Trajectory | `EnterManual` | never | — | `abort trajectory first` |
 | Manual | `StartTrajectory` | buffer not empty | Trajectory | `trajectory empty` |
 | Manual | `StopManual` | — | Hold | — |
-| Manual | manual go-to reaches target | — | Manual (az/el stopped) | — |
+| Manual | manual go-to reaches target, or its elevation stays blocked | — | Manual (az/el stopped) | — |
 | Manual | `LinkState` not `Connected` | — | Hold | — |
 | Trajectory | `AbortTrajectory` | — | Hold (buffer cleared) | — |
 | Trajectory | `endReached` | az and el `settled`, or settle timeout after the last point | Hold | — |
@@ -99,7 +99,9 @@ Sign convention: positive elevation is up (away from the horizon).
 
 A successful OTA ends in a reboot, not a transition. Leaving Trajectory (any cause)
 and entering Fault or Updating clear the trajectory buffer; entering Fault or Updating
-also clears the focus target, so nothing moves again without a new command. Intents not listed for a mode
+also clears the focus target, so nothing moves again without a new command. A
+`StartTrajectory` in the tick that clears the buffer (an `AbortTrajectory` queued before it,
+or the running trajectory ending) finds it empty and is refused. Intents not listed for a mode
 (e.g. `StopManual` in Hold) are rejected with `not in <mode>`. Fault conditions
 are not evaluated in Updating (outputs are already off). `ClearFault` in Updating gets
 `not in <mode>`.

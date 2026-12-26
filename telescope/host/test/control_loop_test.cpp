@@ -768,6 +768,18 @@ TEST_F(ControlLoopTest, AbortInHoldClearsStaleBufferedPoints)
   EXPECT_EQ(tickOne(), RejectReason::TRAJECTORY_EMPTY);
 }
 
+TEST_F(ControlLoopTest, StartInTheTickOfAnAbortIsRefused)
+{
+  append({pt(5'000'000, 1.0)});
+  ticks(1);
+  submit(core::AbortTrajectoryIntent_t{});
+  submit(core::StartTrajectoryIntent_t{});
+  const std::vector<core::IntentResult_t> results{tick()};
+  ASSERT_EQ(results.size(), 2U);
+  EXPECT_EQ(results.at(1).result, std::unexpected{RejectReason::TRAJECTORY_EMPTY});
+  EXPECT_EQ(mode(), Mode::HOLD);
+}
+
 TEST_F(ControlLoopTest, AbortInManualClearsBufferAndKeepsMoving)
 {
   submit(core::ManualMoveIntent_t{.target = core::AzElRate_t{.azDps = 10.0, .elDps = 0.0}});
