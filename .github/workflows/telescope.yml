@@ -180,3 +180,12 @@ jobs:
             telescope/build/analysis/cppcheck/*.xml
             telescope/build/analysis/cppcheck/*-html/
           if-no-files-found: ignore
+      # The benches are separate ESP-IDF apps on the firmware's components, so nothing else
+      # notices when a change to those breaks them. Last, since they take the longest.
+      - name: Build bench apps
+        if: ${{ !cancelled() && steps.firmware.outcome == 'success' }}
+        run: |
+          source "${HOME}/.espressif/tools/activate_idf_${IDF_VERSION}.sh"
+          for bench in servo control; do
+            idf.py -C "bench/${bench}" -B "bench/${bench}/build" build
+          done

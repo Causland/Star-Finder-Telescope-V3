@@ -360,9 +360,10 @@ database in `build/esp32/clangd/`. Run `tools/clang-tidy.sh` in a shell without 
 activated: activation puts Espressif's `clang-tidy` and `clang-format` first on `PATH`.
 
 CI ([`../.github/workflows/telescope.yml`](../.github/workflows/telescope.yml)) runs the
-format check, unit tests, firmware build, clang-tidy, and cppcheck on every push to `main`
-and every pull request. The format check, clang-tidy, and cppcheck fail on any finding.
-CI only reports unformatted code; run `tools/format.sh` before committing.
+format check, unit tests, firmware build, clang-tidy, cppcheck, and both bench app builds on
+every push to `main` and every pull request. The format check, clang-tidy, and cppcheck
+fail on any finding. CI only reports unformatted code; run `tools/format.sh` before
+committing.
 
 ## Conventions
 
