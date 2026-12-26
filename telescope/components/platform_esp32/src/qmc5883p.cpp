@@ -3,6 +3,8 @@
 
 #include "esp32/qmc5883p.hpp"
 
+#include "i2c_registers.hpp"
+
 #include <esp_check.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -19,15 +21,6 @@ namespace
 
 /// Log tag for this driver.
 constexpr const char* TAG{"qmc5883p"};
-
-/// Bus clock for the sensor, in Hz.
-constexpr uint32_t SCL_SPEED_HZ{400'000};
-
-/// Timeout for the startup probe, in ms.
-constexpr int PROBE_TIMEOUT_MS{50};
-
-/// Timeout for each register transfer, in ms.
-constexpr int I2C_TIMEOUT_MS{5};
 
 constexpr uint8_t REG_CHIP_ID{0x00};        ///< Chip ID.
 constexpr uint8_t REG_DATA{0x01};           ///< X, Y, Z as little-endian int16.
@@ -68,30 +61,6 @@ constexpr uint32_t MODE_DELAY_MS{20};
 /// Configuration attempts before `init` gives up.
 constexpr int CONFIGURE_ATTEMPTS{3};
 
-/// Write one register.
-///
-/// @param[in] device the sensor.
-/// @param[in] reg the register address.
-/// @param[in] value the value to write.
-/// @return `ESP_OK`, or the I2C driver's error.
-esp_err_t writeRegister(i2c_master_dev_handle_t device, uint8_t reg, uint8_t value)
-{
-  const std::array<uint8_t, 2> bytes{reg, value};
-  return i2c_master_transmit(device, bytes.data(), bytes.size(), I2C_TIMEOUT_MS);
-}
-
-/// Read consecutive registers.
-///
-/// @param[in] device the sensor.
-/// @param[in] reg the first register address.
-/// @param[out] data where the values go; its size is the number of registers read.
-/// @return `ESP_OK`, or the I2C driver's error.
-template <std::size_t N>
-esp_err_t readRegisters(i2c_master_dev_handle_t device, uint8_t reg, std::array<uint8_t, N>& data)
-{
-  return i2c_master_transmit_receive(device, &reg, 1, data.data(), data.size(), I2C_TIMEOUT_MS);
-}
-
 /// Write the configuration once, then read it back.
 ///
 /// @param[in] device the sensor.
@@ -121,9 +90,7 @@ esp_err_t configure(i2c_master_dev_handle_t device)
 /// @return the field, in µT.
 double toUt(uint8_t low, uint8_t high)
 {
-  const auto raw{static_cast<int16_t>(static_cast<uint16_t>(low) |
-                                      static_cast<uint16_t>(static_cast<uint16_t>(high) << 8U))};
-  return static_cast<double>(raw) / COUNTS_PER_UT;
+  return static_cast<double>(toCount(high, low)) / COUNTS_PER_UT;
 }
 
 } // namespace
@@ -132,15 +99,11 @@ Qmc5883p::Qmc5883p(i2c_master_bus_handle_t bus) : m_bus{bus} {}
 
 esp_err_t Qmc5883p::init()
 {
-  ESP_RETURN_ON_ERROR(i2c_master_probe(m_bus, QMC5883P_ADDRESS, PROBE_TIMEOUT_MS), TAG, "probe");
-
-  i2c_device_config_t config{};
-  config.dev_addr_length = I2C_ADDR_BIT_LEN_7;
-  config.device_address = QMC5883P_ADDRESS;
-  config.scl_speed_hz = SCL_SPEED_HZ;
   i2c_master_dev_handle_t device{};
-  ESP_RETURN_ON_ERROR(i2c_master_bus_add_device(m_bus, &config, &device), TAG, "add device");
-
+  if (const esp_err_t err{addSensor(m_bus, QMC5883P_ADDRESS, TAG, device)}; err != ESP_OK)
+  {
+    return err;
+  }
   std::array<uint8_t, 1> chipId{};
   ESP_RETURN_ON_ERROR(readRegisters(device, REG_CHIP_ID, chipId), TAG, "read chip ID");
   ESP_RETURN_ON_FALSE(chipId[0] == CHIP_ID, ESP_ERR_INVALID_RESPONSE, TAG, "chip ID 0x%02X",
