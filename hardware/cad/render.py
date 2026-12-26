@@ -1,13 +1,14 @@
 """Draw shapes to a PNG without a display."""
 
+from collections.abc import Iterable
+from copy import copy
 from pathlib import Path
 
 import numpy as np
-from build123d import Shape, Vector
+from build123d import Shape
 from PIL import Image, ImageDraw, ImageFont
 
 Color = tuple[int, int, int]
-Item = tuple[Shape, Color]
 
 
 def _camera(azimuth: float, elevation: float) -> np.ndarray:
@@ -18,61 +19,91 @@ def _camera(azimuth: float, elevation: float) -> np.ndarray:
     return np.array([right, np.cross(toward, right), toward])
 
 
-class Drawing:
-    """Orthographic view of the shapes, scaled so that those in `fit` (or all) fill the picture."""
+def mesh_of(shape: Shape) -> np.ndarray:
+    """The shape's triangles: number, corner, x y z."""
+    vertices, triangles = shape.tessellate(0.3, 0.4)
+    return np.array([tuple(v) for v in vertices])[np.array(triangles)]
 
-    def __init__(self, items: list[Item], azimuth: float, elevation: float, size: int = 900,
-                 fit: list[Shape] | None = None, margin: float = 0.02):
-        self.size = size
-        self._camera = _camera(azimuth, elevation)
-        meshes = [(self._corners(shape), np.array(color, dtype=float)) for shape, color in items]
 
-        framed = [self._corners(shape) for shape in fit] if fit else [mesh for mesh, _ in meshes]
-        flat = np.concatenate([corners.reshape(-1, 3) for corners in framed])
+class Canvas:
+    """Orthographic view that shapes are added to one by one; colors are chosen at the end."""
+
+    def __init__(self, view: tuple[float, float], size: tuple[int, int], fit: list[np.ndarray],
+                 margin: float = 0.02):
+        """`view` is where the viewer stands: azimuth, elevation. The meshes in `fit` fill the
+        picture, whose size is width, height."""
+        self._camera = _camera(*view)
+        flat = np.concatenate([mesh.reshape(-1, 3) for mesh in fit]) @ self._camera.T
         low, high = flat[:, :2].min(axis=0), flat[:, :2].max(axis=0)
-        self._scale = (1 - 2 * margin) * size / (high - low).max()
-        self._offset = size / 2 - self._scale * (low + high) / 2
+        room = np.array(size) * (1 - 2 * margin)
+        self.scale = (room / np.maximum(high - low, 1e-6)).min()  # pixels per mm
+        self._offset = np.array(size) / 2 - self.scale * (low + high) / 2
+        self.size = size
+        self._shade = np.ones(size[::-1])
+        self._depth = np.full(size[::-1], -np.inf)
+        self._owner = np.full(size[::-1], -1)
 
-        self._image = np.full((size, size, 3), 255.0)
-        self._depth = np.full((size, size), -np.inf)
-        self.owner = np.full((size, size), -1)  # which item each pixel shows, from the bottom up
+    def copy(self) -> "Canvas":
+        other = copy(self)
+        other._shade, other._depth, other._owner = (
+            self._shade.copy(), self._depth.copy(), self._owner.copy())
+        return other
+
+    def add(self, mesh: np.ndarray, number: int) -> None:
         light = np.array([0.35, 0.5, 0.79])
-        for number, (corners, color) in enumerate(meshes):
-            normals = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
-            lengths = np.linalg.norm(normals, axis=1)
-            for corner, normal, length in zip(corners, normals, lengths):
-                if length < 1e-9:
-                    continue
-                _fill(self._image, self._depth, self.owner,
-                      corner * [self._scale, self._scale, 1] + [*self._offset, 0],
-                      color * (0.45 + 0.55 * abs(normal @ light) / length), number)
+        corners = mesh @ self._camera.T
+        normals = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+        lengths = np.linalg.norm(normals, axis=1)
+        corners = corners * [self.scale, self.scale, 1] + [*self._offset, 0]
+        # Leave out what faces away or lies outside the picture.
+        low, high = corners.min(axis=1), corners.max(axis=1)
+        seen = ((normals[:, 2] > 0) & (high[:, 0] > 0) & (low[:, 0] < self.size[0])
+                & (high[:, 1] > 0) & (low[:, 1] < self.size[1]))
+        corners, normals, lengths = corners[seen], normals[seen], lengths[seen]
+        for corner, normal, length in zip(corners, normals, lengths):
+            if length > 1e-9:
+                shade = 0.45 + 0.55 * abs(normal @ light) / length
+                _fill(self._shade, self._depth, self._owner, corner, shade, number)
 
-    def _corners(self, shape: Shape) -> np.ndarray:
-        vertices, triangles = shape.tessellate(0.3, 0.4)
-        return (np.array([tuple(v) for v in vertices]) @ self._camera.T)[np.array(triangles)]
-
-    def spot(self, point: Vector) -> tuple[float, float]:
+    def spot(self, point: Iterable[float]) -> np.ndarray:
         """Where a point is in the picture, counted from the upper left corner."""
-        x, y = (self._camera @ np.array(tuple(point)))[:2] * self._scale + self._offset
-        return x, self.size - y
+        x, y = (self._camera @ np.array(tuple(point)))[:2] * self.scale + self._offset
+        return np.array([x, self.size[1] - y])
 
-    def outline(self, reach: float = 6.0) -> None:
-        """Dark lines around the items and where something is far behind its neighbor."""
-        edge = np.zeros(self.owner.shape, dtype=bool)
-        depth = np.where(np.isfinite(self._depth), self._depth, -1e6)
-        for axis in (0, 1):
-            edge |= self.owner != np.roll(self.owner, 1, axis)
-            edge |= np.abs(depth - np.roll(depth, 1, axis)) > reach
-        edge[0], edge[:, 0] = False, False  # compared with the far side of the picture
-        self._image[edge] *= 0.35
+    def toward(self, way: Iterable[float]) -> float:
+        """1 if a direction points at the viewer, -1 if it points away."""
+        return float(self._camera[2] @ np.array(tuple(way)))
 
-    def image(self) -> Image.Image:
-        return Image.fromarray(self._image[::-1].astype(np.uint8))
+    @property
+    def owner(self) -> np.ndarray:
+        """The number of what each pixel shows, -1 for nothing; rows from the top down."""
+        return self._owner[::-1]
+
+    def image(self, colors: dict[int, Color], outline: float = 0) -> Image.Image:
+        """With `outline`, dark lines around the shapes and where the depth jumps this much."""
+        table = np.full((max(colors) + 2, 3), 255.0)  # the last one is the background
+        for number, color in colors.items():
+            table[number] = color
+        picture = table[self._owner] * self._shade[..., None]
+        if outline:
+            edge = np.zeros(self._owner.shape, dtype=bool)
+            depth = np.where(np.isfinite(self._depth), self._depth, -1e6)
+            for axis in (0, 1):
+                edge |= self._owner != np.roll(self._owner, 1, axis)
+                edge |= np.abs(depth - np.roll(depth, 1, axis)) > outline
+            edge[0], edge[:, 0] = False, False  # compared with the far side of the picture
+            picture[edge] *= 0.35
+        return Image.fromarray(picture[::-1].astype(np.uint8))
 
 
-def render(items: list[Item], path: Path, azimuth: float, elevation: float,
+def render(items: list[tuple[Shape, Color]], path: Path, azimuth: float, elevation: float,
            size: int = 900) -> None:
-    Drawing(items, azimuth, elevation, size).image().save(path)
+    """All the shapes, filling a square picture."""
+    meshes = [mesh_of(shape) for shape, _ in items]
+    canvas = Canvas((azimuth, elevation), (size, size), meshes)
+    for number, mesh in enumerate(meshes):
+        canvas.add(mesh, number)
+    canvas.image({number: color for number, (_, color) in enumerate(items)}).save(path)
 
 
 def add_labels(image: Image.Image, spots: list[tuple[int, tuple[float, float]]],
@@ -82,7 +113,7 @@ def add_labels(image: Image.Image, spots: list[tuple[int, tuple[float, float]]],
     `busy` marks the pixels, from the top down, that a circle should not cover.
     """
     draw = ImageDraw.Draw(image)
-    radius = image.width // 48
+    radius = image.width // 36
     font = ImageFont.load_default(radius * 1.35)
     taken: list[tuple[float, float]] = []
     for number, (x, y) in spots:
@@ -107,12 +138,12 @@ def add_labels(image: Image.Image, spots: list[tuple[int, tuple[float, float]]],
         draw.text((cx, cy), str(number), fill=(20, 20, 20), font=font, anchor="mm")
 
 
-def _fill(image: np.ndarray, depth: np.ndarray, owner: np.ndarray, corner: np.ndarray,
-          color: np.ndarray, number: int) -> None:
+def _fill(shades: np.ndarray, depth: np.ndarray, owner: np.ndarray, corner: np.ndarray,
+          shade: float, number: int) -> None:
     """Draw one triangle where it is nearer than what is already there."""
-    size = len(depth)
-    x0, y0 = np.clip(np.floor(corner[:, :2].min(axis=0)).astype(int), 0, size)
-    x1, y1 = np.clip(np.ceil(corner[:, :2].max(axis=0)).astype(int) + 1, 0, size)
+    height, width = depth.shape
+    x0, y0 = np.clip(np.floor(corner[:, :2].min(axis=0)).astype(int), 0, (width, height))
+    x1, y1 = np.clip(np.ceil(corner[:, :2].max(axis=0)).astype(int) + 1, 0, (width, height))
     (ax, ay, az), (bx, by, bz), (cx, cy, cz) = corner
     area = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay)
     if abs(area) < 1e-9 or x0 >= x1 or y0 >= y1:
@@ -124,5 +155,5 @@ def _fill(image: np.ndarray, depth: np.ndarray, owner: np.ndarray, corner: np.nd
     window = depth[y0:y1, x0:x1]
     drawn = (v >= 0) & (w >= 0) & (v + w <= 1) & (z > window)
     window[drawn] = z[drawn]
-    image[y0:y1, x0:x1][drawn] = color
+    shades[y0:y1, x0:x1][drawn] = shade
     owner[y0:y1, x0:x1][drawn] = number

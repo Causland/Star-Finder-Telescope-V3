@@ -10,7 +10,7 @@ measure before printing them. V2's telescope, stand and camera holder are used u
 
 | Path | Contents |
 | --- | --- |
-| [`ASSEMBLY.md`](ASSEMBLY.md) | How to put it together, and what each piece is for, generated |
+| [`ASSEMBLY.pdf`](ASSEMBLY.pdf) | Picture booklet: how to put it together, and what each piece is for, generated |
 | [`MEASURE.md`](MEASURE.md) | What still has to be measured, generated |
 | `cad/measurements.toml` | Every real-world size, with where its value comes from |
 | `cad/params.py` | The sizes the design chooses: axle position, travel, fits |
@@ -43,7 +43,7 @@ enough of them. CI runs the same script.
 
 1. Change the value in `cad/measurements.toml` and set its `source` to `"measured"`.
 2. Run `.venv/bin/python measure.py`, `./check.sh`, `.venv/bin/python export.py` and
-   `.venv/bin/python guide.py pictures`.
+   `.venv/bin/python guide.py` (this one takes a few minutes).
 
 If a check fails, the design has to change before you print. The usual places are the constants
 in `params.py`.
@@ -78,11 +78,12 @@ nuts for the limit switches, unless V2's can be used again.
 
 ## Assemble
 
-[ASSEMBLY.md](ASSEMBLY.md) shows every step with a picture and says what each piece is for.
+[ASSEMBLY.pdf](ASSEMBLY.pdf) shows one small action per picture and says what each piece is for.
+Print it on A4 at 100 %: then the screws are drawn in their real size.
 
 `cad/steps.py` holds the order of the steps. The checks follow it: at each step, every part must
-get to its place, and a screwdriver or hex key must reach every screw. `cad/guide.py` writes the
-guide and its pictures from the same list.
+get to its place, and a screwdriver or hex key must reach every screw. `cad/guide.py` draws the
+booklet from the same list, with the words in `cad/guide_text.py`.
 
 **No magnets anywhere on the mount, and no steel screws on the IMU platform.** They would
 disturb the magnetometer.

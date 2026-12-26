@@ -48,7 +48,7 @@ STEPS = (
     Step("turntable", "Turntable", _adds(
         "turntable", "tray insert *", ("rollers", BOTTOM), "roller nut *", "roller screw *",
         "center bearing bottom", "center spacer inner", "center bearing top",
-        ("azimuth servo", TOP), "azimuth servo nut *", "azimuth servo screw *",
+        "azimuth servo nut *", ("azimuth servo", TOP), "azimuth servo screw *",
         ("azimuth pinion", BOTTOM))),
     Step("arm left", "Left arm", _adds(
         "arm_left", "axle bearing left inner", "axle bearing spacer left inner",
@@ -56,7 +56,7 @@ STEPS = (
     Step("arm right", "Right arm", _adds(
         "arm_right", "friction insert", "axle bearing right inner",
         "axle bearing spacer right inner", "axle bearing right outer",
-        ("elevation servo", RIGHT), "elevation servo nut *", "elevation servo screw *",
+        "elevation servo nut *", ("elevation servo", RIGHT), "elevation servo screw *",
         ("elevation pinion", LEFT), "friction pad", "friction screw",
         ("switch low", LEFT), ("switch high", LEFT), "limit switch *")),
     Step("cradle", "Cradle and big gear", _adds(
