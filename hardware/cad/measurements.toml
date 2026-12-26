@@ -1,0 +1,89 @@
+# Real-world sizes the mount depends on, in mm and grams.
+#
+# source:  "v2"        read from the V2 SolidWorks models, not checked on the real part
+#          "guess"     typical size, not checked
+#          "standard"  fixed by a standard (bearing sizes)
+#          "measured"  measured on the real part
+# After measuring, change the value and set source = "measured".
+
+# --- Telescope -----------------------------------------------------------------------------
+tube_od = { value = 53.8, source = "v2", how = "Calipers across the blue tube, at both ends" }
+tube_straight_len = { value = 181.4, source = "v2", how = "Length of the blue tube between the black parts" }
+tube_front_od = { value = 66.3, source = "v2", how = "Calipers across the widest black part at the lens" }
+tube_front_len = { value = 73.0, source = "v2", how = "Length of the black part in front of the blue tube" }
+hole_dia = { value = 4.3, source = "v2", how = "Diameter of the two factory screw holes" }
+hole_spacing = { value = 27.9, source = "v2", how = "Center to center of the two factory holes" }
+hole_front_from_tube_rear = { value = 104.6, source = "guess", how = "Rear end of the blue tube to the center of the front factory hole" }
+focus_housing_od = { value = 54.9, source = "v2", how = "Widest part of the black focuser housing" }
+focus_housing_len = { value = 68.3, source = "v2", how = "Length of the black focuser housing" }
+knob_behind_tube = { value = 31.3, source = "v2", how = "Rear end of the blue tube back to the center of the focus knob shaft" }
+knob_below_axis = { value = 19.8, source = "v2", how = "Bottom of the blue tube up to the center of the knob shaft, subtracted from half of tube_od" }
+knob_od = { value = 29.2, source = "v2", how = "Diameter of the focus knob" }
+focus_travel = { value = 45.0, source = "guess", how = "How far the silver draw tube moves between its two ends" }
+rear_len = { value = 326.0, source = "v2", how = "Rear end of the blue tube to the back of the camera eyepiece, focuser at the middle" }
+drawtube_od = { value = 30.0, source = "v2", how = "Widest part of the silver draw tube" }
+eyepiece_od = { value = 33.5, source = "v2", how = "Widest part of the long black eyepiece" }
+camera_height = { value = 91.0, source = "v2", how = "Tube center line to the top of the camera" }
+
+# --- Stand ---------------------------------------------------------------------------------
+pipe_od = { value = 48.3, source = "v2", how = "Calipers across the stand pipe, near its top" }
+pipe_id = { value = 40.1, source = "v2", how = "Inside diameter of the stand pipe" }
+
+# --- Feedback 360 servo --------------------------------------------------------------------
+servo_len = { value = 40.5, source = "guess", how = "Servo case length, without the mounting ears" }
+servo_width = { value = 20.8, source = "v2", how = "Servo case width" }
+servo_height = { value = 45.6, source = "v2", how = "Bottom of the case to the top of the round horn" }
+servo_flange_len = { value = 62.3, source = "v2", how = "Length over the mounting ears" }
+servo_flange_to_horn = { value = 17.0, source = "guess", how = "Upper face of the ears to the top of the round horn" }
+servo_flange_t = { value = 2.5, source = "guess", how = "Thickness of the ears" }
+servo_axis_offset = { value = 10.0, source = "guess", how = "Center of the case (long side) to the center of the output shaft" }
+servo_hole_pitch_len = { value = 49.5, source = "guess", how = "Mounting holes, center to center, long way" }
+servo_hole_pitch_width = { value = 10.0, source = "guess", how = "Mounting holes, center to center, short way" }
+servo_horn_od = { value = 21.0, source = "guess", how = "Diameter of the round horn" }
+servo_horn_screw_circle = { value = 14.0, source = "guess", how = "Diameter of the circle through the horn's small holes" }
+
+# --- Bearings (inside diameter, outside diameter, width) -------------------------------------
+b624_id = { value = 4.0, source = "standard", how = "" }
+b624_od = { value = 13.0, source = "standard", how = "" }
+b624_w = { value = 5.0, source = "standard", how = "" }
+b685_id = { value = 5.0, source = "standard", how = "" }
+b685_od = { value = 11.0, source = "standard", how = "" }
+b685_w = { value = 5.0, source = "standard", how = "" }
+
+# --- Brass threaded inserts ------------------------------------------------------------------
+insert_m3_od = { value = 4.6, source = "guess", how = "M3 insert, outside diameter over the knurls" }
+insert_m3_len = { value = 5.7, source = "guess", how = "M3 insert, length" }
+insert_m4_od = { value = 5.6, source = "guess", how = "M4 insert, outside diameter over the knurls" }
+insert_m4_len = { value = 8.0, source = "guess", how = "M4 insert, length" }
+insert_m5_od = { value = 6.4, source = "guess", how = "M5 insert, outside diameter over the knurls" }
+insert_m5_len = { value = 9.5, source = "guess", how = "M5 insert, length" }
+
+# --- Electronics -----------------------------------------------------------------------------
+esp32_len = { value = 55.0, source = "guess", how = "ESP32 board, long side" }
+esp32_width = { value = 28.0, source = "guess", how = "ESP32 board, short side" }
+esp32_height = { value = 14.0, source = "guess", how = "ESP32 board, bottom of the pins to the top of the module" }
+battery_len = { value = 102.0, source = "v2", how = "Battery, long side" }
+battery_width = { value = 44.0, source = "v2", how = "Battery, middle side" }
+battery_height = { value = 16.5, source = "v2", how = "Battery, thickness" }
+imu_accel_len = { value = 21.0, source = "guess", how = "GY-521 board, long side" }
+imu_accel_width = { value = 16.0, source = "guess", how = "GY-521 board, short side" }
+imu_accel_hole_pitch = { value = 15.0, source = "guess", how = "GY-521 mounting holes, center to center" }
+imu_mag_len = { value = 18.0, source = "guess", how = "GY-271 board, long side" }
+imu_mag_width = { value = 13.0, source = "guess", how = "GY-271 board, short side" }
+imu_mag_hole_pitch = { value = 13.0, source = "guess", how = "GY-271 mounting holes, center to center" }
+gps_len = { value = 20.0, source = "guess", how = "BN-180 board, long side" }
+gps_width = { value = 18.0, source = "guess", how = "BN-180 board, short side" }
+
+# --- KW12-3 limit switch -----------------------------------------------------------------------
+switch_len = { value = 20.0, source = "guess", how = "Limit switch body, long side" }
+switch_width = { value = 6.4, source = "guess", how = "Limit switch body, thickness" }
+switch_height = { value = 10.3, source = "guess", how = "Limit switch body, height without lever and pins" }
+switch_hole_pitch = { value = 9.5, source = "guess", how = "Limit switch mounting holes, center to center" }
+switch_hole_dia = { value = 2.4, source = "guess", how = "Limit switch mounting hole diameter" }
+
+# --- Weights -----------------------------------------------------------------------------------
+mass_tube = { value = 700.0, source = "guess", how = "Telescope with eyepiece, without camera, on a kitchen scale" }
+mass_camera = { value = 40.0, source = "guess", how = "Camera with its printed mount" }
+mass_servo = { value = 40.0, source = "guess", how = "One servo with its horn" }
+mass_battery = { value = 100.0, source = "guess", how = "Battery" }
+mass_esp32 = { value = 10.0, source = "guess", how = "ESP32 board" }

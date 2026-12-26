@@ -1,0 +1,5 @@
+# bd_warehouse is left out on purpose: 0.4.0 does not install next to build123d 0.15.0.
+build123d==0.15.0
+py_gearworks==0.0.26
+pytest==9.2.0
+pytest-xdist==3.9.0

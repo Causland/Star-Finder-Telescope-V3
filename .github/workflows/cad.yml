@@ -1,0 +1,41 @@
+# Mount CAD CI: builds every printed part and checks fits, clearances and fastener counts with
+# the same check.sh developers run locally (see hardware/README.md).
+name: Mount CAD
+
+on:
+  push:
+    branches: [main]
+    paths: [hardware/**, .github/workflows/cad.yml]
+  pull_request:
+    paths: [hardware/**, .github/workflows/cad.yml]
+
+permissions:
+  contents: read
+
+# A newer push to the same branch or pull request cancels the run in progress.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Mount CAD checks
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: hardware/cad
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: hardware/cad/requirements.txt
+      # The geometry kernel links to OpenGL even when nothing is displayed.
+      - name: Install OpenGL library
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgl1
+      - name: Install Python packages
+        run: python -m venv .venv && .venv/bin/pip install -r requirements.txt
+      - name: Check
+        run: ./check.sh

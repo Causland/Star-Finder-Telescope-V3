@@ -3,3 +3,9 @@ docs/superpowers/
 
 # Python bytecode
 __pycache__/
+
+# Mount CAD: exported files, downloaded models, virtual environment
+hardware/cad/out/
+hardware/cad/reference/
+hardware/cad/.venv/
+.pytest_cache/
