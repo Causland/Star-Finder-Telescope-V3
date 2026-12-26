@@ -10,9 +10,9 @@ from build123d import (Box, Cylinder, Location, Polyline, Pos, Rot, Shape, Vecto
 
 import gears
 import vendor
-from params import (ARM_Y0, AXLE_Z, CHEEK_Y0, CHEEK_Y1, CRADLE_X0, CRADLE_X1, EL_CONTACT, IMU_TOP,
-                    IMU_X, PLATE_R, PLATE_T, PLATE_TOP, PLATE_Z0, RAIL_W, RAIL_X0, RAIL_X1,
-                    RAIL_Z0, RAIL_Z1, RING_FRONT_X, RING_REAR_X, RING_W, SETBACK, Params, tube_ends)
+from params import (ARM_Y0, AXLE_Z, EL_CONTACT, IMU_TOP, IMU_X, PLATE_R, PLATE_T, PLATE_TOP,
+                    PLATE_Z0, SETBACK, Params, tube_ends)
+from parts import tube_group
 from shapes import DOWN, span
 
 Group = Literal["tube", "turntable", "fixed"]
@@ -35,10 +35,6 @@ class Placed:
     center: Vector  # center of mass
 
 
-def _ring_box(x: float) -> Shape:
-    return span((x - RING_W / 2, x + RING_W / 2), (-35, 35), (-34, 40))
-
-
 def _rough_arm(y0: float, y1: float) -> Shape:
     """Rear edge kept forward, clear of the focus servo when the tube points up."""
     outline = Polyline(*((x - SETBACK, z + AXLE_Z) for x, z in [
@@ -50,13 +46,6 @@ def _rough_arm(y0: float, y1: float) -> Shape:
 def _rough(p: Params) -> dict[str, tuple[Group, Shape]]:
     outside, floor = gears.arm_outside(p), gears.ring_z0(p) - 2
     return {
-        "ring_front": ("tube", _ring_box(RING_FRONT_X)
-                       + span((RING_FRONT_X, IMU_X + 14), (-25, 25), (40, IMU_TOP))),
-        "ring_rear": ("tube", _ring_box(RING_REAR_X) + span((-108, -46), (22, 32), (-31, 30))),
-        "rail": ("tube", span((RAIL_X0, RAIL_X1), (-RAIL_W / 2, RAIL_W / 2), (RAIL_Z0, RAIL_Z1))),
-        "cradle": ("tube", span((CRADLE_X0, CRADLE_X1), (-CHEEK_Y1, CHEEK_Y1), (-57, -28))
-                   + span((CRADLE_X0, CRADLE_X1), (CHEEK_Y0, CHEEK_Y1), (-40, 12))
-                   + span((CRADLE_X0, CRADLE_X1), (-CHEEK_Y1, -CHEEK_Y0), (-40, 12))),
         "arm_left": ("turntable", _rough_arm(ARM_Y0, outside)),
         "arm_right": ("turntable", _rough_arm(-outside, -ARM_Y0)),
         "brace": ("turntable", span((-30, -20), (-ARM_Y0, ARM_Y0), (48, 64))),
@@ -68,13 +57,17 @@ def _rough(p: Params) -> dict[str, tuple[Group, Shape]]:
     }
 
 
+# Pieces of the telescope, which is one solid thing.
+TELESCOPE = {"tube", "front", "focuser", "knob", "drawtube", "eyepiece", "camera"}
+
 # Parts that slide along the rail together with the tube.
-SLIDING = {"ring_front", "ring_rear", "rail"}
+SLIDING = {"ring_front", "ring_rear", "cap_imu", "cap", "switch_rail", "rail"}
 
 
 @cache
 def _parts(p: Params) -> dict[str, tuple[Group, Shape]]:
-    return _rough(p)
+    tube = {name: ("tube", getattr(tube_group, name)(p)) for name in (*sorted(SLIDING), "cradle")}
+    return tube | _rough(p)
 
 
 def pinion_spot(contact: float, distance: float, wheel_angle: float, internal: bool) -> Location:
@@ -166,6 +159,22 @@ def clearances(placed: dict[str, Placed], limit: float, moving: Group
         if gap < limit:
             close.append((a, b, gap))
     return close
+
+
+def overlaps(placed: dict[str, Placed], group: Group) -> list[tuple[str, str, float]]:
+    """Pairs of parts in one group that occupy the same space, with the shared volume in mm^3."""
+    parts = {name: part.shape for name, part in placed.items() if part.group == group}
+    boxes = {name: shape.bounding_box() for name, shape in parts.items()}
+    shared = []
+    for a, b in combinations(parts, 2):
+        if (frozenset((a, b)) in ALLOWED or {a, b} <= TELESCOPE
+                or _box_gap(boxes[a], boxes[b]) >= 0):
+            continue
+        common = parts[a] & parts[b]
+        volume = sum(solid.volume for solid in common.solids()) if common else 0
+        if volume > 1:
+            shared.append((a, b, round(volume, 1)))
+    return shared
 
 
 def _box_gap(a, b) -> float:

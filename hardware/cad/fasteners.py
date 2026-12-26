@@ -36,7 +36,8 @@ KIT = {
     "685": 6, "624": 8,
 }
 # Bought for the IMU platform, where steel would disturb the magnetometer.
-TO_BUY = {"M3x8 brass": 4}
+TO_BUY = {"M3x8 brass": 4,
+          "M2x12": 4, "M2 nut": 4}  # hold the focus switches; V2's can be used again
 
 
 def clearance_hole(size: str, depth: float) -> Shape:

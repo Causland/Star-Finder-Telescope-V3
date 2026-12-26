@@ -1,0 +1,89 @@
+import pytest
+from build123d import Axis, GeomType, Pos
+
+import fasteners
+from params import (CHEEK_Y0, CHEEK_Y1, FIT_SLIDE, IMU_TOP, IMU_X, RAIL_Z1, SLIDE_MAX, SLIDE_MIN,
+                    load, tube_ends)
+from parts import tube_group as tg
+from parts import PARTS
+
+NAMES = ("ring_front", "ring_rear", "cap_imu", "cap", "rail", "cradle", "switch_rail", "tube_liner")
+BUILD = {part.name: part.build for part in PARTS}
+
+
+def cylinders(shape, diameter):
+    return [face for face in shape.faces().filter_by(GeomType.CYLINDER)
+            if abs(2 * face.radius - diameter) < 1e-4]
+
+
+@pytest.mark.parametrize("change", [-1, 1])
+@pytest.mark.parametrize("name", NAMES)
+def test_builds_off_nominal(name, change):
+    p = load(tube_od=53.8 + change, tube_straight_len=181.4 + 3 * change)
+    shape = BUILD[name](p)
+    assert shape.is_valid and len(shape.solids()) == 1
+
+
+def test_focus_servo_holes_line_up_with_the_knob(p):
+    """The servo's four ear holes sit around a shaft on the knob's axis, body to the rear."""
+    rear, _ = tube_ends(p)
+    holes = [face.axis_of_rotation.position for face in cylinders(tg.ring_rear(p), 3.4)
+             if abs(face.axis_of_rotation.direction.Y) > 0.99]
+    centers = {(round(h.X, 2), round(h.Z, 2)) for h in holes}
+    knob_x, knob_z = rear - p.knob_behind_tube, -p.knob_below_axis
+    assert centers == {
+        (round(knob_x - p.servo_axis_offset + side * p.servo_hole_pitch_len / 2, 2),
+         round(knob_z + up * p.servo_hole_pitch_width / 2, 2))
+        for side in (-1, 1) for up in (-1, 1)}
+
+
+def test_focus_servo_ears_rest_where_its_horn_meets_the_knob(p):
+    outer = tg.ring_rear(p).bounding_box().max.Y
+    assert outer == pytest.approx(p.focus_horn_side + p.servo_flange_to_horn)
+
+
+def test_imu_platform_is_square_to_the_tube(p):
+    top = max((face for face in tg.cap_imu(p).faces().filter_by(GeomType.PLANE)
+               if face.normal_at().Z > 0.5 and face.center().X > IMU_X - 10), key=lambda f: f.area)
+    assert tuple(top.normal_at()) == pytest.approx((0, 0, 1))
+    assert top.center().Z == pytest.approx(IMU_TOP)
+
+
+def test_imu_boards_fit_on_the_platform(p):
+    box = tg.cap_imu(p).bounding_box()
+    assert box.max.X >= IMU_X + p.imu_accel_width / 2
+    assert len(cylinders(tg.cap_imu(p), p.insert_m3_od - 0.4 + fasteners.FIT_INSERT)) == 4
+
+
+def test_rail_slides_through_the_cradle(p):
+    rail, cradle = tg.rail(p), tg.cradle(p)
+    for slide in (SLIDE_MIN, 0, SLIDE_MAX):
+        gap = (Pos(slide, 0, 0) * rail).distance_to(cradle)
+        assert gap == pytest.approx(FIT_SLIDE / 2, abs=0.01)
+
+
+def test_rings_stay_off_the_cradle_over_the_slide(p):
+    cradle = tg.cradle(p)
+    for slide in (SLIDE_MIN, SLIDE_MAX):
+        for ring in (tg.ring_front(p), tg.ring_rear(p), tg.cap(p)):
+            assert (Pos(slide, 0, 0) * ring).distance_to(cradle) >= 1
+
+
+def test_axle_screws_cross_the_tube_axis(p):
+    axes = [face.axis_of_rotation.position for face in cylinders(tg.cradle(p), 5.5)]
+    assert len(axes) == 2
+    for position in axes:
+        assert (position.X, position.Z) == pytest.approx((0, 0), abs=1e-6)
+
+
+def test_cradle_leaves_the_tube_free(p):
+    from vendor import telescope
+    assert tg.cradle(p).distance_to(telescope(p)["tube"]) >= 0.8
+
+
+def test_feet_and_cradle_agree_with_the_rail_height(p):
+    for ring in (tg.ring_front(p), tg.ring_rear(p)):
+        foot = ring.faces().filter_by(GeomType.PLANE).sort_by(Axis.Z)
+        assert any(face.center().Z == pytest.approx(RAIL_Z1) and face.area > 200 for face in foot)
+    assert tg.cradle(p).bounding_box().size.Y == pytest.approx(2 * CHEEK_Y1)
+    assert CHEEK_Y0 > tg.ring_radius(p)

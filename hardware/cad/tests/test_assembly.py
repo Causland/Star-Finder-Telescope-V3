@@ -1,7 +1,7 @@
 import pytest
 from build123d import Box, Pos, Vector
 
-from assembly import Placed, build, clearances
+from assembly import Placed, build, clearances, overlaps
 from params import SLIDE_MAX, SLIDE_MIN, STOP_HIGH, STOP_LOW
 
 ELEVATIONS = [STOP_LOW, -7.5, -5, *range(0, 80, 5), 80, 82.5, STOP_HIGH]
@@ -53,3 +53,21 @@ def test_camera_roll_limits(p):
                 blocked.setdefault(roll, []).append((el, hits[0][:2]))
     print("camera roll blocked at:", blocked)
     assert 0 not in blocked
+
+
+def test_overlaps_finds_shared_space():
+    box = Box(10, 10, 10)
+    placed = {"a": Placed(box, "tube", 1, Vector()), "b": Placed(Pos(9, 0, 0) * box, "tube", 1, Vector()),
+              "c": Placed(Pos(0, 10, 0) * box, "tube", 1, Vector())}
+    assert overlaps(placed, "tube") == [("a", "b", 100.0)]
+
+
+@pytest.mark.parametrize("slide", [SLIDE_MIN, SLIDE_MAX])
+def test_tube_group_parts_do_not_overlap(p, slide):
+    assert overlaps(build(p, slide=slide), "tube") == []
+
+
+def test_focus_knob_clears_the_elevation_gear(p):
+    """The gap that is smallest with the tube slid all the way forward."""
+    placed = build(p, slide=SLIDE_MAX)
+    assert placed["knob"].shape.distance_to(placed["sector"].shape) >= 1.5

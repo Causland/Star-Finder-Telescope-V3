@@ -23,7 +23,7 @@ RING_TIP_R = WHEEL_R - 1.2 * MODULE  # azimuth ring, inside
 RING_OUTER_R = 75.0
 PINION_TIP_R = 12.7
 COLLAR, COLLAR_R = 2.5, 9.0  # keeps the servo's horn off the big gear
-SECTOR_FROM, SECTOR_TO = -152.0, -35.0  # direction in the tube frame: 0 forward, -90 down
+SECTOR_FROM, SECTOR_TO = -150.0, -35.0  # direction in the tube frame: 0 forward, -90 down
 SECTOR_Y = -40.0  # face next to the cradle
 
 
