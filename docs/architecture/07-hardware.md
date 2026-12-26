@@ -1,7 +1,7 @@
 # 07 — Hardware
 
-Placeholder. Electronics and mount design are worked out later; this records what the
-software architecture assumes.
+The mount is designed in [`hardware/`](../../hardware/README.md) but not printed yet. The
+electronics are worked out later; this records what the software architecture assumes.
 
 | Component | Part | Interface to ESP32 | Used for |
 | --- | --- | --- | --- |
@@ -31,12 +31,39 @@ shared capture timer; switches wired to ground, internal pull-up):
 
 The camera's sensor registers are on the IMU's I2C bus (address 0x30).
 
-Provisional, to revisit before the mount is wired:
+## Mount
+
+Set-back fork: the elevation axle sits 92 mm behind the azimuth axis, so that the rear of the
+telescope swings past the turntable's edge.
+
+| Property | Value |
+| --- | --- |
+| Gear ratio, azimuth and elevation | 6:1 (15 and 90 teeth), printed |
+| Gear ratio, focus | 1:1 |
+| Azimuth travel | Unlimited |
+| Elevation travel | −5° to 80° |
+| Elevation limit switches | Click at −7° and 82° |
+| Solid stops | −10° and 85° |
+| Camera and eyepiece | Pointing up when the telescope is level |
+
+- The firmware's default gear ratio is 1. Set `gear_ratio` to 6 for azimuth and elevation.
+- The switch angles depend on the switches' real size and need checking on the built mount.
+- The elevation servo stays at least 150 mm from the IMU over the whole travel. It sits on the
+  fork, so its distance changes with elevation. The azimuth servo is farther away.
+- The IMU boards lie on a platform above the front of the tube. It is parallel to the tube:
+  with the telescope level the boards lie flat, component side up, the accelerometer on the
+  left and the magnetometer on the right. How each board is turned is decided when it is
+  screwed on, so both `CONFIG_TELESCOPE_IMU_*_AXES` strings are still set on the bench.
+- Four steel ring screws are 5 cm or more from the magnetometer. They turn with it, so
+  calibration removes their effect.
+- A friction pad holds the elevation when the power is off.
+
+## To revisit before the mount is wired
 
 - GPIO 5 is a strapping pin; a switch held closed at boot only affects SDIO timing, which
   this design does not use.
-- GPIO 16 is wired to the PSRAM on ESP32-WROVER modules, so the GPS needs another pin
-  there. The firmware does not use PSRAM.
+- GPIO 16 is wired to the PSRAM on ESP32-WROVER modules, so the GPS would need another pin
+  there. The boards for this mount carry an ESP-WROOM-32, where GPIO 16 is free.
 - GPIO 15 (camera CS) is a strapping pin: held low at boot it only silences the ROM's boot
   messages. GPIO 34 is input only and has no pull-up, which suits the camera's data out.
 - The ArduCAM's FIFO size is `CONFIG_TELESCOPE_CAMERA_FIFO_BYTES`: 384 KB by default (Mini
@@ -77,7 +104,6 @@ Assumptions the software relies on:
   hunting or settling error shows up, options are a configured backlash offset or
   always finishing a move from the same direction (planner side).
 
-Open hardware questions (later): IMU placement (including distance from the elevation
-servo, which moves relative to the tube; on the bench, a Feedback 360 spinning at 10 cm
-shifted the magnetometer reading by ≈ 1 µT and raised its noise ≈ 4×), elevation limit switch
-mounting, power budget, connector/wiring layout, enclosure.
+Open hardware questions (later): power budget, connector and wiring layout, enclosure. The
+IMU's distance from the servos follows from a bench test, where a Feedback 360 spinning at
+10 cm shifted the magnetometer reading by ≈ 1 µT and raised its noise ≈ 4×.

@@ -23,7 +23,7 @@ def render(items: list[tuple[Shape, Color]], path: Path, azimuth: float, elevati
     camera = _camera(azimuth, elevation)
     meshes = []
     for shape, color in items:
-        vertices, triangles = shape.tessellate(0.3)
+        vertices, triangles = shape.tessellate(0.3, 0.4)
         points = np.array([tuple(v) for v in vertices]) @ camera.T
         meshes.append((points[np.array(triangles)], np.array(color, dtype=float)))
 

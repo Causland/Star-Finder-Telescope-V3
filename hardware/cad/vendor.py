@@ -26,7 +26,8 @@ def telescope(p: Params, focus: float = 0.5, camera_roll: float = 0) -> dict[str
     prism = Pos(end + 23, 0, 0) * Box(46, 46, 46)
     camera = Pos(end + 23, 0, 0) * Cylinder(15, p.camera_height, align=UP)
     return {
-        "tube": _along_x(rear, front, p.tube_od),
+        "tube": (_along_x(rear, front, p.tube_od)
+                 + _along_x(front - p.tube_band_len, front, p.tube_band_od)),
         "front": _along_x(front, front + p.tube_front_len, p.tube_front_od),
         "focuser": barrel,
         "knob": knob,

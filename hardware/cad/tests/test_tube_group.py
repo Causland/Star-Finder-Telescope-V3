@@ -43,8 +43,8 @@ def test_focus_servo_ears_rest_where_its_horn_meets_the_knob(p):
 
 
 def test_imu_platform_is_square_to_the_tube(p):
-    top = max((face for face in tg.cap_imu(p).faces().filter_by(GeomType.PLANE)
-               if face.normal_at().Z > 0.5 and face.center().X > IMU_X - 10), key=lambda f: f.area)
+    top = max(tg.cap_imu(p).faces(), key=lambda face: face.center().Z)
+    assert top.area > 1000
     assert tuple(top.normal_at()) == pytest.approx((0, 0, 1))
     assert top.center().Z == pytest.approx(IMU_TOP)
 
@@ -87,3 +87,12 @@ def test_feet_and_cradle_agree_with_the_rail_height(p):
         assert any(face.center().Z == pytest.approx(RAIL_Z1) and face.area > 200 for face in foot)
     assert tg.cradle(p).bounding_box().size.Y == pytest.approx(2 * CHEEK_Y1)
     assert CHEEK_Y0 > tg.ring_radius(p)
+
+
+def test_front_ring_sits_behind_the_black_band(p):
+    """The band is thicker than the tube, so a ring made for the tube does not fit over it."""
+    from vendor import telescope
+    front = tg.ring_front(p).bounding_box().max.X
+    assert front <= tube_ends(p)[1] - p.tube_band_len
+    for part in (tg.ring_front(p), tg.cap_imu(p)):
+        assert part.distance_to(telescope(p)["tube"]) > 0

@@ -269,7 +269,8 @@ _SERVO = ("servo_len", "servo_width", "servo_flange_len", "servo_flange_to_horn"
           "servo_horn_od")
 _ARM = {"685": 2, "M5 nut": 2, "M5 washer": 2, "M5x20": 1, "M6x20": 2, "M6 nut": 2, "M4x30": 2}
 
-register(PrintedPart("arm_left", arm_left, ("servo_flange_to_horn", "b685_od", "b685_w"), _ARM, (-90, 0, 0)))
+register(PrintedPart("arm_left", arm_left, ("servo_flange_to_horn", "b685_od", "b685_w"), _ARM,
+                     (-90, 0, 0)))
 register(PrintedPart("arm_right", arm_right, _SERVO + (
     "insert_m3_od", "insert_m3_len", "switch_len", "switch_width", "switch_hole_pitch",
     "switch_hole_from_top", "switch_trip", "b685_od", "b685_w"),

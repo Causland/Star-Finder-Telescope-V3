@@ -50,8 +50,8 @@ def ring_rear_x(p: Params) -> float:
 
 
 def ring_front_x(p: Params) -> float:
-    """Middle of the front ring, against the step at the lens, which stops the tube sliding."""
-    return tube_ends(p)[1] - 0.2 - RING_W / 2
+    """Middle of the front ring, against the black band, which stops the tube sliding forward."""
+    return tube_ends(p)[1] - p.tube_band_len - 0.2 - RING_W / 2
 
 
 def _ring_half(p: Params, x: float, upper: bool) -> Shape:
@@ -194,11 +194,11 @@ _FOCUS = ("tube_od", "tube_straight_len", "knob_behind_tube", "knob_below_axis",
           "servo_hole_pitch_len", "servo_hole_pitch_width")
 _CLAMP = {"M4x25": 4, "M4 nut": 4, "M4 washer": 4}
 
-register(PrintedPart("ring_front", ring_front, ("tube_od", "tube_straight_len"), _CLAMP,
-                     (0, 90, 0)))
+register(PrintedPart("ring_front", ring_front, ("tube_od", "tube_straight_len", "tube_band_len"),
+                     _CLAMP, (0, 90, 0)))
 register(PrintedPart("cap_imu", cap_imu, (
-    "tube_od", "tube_straight_len", "imu_accel_len", "imu_mag_len", "imu_accel_hole_pitch",
-    "imu_mag_hole_pitch", "insert_m3_od", "insert_m3_len"),
+    "tube_od", "tube_straight_len", "tube_band_len", "imu_accel_len", "imu_mag_len",
+    "imu_accel_hole_pitch", "imu_mag_hole_pitch", "insert_m3_od", "insert_m3_len"),
     {"M3 insert": 4, "M3x8 brass": 4}, (0, -90, 0)))
 register(PrintedPart("ring_rear", ring_rear, _FOCUS + ("insert_m3_od", "insert_m3_len"),
                      _CLAMP | {"M3x12 socket": 4, "M3 nut": 4, "M3 washer": 4, "M3 insert": 2},
@@ -207,7 +207,7 @@ register(PrintedPart("cap", cap, ("tube_od", "tube_straight_len"), {}, (0, 90, 0
 register(PrintedPart("switch_rail", switch_rail, _FOCUS + (
     "focus_block_top", "switch_width", "switch_hole_dia"),
     {"M3x10 socket": 2, "M2x12": 4, "M2 nut": 4}, (-90, 0, 0)))
-register(PrintedPart("rail", rail, ("tube_straight_len",)))
+register(PrintedPart("rail", rail, ("tube_straight_len", "tube_band_len")))
 register(PrintedPart("cradle", cradle, ("tube_od", "insert_m3_od", "insert_m3_len"),
                      {"M5x40": 2, "M4x10": 2, "M4 nut": 2, "M3 insert": 4}, (0, 90, 0)))
 register(PrintedPart("tube_liner", tube_liner, ("tube_od",), quantity=4, material="TPU"))

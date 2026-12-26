@@ -37,7 +37,7 @@ orientation is kept unless the telescope rebooted. The hardware is not tried yet
 | [`docs/architecture/`](docs/architecture/) | Architecture, decision log, diagrams |
 | [`ground/`](ground/) | Ground station, Rust: `ground-core` session and generated protocol types, egui app `ground-ui` |
 | [`proto/`](proto/) | Protobuf messages shared by telescope and ground station |
-| `hardware/` | Mount CAD, wiring, BOM (planned) |
+| [`hardware/`](hardware/) | Mount: 3D-printed parts, what to measure, how to build it |
 
 Start with the [architecture overview](docs/architecture/README.md). Firmware setup and
 build steps are in [`telescope/README.md`](telescope/README.md).

@@ -13,7 +13,9 @@ You need calipers (mm) and a kitchen scale (grams).
 | Measure | Name | Now | From |
 | --- | --- | --- | --- |
 | Calipers across the blue tube, at both ends | `tube_od` | 53.8 | v2 |
-| Length of the blue tube between the black parts | `tube_straight_len` | 181.4 | v2 |
+| Length from the focuser's black rim to the wide black part at the lens, including the black band | `tube_straight_len` | 181.4 | v2 |
+| Black band over the front end of the blue tube, next to the lens: its length along the tube | `tube_band_len` | 21 | v2 |
+| Diameter of that black band | `tube_band_od` | 58.4 | v2 |
 | Calipers across the widest black part at the lens | `tube_front_od` | 66.3 | v2 |
 | Length of the black part in front of the blue tube | `tube_front_len` | 73 | v2 |
 | Diameter of the two factory screw holes | `hole_dia` | 4.3 | v2 |

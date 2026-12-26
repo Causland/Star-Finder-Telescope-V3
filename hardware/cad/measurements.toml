@@ -8,7 +8,9 @@
 
 # --- Telescope -----------------------------------------------------------------------------
 tube_od = { value = 53.8, source = "v2", how = "Calipers across the blue tube, at both ends" }
-tube_straight_len = { value = 181.4, source = "v2", how = "Length of the blue tube between the black parts" }
+tube_straight_len = { value = 181.4, source = "v2", how = "Length from the focuser's black rim to the wide black part at the lens, including the black band" }
+tube_band_len = { value = 21.0, source = "v2", how = "Black band over the front end of the blue tube, next to the lens: its length along the tube" }
+tube_band_od = { value = 58.4, source = "v2", how = "Diameter of that black band" }
 tube_front_od = { value = 66.3, source = "v2", how = "Calipers across the widest black part at the lens" }
 tube_front_len = { value = 73.0, source = "v2", how = "Length of the black part in front of the blue tube" }
 hole_dia = { value = 4.3, source = "v2", how = "Diameter of the two factory screw holes" }
