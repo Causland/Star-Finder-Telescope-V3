@@ -116,11 +116,14 @@ the return type:
 | Situation | Return |
 | --- | --- |
 | "Nothing yet" is a normal answer (no sample captured, queue empty) | `std::optional<T>` |
-| The operation can fail and produces a value | `std::expected<T, Status>` |
-| The operation can fail and produces no value | `Status` |
+| The operation can fail and produces a value | `std::expected<T, E>` |
+| The operation can fail and produces no value | `std::expected<void, E>` |
+| A hardware interface that can fail in only one way, with a reason nobody reads | `bool`, or `std::optional<T>` when it produces a value |
 
-Don't use `bool` or `-1` for success/failure. `Status` is declared `[[nodiscard]]`, and
-functions returning `std::expected` or a `std::optional` that signals failure are marked
+`E` is the operation's own error type, such as `RejectReason` or `OpenError_t`: use an existing
+one if it says what went wrong, else declare a small enum or struct beside the function. In the
+last row the driver logs the cause and the caller only needs to know that it failed; `true` is
+success. Don't use `bool` or `-1` for success/failure anywhere else. Mark all of these functions
 `[[nodiscard]]`, so ignoring an error is a compile warning.
 
 Read a `std::optional` or `std::expected` only after checking it: `if (result)` then
@@ -269,8 +272,8 @@ summaries with no parameters and no return value need nothing else.
 ///
 /// @param[out] buf the buffer to write into.
 ///
-/// @return the number of bytes written, or `Status::BUFFER_TOO_SMALL`.
-[[nodiscard]] std::expected<std::size_t, Status> serialize(std::span<std::byte> buf) const;
+/// @return the number of bytes written, or none if `buf` is too small.
+[[nodiscard]] std::optional<std::size_t> serialize(std::span<std::byte> buf) const;
 
 /// Stop driving the servo and clear the integrator.
 void stop();
