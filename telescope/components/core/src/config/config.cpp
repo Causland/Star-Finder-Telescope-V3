@@ -29,10 +29,6 @@ enum class Applies : uint8_t
 };
 
 /// One row of the parameter table.
-///
-/// `value(config, axis)` gives the value in a `Config_t`, and `wire(message, axis)` ties the
-/// field's presence flag and value in a `starfinder_Config`; both work on const and non-const
-/// arguments. Global rows ignore `axis`.
 template <typename T, typename Value, typename Wire>
 struct Param
 {
@@ -40,9 +36,28 @@ struct Param
   T min{};               ///< Smallest valid value, inclusive.
   T max{};               ///< Largest valid value, inclusive.
   Applies applies{};     ///< When a change takes effect.
-  Value value;           ///< Where the value lives in `Config_t`.
-  Wire wire;             ///< Where the field lives in `starfinder_Config`.
+  Value value;           ///< `value(config, axis)`: the value in a `Config_t`.
+  Wire wire;             ///< `wire(message, axis)`: the field's presence flag and value.
 };
+
+/// Make a row.
+///
+/// @param[in] name the field path, without an axis prefix.
+/// @param[in] min the smallest valid value.
+/// @param[in] max the largest valid value.
+/// @param[in] applies when a change takes effect.
+/// @param[in] value where the value lives, from `ofAxis`, `ofShaper`, `ofCaps`, `ofControl` or
+/// `ofConfig`.
+/// @param[in] wire where the field lives on the wire, from `axisField` or `field`.
+///
+/// @return the row.
+template <typename T, typename Value, typename Wire>
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): in order, as the table reads.
+consteval auto row(std::string_view name, T min, T max, Applies applies, Value value, Wire wire)
+{
+  return Param<T, Value, Wire>{
+      .name = name, .min = min, .max = max, .applies = applies, .value = value, .wire = wire};
+}
 
 /// The wire message of one axis.
 ///
@@ -71,286 +86,258 @@ constexpr std::array<std::string_view, AXIS_COUNT> AXIS_NAMES{"az", "el", "focus
 constexpr int64_t SERVO_MIN_PULSE_US{1000};
 constexpr int64_t SERVO_MAX_PULSE_US{2000};
 
+/// @name Where a value lives in `Config_t`
+/// Each makes an accessor from member pointers, applied in order; it works on const and
+/// non-const configurations.
+/// @{
+
+// merge calls these on a non-const configuration, which cppcheck does not see.
+// cppcheck-suppress-begin constParameterReference
+
+/// @param[in] member the member of `AxisConfig_t`.
+consteval auto ofAxis(auto member)
+{
+  return [=](auto& config, std::size_t axis) -> auto&
+  {
+    return config.control.axes.at(axis).*member;
+  };
+}
+
+/// @param[in] section the section of `AxisConfig_t`.
+/// @param[in] member the member of the section.
+consteval auto ofAxis(auto section, auto member)
+{
+  return [=](auto& config, std::size_t axis) -> auto&
+  {
+    return config.control.axes.at(axis).*section.*member;
+  };
+}
+
+/// @param[in] member the member of `ShaperConfig_t`.
+consteval auto ofShaper(auto member)
+{
+  return [=](auto& config, std::size_t axis) -> auto&
+  {
+    return config.control.shapers.at(axis).*member;
+  };
+}
+
+/// @param[in] member the member of `AxisCaps_t`.
+consteval auto ofCaps(auto member)
+{
+  return [=](auto& config, std::size_t axis) -> auto&
+  {
+    return config.control.supervisor.caps.at(axis).*member;
+  };
+}
+
+/// @param[in] section the section of `ControlLoopConfig_t`.
+/// @param[in] member the member of the section.
+consteval auto ofControl(auto section, auto member)
+{
+  return [=](auto& config, std::size_t /*axis*/) -> auto&
+  {
+    return config.control.*section.*member;
+  };
+}
+
+/// @param[in] section the section of `Config_t`.
+/// @param[in] member the member of the section.
+consteval auto ofConfig(auto section, auto member)
+{
+  return [=](auto& config, std::size_t /*axis*/) -> auto&
+  {
+    return config.*section.*member;
+  };
+}
+// cppcheck-suppress-end constParameterReference
+/// @}
+
+/// @name Where a field lives in `starfinder_Config`
+/// Each makes an accessor that ties the field's presence flag and value.
+/// @{
+
+/// @param[in] has the presence flag in `starfinder_AxisConfig`.
+/// @param[in] value the value in it.
+consteval auto axisField(auto has, auto value)
+{
+  return [=](auto& wire, std::size_t axis)
+  {
+    auto& message{wireAxis(wire, axis)};
+    return std::tie(message.*has, message.*value);
+  };
+}
+
+/// @param[in] section the section of `starfinder_AxisConfig`.
+/// @param[in] has the presence flag in the section.
+/// @param[in] value the value in the section.
+consteval auto axisField(auto section, auto has, auto value)
+{
+  return [=](auto& wire, std::size_t axis)
+  {
+    auto& message{wireAxis(wire, axis).*section};
+    return std::tie(message.*has, message.*value);
+  };
+}
+
+/// @param[in] section the section of `starfinder_Config`.
+/// @param[in] has the presence flag in the section.
+/// @param[in] value the value in the section.
+consteval auto field(auto section, auto has, auto value)
+{
+  return [=](auto& wire, std::size_t /*axis*/)
+  {
+    auto& message{wire.*section};
+    return std::tie(message.*has, message.*value);
+  };
+}
+/// @}
+
 // The rows of one axis, in the wire message's field order. Run once per axis.
 // Supervisor caps and the shaper tolerance are per axis on the wire, as a person tunes them.
 constexpr std::tuple AXIS_PARAMS{
-    Param{.name = "feedback.duty_min", .min = 0.01, .max = 0.10, .applies = Applies::AT_BOOT,
-          .value = [](auto& c, std::size_t a) -> auto& { return c.control.axes.at(a).feedback.dutyMin; },
-          .wire = [](auto& w, std::size_t a)
-          {
-            auto& f{wireAxis(w, a).feedback};
-            return std::tie(f.has_duty_min, f.duty_min);
-          }},
-    Param{.name = "feedback.duty_max", .min = 0.90, .max = 0.99, .applies = Applies::AT_BOOT,
-          .value = [](auto& c, std::size_t a) -> auto& { return c.control.axes.at(a).feedback.dutyMax; },
-          .wire = [](auto& w, std::size_t a)
-          {
-            auto& f{wireAxis(w, a).feedback};
-            return std::tie(f.has_duty_max, f.duty_max);
-          }},
-    Param{.name = "feedback.period_min_us", .min = uint32_t{500}, .max = uint32_t{1100}, .applies = Applies::LIVE,
-          .value = [](auto& c, std::size_t a) -> auto& { return c.control.axes.at(a).feedback.periodMinUs; },
-          .wire = [](auto& w, std::size_t a)
-          {
-            auto& f{wireAxis(w, a).feedback};
-            return std::tie(f.has_period_min_us, f.period_min_us);
-          }},
-    Param{.name = "feedback.period_max_us", .min = uint32_t{1100}, .max = uint32_t{2000}, .applies = Applies::LIVE,
-          .value = [](auto& c, std::size_t a) -> auto& { return c.control.axes.at(a).feedback.periodMaxUs; },
-          .wire = [](auto& w, std::size_t a)
-          {
-            auto& f{wireAxis(w, a).feedback};
-            return std::tie(f.has_period_max_us, f.period_max_us);
-          }},
+    row("feedback.duty_min", 0.01, 0.10, Applies::AT_BOOT,
+        ofAxis(&AxisConfig_t::feedback, &ShaftUnwrapperConfig_t::dutyMin),
+        axisField(&starfinder_AxisConfig::feedback, &starfinder_FeedbackConfig::has_duty_min,
+                  &starfinder_FeedbackConfig::duty_min)),
+    row("feedback.duty_max", 0.90, 0.99, Applies::AT_BOOT,
+        ofAxis(&AxisConfig_t::feedback, &ShaftUnwrapperConfig_t::dutyMax),
+        axisField(&starfinder_AxisConfig::feedback, &starfinder_FeedbackConfig::has_duty_max,
+                  &starfinder_FeedbackConfig::duty_max)),
+    row("feedback.period_min_us", uint32_t{500}, uint32_t{1100}, Applies::LIVE,
+        ofAxis(&AxisConfig_t::feedback, &ShaftUnwrapperConfig_t::periodMinUs),
+        axisField(&starfinder_AxisConfig::feedback, &starfinder_FeedbackConfig::has_period_min_us,
+                  &starfinder_FeedbackConfig::period_min_us)),
+    row("feedback.period_max_us", uint32_t{1100}, uint32_t{2000}, Applies::LIVE,
+        ofAxis(&AxisConfig_t::feedback, &ShaftUnwrapperConfig_t::periodMaxUs),
+        axisField(&starfinder_AxisConfig::feedback, &starfinder_FeedbackConfig::has_period_max_us,
+                  &starfinder_FeedbackConfig::period_max_us)),
     // Lower bound: twice the worst measured NVS save, 26.5 ms, rounded up (config-store.md).
-    Param{.name = "feedback.stale_timeout_us", .min = uint64_t{60'000}, .max = uint64_t{100'000}, .applies = Applies::LIVE,
-          .value = [](auto& c, std::size_t a) -> auto&
-          { return c.control.axes.at(a).feedback.staleTimeoutUs; },
-          .wire = [](auto& w, std::size_t a)
-          {
-            auto& f{wireAxis(w, a).feedback};
-            return std::tie(f.has_stale_timeout_us, f.stale_timeout_us);
-          }},
-    Param{.name = "feedback.max_shaft_speed_dps", .min = 100.0, .max = 1500.0, .applies = Applies::LIVE,
-          .value = [](auto& c, std::size_t a) -> auto&
-          { return c.control.axes.at(a).feedback.maxShaftSpeedDps; },
-          .wire = [](auto& w, std::size_t a)
-          {
-            auto& f{wireAxis(w, a).feedback};
-            return std::tie(f.has_max_shaft_speed_dps, f.max_shaft_speed_dps);
-          }},
-    Param{.name = "pid.kp", .min = 0.0, .max = 1.0, .applies = Applies::LIVE,
-          .value = [](auto& c, std::size_t a) -> auto& { return c.control.axes.at(a).pid.kP; },
-          .wire = [](auto& w, std::size_t a)
-          {
-            auto& p{wireAxis(w, a).pid};
-            return std::tie(p.has_kp, p.kp);
-          }},
-    Param{.name = "pid.ki", .min = 0.0, .max = 1.0, .applies = Applies::LIVE,
-          .value = [](auto& c, std::size_t a) -> auto& { return c.control.axes.at(a).pid.kI; },
-          .wire = [](auto& w, std::size_t a)
-          {
-            auto& p{wireAxis(w, a).pid};
-            return std::tie(p.has_ki, p.ki);
-          }},
-    Param{.name = "pid.kd", .min = 0.0, .max = 0.1, .applies = Applies::LIVE,
-          .value = [](auto& c, std::size_t a) -> auto& { return c.control.axes.at(a).pid.kD; },
-          .wire = [](auto& w, std::size_t a)
-          {
-            auto& p{wireAxis(w, a).pid};
-            return std::tie(p.has_kd, p.kd);
-          }},
-    Param{.name = "pid.integral_limit", .min = 0.0, .max = 1.0, .applies = Applies::LIVE,
-          .value = [](auto& c, std::size_t a) -> auto& { return c.control.axes.at(a).pid.integralLimit; },
-          .wire = [](auto& w, std::size_t a)
-          {
-            auto& p{wireAxis(w, a).pid};
-            return std::tie(p.has_integral_limit, p.integral_limit);
-          }},
-    Param{.name = "pid.derivative_filter_us", .min = uint64_t{0}, .max = uint64_t{1'000'000}, .applies = Applies::LIVE,
-          .value = [](auto& c, std::size_t a) -> auto&
-          { return c.control.axes.at(a).pid.derivativeFilterUs; },
-          .wire = [](auto& w, std::size_t a)
-          {
-            auto& p{wireAxis(w, a).pid};
-            return std::tie(p.has_derivative_filter_us, p.derivative_filter_us);
-          }},
-    Param{.name = "output.center_us", .min = uint32_t{1400}, .max = uint32_t{1600}, .applies = Applies::LIVE,
-          .value = [](auto& c, std::size_t a) -> auto& { return c.control.axes.at(a).output.centerUs; },
-          .wire = [](auto& w, std::size_t a)
-          {
-            auto& o{wireAxis(w, a).output};
-            return std::tie(o.has_center_us, o.center_us);
-          }},
-    Param{.name = "output.deadband_us", .min = uint32_t{0}, .max = uint32_t{100}, .applies = Applies::LIVE,
-          .value = [](auto& c, std::size_t a) -> auto& { return c.control.axes.at(a).output.deadbandUs; },
-          .wire = [](auto& w, std::size_t a)
-          {
-            auto& o{wireAxis(w, a).output};
-            return std::tie(o.has_deadband_us, o.deadband_us);
-          }},
-    Param{.name = "output.max_offset_us", .min = uint32_t{50}, .max = uint32_t{400}, .applies = Applies::LIVE,
-          .value = [](auto& c, std::size_t a) -> auto& { return c.control.axes.at(a).output.maxOffsetUs; },
-          .wire = [](auto& w, std::size_t a)
-          {
-            auto& o{wireAxis(w, a).output};
-            return std::tie(o.has_max_offset_us, o.max_offset_us);
-          }},
-    Param{.name = "output.min_speed_dps", .min = 0.0, .max = 200.0, .applies = Applies::LIVE,
-          .value = [](auto& c, std::size_t a) -> auto& { return c.control.axes.at(a).output.minSpeedDps; },
-          .wire = [](auto& w, std::size_t a)
-          {
-            auto& o{wireAxis(w, a).output};
-            return std::tie(o.has_min_speed_dps, o.min_speed_dps);
-          }},
-    Param{.name = "output.max_speed_dps", .min = 1.0, .max = 1000.0, .applies = Applies::LIVE,
-          .value = [](auto& c, std::size_t a) -> auto& { return c.control.axes.at(a).output.maxSpeedDps; },
-          .wire = [](auto& w, std::size_t a)
-          {
-            auto& o{wireAxis(w, a).output};
-            return std::tie(o.has_max_speed_dps, o.max_speed_dps);
-          }},
-    Param{.name = "gear_ratio", .min = 0.01, .max = 1000.0, .applies = Applies::AT_BOOT,
-          .value = [](auto& c, std::size_t a) -> auto& { return c.control.axes.at(a).gearRatio; },
-          .wire = [](auto& w, std::size_t a)
-          {
-            auto& x{wireAxis(w, a)};
-            return std::tie(x.has_gear_ratio, x.gear_ratio);
-          }},
-    Param{.name = "reversed", .min = false, .max = true, .applies = Applies::AT_BOOT,
-          .value = [](auto& c, std::size_t a) -> auto& { return c.control.axes.at(a).reversed; },
-          .wire = [](auto& w, std::size_t a)
-          {
-            auto& x{wireAxis(w, a)};
-            return std::tie(x.has_reversed, x.reversed);
-          }},
-    Param{.name = "hold_band_deg", .min = 0.0, .max = 10.0, .applies = Applies::LIVE,
-          .value = [](auto& c, std::size_t a) -> auto& { return c.control.axes.at(a).holdBandDeg; },
-          .wire = [](auto& w, std::size_t a)
-          {
-            auto& x{wireAxis(w, a)};
-            return std::tie(x.has_hold_band_deg, x.hold_band_deg);
-          }},
-    Param{.name = "settle_tolerance_deg", .min = 0.0, .max = 10.0, .applies = Applies::LIVE, .value = [](auto& c, std::size_t a) -> auto&
-          { return c.control.shapers.at(a).settleToleranceDeg; },
-          .wire = [](auto& w, std::size_t a)
-          {
-            auto& x{wireAxis(w, a)};
-            return std::tie(x.has_settle_tolerance_deg, x.settle_tolerance_deg);
-          }},
+    row("feedback.stale_timeout_us", uint64_t{60'000}, uint64_t{100'000}, Applies::LIVE,
+        ofAxis(&AxisConfig_t::feedback, &ShaftUnwrapperConfig_t::staleTimeoutUs),
+        axisField(&starfinder_AxisConfig::feedback,
+                  &starfinder_FeedbackConfig::has_stale_timeout_us,
+                  &starfinder_FeedbackConfig::stale_timeout_us)),
+    row("feedback.max_shaft_speed_dps", 100.0, 1500.0, Applies::LIVE,
+        ofAxis(&AxisConfig_t::feedback, &ShaftUnwrapperConfig_t::maxShaftSpeedDps),
+        axisField(&starfinder_AxisConfig::feedback,
+                  &starfinder_FeedbackConfig::has_max_shaft_speed_dps,
+                  &starfinder_FeedbackConfig::max_shaft_speed_dps)),
+    row("pid.kp", 0.0, 1.0, Applies::LIVE, ofAxis(&AxisConfig_t::pid, &PidConfig_t::kP),
+        axisField(&starfinder_AxisConfig::pid, &starfinder_PidConfig::has_kp,
+                  &starfinder_PidConfig::kp)),
+    row("pid.ki", 0.0, 1.0, Applies::LIVE, ofAxis(&AxisConfig_t::pid, &PidConfig_t::kI),
+        axisField(&starfinder_AxisConfig::pid, &starfinder_PidConfig::has_ki,
+                  &starfinder_PidConfig::ki)),
+    row("pid.kd", 0.0, 0.1, Applies::LIVE, ofAxis(&AxisConfig_t::pid, &PidConfig_t::kD),
+        axisField(&starfinder_AxisConfig::pid, &starfinder_PidConfig::has_kd,
+                  &starfinder_PidConfig::kd)),
+    row("pid.integral_limit", 0.0, 1.0, Applies::LIVE,
+        ofAxis(&AxisConfig_t::pid, &PidConfig_t::integralLimit),
+        axisField(&starfinder_AxisConfig::pid, &starfinder_PidConfig::has_integral_limit,
+                  &starfinder_PidConfig::integral_limit)),
+    row("pid.derivative_filter_us", uint64_t{0}, uint64_t{1'000'000}, Applies::LIVE,
+        ofAxis(&AxisConfig_t::pid, &PidConfig_t::derivativeFilterUs),
+        axisField(&starfinder_AxisConfig::pid, &starfinder_PidConfig::has_derivative_filter_us,
+                  &starfinder_PidConfig::derivative_filter_us)),
+    row("output.center_us", uint32_t{1400}, uint32_t{1600}, Applies::LIVE,
+        ofAxis(&AxisConfig_t::output, &OutputMapConfig_t::centerUs),
+        axisField(&starfinder_AxisConfig::output, &starfinder_OutputConfig::has_center_us,
+                  &starfinder_OutputConfig::center_us)),
+    row("output.deadband_us", uint32_t{0}, uint32_t{100}, Applies::LIVE,
+        ofAxis(&AxisConfig_t::output, &OutputMapConfig_t::deadbandUs),
+        axisField(&starfinder_AxisConfig::output, &starfinder_OutputConfig::has_deadband_us,
+                  &starfinder_OutputConfig::deadband_us)),
+    row("output.max_offset_us", uint32_t{50}, uint32_t{400}, Applies::LIVE,
+        ofAxis(&AxisConfig_t::output, &OutputMapConfig_t::maxOffsetUs),
+        axisField(&starfinder_AxisConfig::output, &starfinder_OutputConfig::has_max_offset_us,
+                  &starfinder_OutputConfig::max_offset_us)),
+    row("output.min_speed_dps", 0.0, 200.0, Applies::LIVE,
+        ofAxis(&AxisConfig_t::output, &OutputMapConfig_t::minSpeedDps),
+        axisField(&starfinder_AxisConfig::output, &starfinder_OutputConfig::has_min_speed_dps,
+                  &starfinder_OutputConfig::min_speed_dps)),
+    row("output.max_speed_dps", 1.0, 1000.0, Applies::LIVE,
+        ofAxis(&AxisConfig_t::output, &OutputMapConfig_t::maxSpeedDps),
+        axisField(&starfinder_AxisConfig::output, &starfinder_OutputConfig::has_max_speed_dps,
+                  &starfinder_OutputConfig::max_speed_dps)),
+    row("gear_ratio", 0.01, 1000.0, Applies::AT_BOOT, ofAxis(&AxisConfig_t::gearRatio),
+        axisField(&starfinder_AxisConfig::has_gear_ratio, &starfinder_AxisConfig::gear_ratio)),
+    row("reversed", false, true, Applies::AT_BOOT, ofAxis(&AxisConfig_t::reversed),
+        axisField(&starfinder_AxisConfig::has_reversed, &starfinder_AxisConfig::reversed)),
+    row("hold_band_deg", 0.0, 10.0, Applies::LIVE, ofAxis(&AxisConfig_t::holdBandDeg),
+        axisField(&starfinder_AxisConfig::has_hold_band_deg,
+                  &starfinder_AxisConfig::hold_band_deg)),
+    row("settle_tolerance_deg", 0.0, 10.0, Applies::LIVE,
+        ofShaper(&ShaperConfig_t::settleToleranceDeg),
+        axisField(&starfinder_AxisConfig::has_settle_tolerance_deg,
+                  &starfinder_AxisConfig::settle_tolerance_deg)),
     // Safety caps: the upper bound is the loosest allowed, so config can only tighten them.
-    Param{.name = "max_rate_dps", .min = 1.0, .max = 180.0, .applies = Applies::LIVE, .value = [](auto& c, std::size_t a) -> auto&
-          { return c.control.supervisor.caps.at(a).maxRateDps; },
-          .wire = [](auto& w, std::size_t a)
-          {
-            auto& x{wireAxis(w, a)};
-            return std::tie(x.has_max_rate_dps, x.max_rate_dps);
-          }},
-    Param{.name = "max_accel_dps2", .min = 1.0, .max = 360.0, .applies = Applies::LIVE, .value = [](auto& c, std::size_t a) -> auto&
-          { return c.control.supervisor.caps.at(a).maxAccelDps2; },
-          .wire = [](auto& w, std::size_t a)
-          {
-            auto& x{wireAxis(w, a)};
-            return std::tie(x.has_max_accel_dps2, x.max_accel_dps2);
-          }},
-};
+    row("max_rate_dps", 1.0, 180.0, Applies::LIVE, ofCaps(&AxisCaps_t::maxRateDps),
+        axisField(&starfinder_AxisConfig::has_max_rate_dps, &starfinder_AxisConfig::max_rate_dps)),
+    row("max_accel_dps2", 1.0, 360.0, Applies::LIVE, ofCaps(&AxisCaps_t::maxAccelDps2),
+        axisField(&starfinder_AxisConfig::has_max_accel_dps2,
+                  &starfinder_AxisConfig::max_accel_dps2))};
 
 // The rows of the single sections, in the wire message's field order.
-// The accessors are generic: merge and toWire call them on non-const arguments.
-// cppcheck-suppress-begin constParameterReference
 constexpr std::tuple GLOBAL_PARAMS{
     // Tighten only: the upper bound is the loosest allowed.
-    Param{.name = "supervisor.horizon_limit_deg",
-          .min = 0.0,
-          .max = 45.0,
-          .applies = Applies::LIVE,
-          .value = [](auto& c, std::size_t /*axis*/) -> auto&
-          { return c.control.supervisor.horizonLimitDeg; },
-          .wire = [](auto& w, std::size_t /*axis*/)
-          { return std::tie(w.supervisor.has_horizon_limit_deg, w.supervisor.horizon_limit_deg); }},
-    Param{.name = "supervisor.horizon_hysteresis_deg",
-          .min = 0.5,
-          .max = 10.0,
-          .applies = Applies::LIVE,
-          .value = [](auto& c, std::size_t /*axis*/) -> auto&
-          { return c.control.supervisor.horizonHysteresisDeg; },
-          .wire =
-              [](auto& w, std::size_t /*axis*/)
-          {
-            return std::tie(w.supervisor.has_horizon_hysteresis_deg,
-                            w.supervisor.horizon_hysteresis_deg);
-          }},
+    row("supervisor.horizon_limit_deg", 0.0, 45.0, Applies::LIVE,
+        ofControl(&ControlLoopConfig_t::supervisor, &SupervisorConfig_t::horizonLimitDeg),
+        field(&starfinder_Config::supervisor, &starfinder_SupervisorConfig::has_horizon_limit_deg,
+              &starfinder_SupervisorConfig::horizon_limit_deg)),
+    row("supervisor.horizon_hysteresis_deg", 0.5, 10.0, Applies::LIVE,
+        ofControl(&ControlLoopConfig_t::supervisor, &SupervisorConfig_t::horizonHysteresisDeg),
+        field(&starfinder_Config::supervisor,
+              &starfinder_SupervisorConfig::has_horizon_hysteresis_deg,
+              &starfinder_SupervisorConfig::horizon_hysteresis_deg)),
     // Tighten only: the upper bound is the loosest allowed.
-    Param{.name = "supervisor.imu_implausible_timeout_us",
-          .min = uint64_t{100'000},
-          .max = uint64_t{2'000'000},
-          .applies = Applies::LIVE,
-          .value = [](auto& c, std::size_t /*axis*/) -> auto&
-          { return c.control.supervisor.imuImplausibleTimeoutUs; },
-          .wire =
-              [](auto& w, std::size_t /*axis*/)
-          {
-            return std::tie(w.supervisor.has_imu_implausible_timeout_us,
-                            w.supervisor.imu_implausible_timeout_us);
-          }},
-    Param{.name = "supervisor.settle_timeout_us",
-          .min = uint64_t{1'000'000},
-          .max = uint64_t{30'000'000},
-          .applies = Applies::LIVE,
-          .value = [](auto& c, std::size_t /*axis*/) -> auto&
-          { return c.control.supervisor.settleTimeoutUs; },
-          .wire = [](auto& w, std::size_t /*axis*/)
-          { return std::tie(w.supervisor.has_settle_timeout_us, w.supervisor.settle_timeout_us); }},
-    Param{.name = "imu.gravity_tolerance_g",
-          .min = 0.02,
-          .max = 0.3,
-          .applies = Applies::LIVE,
-          .value = [](auto& c, std::size_t /*axis*/) -> auto&
-          { return c.control.imu.gravityToleranceG; },
-          .wire = [](auto& w, std::size_t /*axis*/)
-          { return std::tie(w.imu.has_gravity_tolerance_g, w.imu.gravity_tolerance_g); }},
-    Param{.name = "imu.filter_time_constant_us",
-          .min = uint64_t{0},
-          .max = uint64_t{2'000'000},
-          .applies = Applies::LIVE,
-          .value = [](auto& c, std::size_t /*axis*/) -> auto&
-          { return c.control.imu.filterTimeConstantUs; },
-          .wire = [](auto& w, std::size_t /*axis*/)
-          { return std::tie(w.imu.has_filter_time_constant_us, w.imu.filter_time_constant_us); }},
+    row("supervisor.imu_implausible_timeout_us", uint64_t{100'000}, uint64_t{2'000'000},
+        Applies::LIVE,
+        ofControl(&ControlLoopConfig_t::supervisor, &SupervisorConfig_t::imuImplausibleTimeoutUs),
+        field(&starfinder_Config::supervisor,
+              &starfinder_SupervisorConfig::has_imu_implausible_timeout_us,
+              &starfinder_SupervisorConfig::imu_implausible_timeout_us)),
+    row("supervisor.settle_timeout_us", uint64_t{1'000'000}, uint64_t{30'000'000}, Applies::LIVE,
+        ofControl(&ControlLoopConfig_t::supervisor, &SupervisorConfig_t::settleTimeoutUs),
+        field(&starfinder_Config::supervisor, &starfinder_SupervisorConfig::has_settle_timeout_us,
+              &starfinder_SupervisorConfig::settle_timeout_us)),
+    row("imu.gravity_tolerance_g", 0.02, 0.3, Applies::LIVE,
+        ofControl(&ControlLoopConfig_t::imu, &ImuConfig_t::gravityToleranceG),
+        field(&starfinder_Config::imu, &starfinder_ImuConfig::has_gravity_tolerance_g,
+              &starfinder_ImuConfig::gravity_tolerance_g)),
+    row("imu.filter_time_constant_us", uint64_t{0}, uint64_t{2'000'000}, Applies::LIVE,
+        ofControl(&ControlLoopConfig_t::imu, &ImuConfig_t::filterTimeConstantUs),
+        field(&starfinder_Config::imu, &starfinder_ImuConfig::has_filter_time_constant_us,
+              &starfinder_ImuConfig::filter_time_constant_us)),
     // Lower bound: twice the worst measured NVS save, 26.5 ms, rounded up (config-store.md).
-    Param{.name = "imu.stale_timeout_us",
-          .min = uint64_t{60'000},
-          .max = uint64_t{1'000'000},
-          .applies = Applies::LIVE,
-          .value = [](auto& c, std::size_t /*axis*/) -> auto&
-          { return c.control.imu.staleTimeoutUs; },
-          .wire = [](auto& w, std::size_t /*axis*/)
-          { return std::tie(w.imu.has_stale_timeout_us, w.imu.stale_timeout_us); }},
-    Param{.name = "network.telemetry_rate_hz",
-          .min = MIN_TELEMETRY_RATE_HZ,
-          .max = MAX_TELEMETRY_RATE_HZ,
-          .applies = Applies::AT_BOOT,
-          .value = [](auto& c, std::size_t /*axis*/) -> auto& { return c.network.telemetryRateHz; },
-          .wire = [](auto& w, std::size_t /*axis*/)
-          { return std::tie(w.network.has_telemetry_rate_hz, w.network.telemetry_rate_hz); }},
-    Param{.name = "network.link_silence_timeout_us",
-          .min = uint64_t{1'000'000},
-          .max = uint64_t{10'000'000},
-          .applies = Applies::AT_BOOT,
-          .value = [](auto& c, std::size_t /*axis*/) -> auto&
-          { return c.network.linkSilenceTimeoutUs; },
-          .wire =
-              [](auto& w, std::size_t /*axis*/)
-          {
-            return std::tie(w.network.has_link_silence_timeout_us,
-                            w.network.link_silence_timeout_us);
-          }},
+    row("imu.stale_timeout_us", uint64_t{60'000}, uint64_t{1'000'000}, Applies::LIVE,
+        ofControl(&ControlLoopConfig_t::imu, &ImuConfig_t::staleTimeoutUs),
+        field(&starfinder_Config::imu, &starfinder_ImuConfig::has_stale_timeout_us,
+              &starfinder_ImuConfig::stale_timeout_us)),
+    row("network.telemetry_rate_hz", MIN_TELEMETRY_RATE_HZ, MAX_TELEMETRY_RATE_HZ, Applies::AT_BOOT,
+        ofConfig(&Config_t::network, &NetworkConfig_t::telemetryRateHz),
+        field(&starfinder_Config::network, &starfinder_NetworkConfig::has_telemetry_rate_hz,
+              &starfinder_NetworkConfig::telemetry_rate_hz)),
+    row("network.link_silence_timeout_us", uint64_t{1'000'000}, uint64_t{10'000'000},
+        Applies::AT_BOOT, ofConfig(&Config_t::network, &NetworkConfig_t::linkSilenceTimeoutUs),
+        field(&starfinder_Config::network, &starfinder_NetworkConfig::has_link_silence_timeout_us,
+              &starfinder_NetworkConfig::link_silence_timeout_us)),
     // Lower bound: two of the receiver's 1 s periods, so one lost sentence keeps the fix.
-    Param{.name = "gps.stale_timeout_us",
-          .min = uint64_t{2'000'000},
-          .max = uint64_t{60'000'000},
-          .applies = Applies::AT_BOOT,
-          .value = [](auto& c, std::size_t /*axis*/) -> auto& { return c.gps.staleTimeoutUs; },
-          .wire = [](auto& w, std::size_t /*axis*/)
-          { return std::tie(w.gps.has_stale_timeout_us, w.gps.stale_timeout_us); }},
-    Param{.name = "log_forwarder.min_level",
-          .min = starfinder_LogLevel_LOG_LEVEL_ERROR,
-          .max = starfinder_LogLevel_LOG_LEVEL_VERBOSE,
-          .applies = Applies::AT_BOOT,
-          .value = [](auto& c, std::size_t /*axis*/) -> auto& { return c.logForwarder.minLevel; },
-          .wire = [](auto& w, std::size_t /*axis*/)
-          { return std::tie(w.log_forwarder.has_min_level, w.log_forwarder.min_level); }},
+    row("gps.stale_timeout_us", uint64_t{2'000'000}, uint64_t{60'000'000}, Applies::AT_BOOT,
+        ofConfig(&Config_t::gps, &GpsConfig_t::staleTimeoutUs),
+        field(&starfinder_Config::gps, &starfinder_GpsConfig::has_stale_timeout_us,
+              &starfinder_GpsConfig::stale_timeout_us)),
+    row("log_forwarder.min_level", starfinder_LogLevel_LOG_LEVEL_ERROR,
+        starfinder_LogLevel_LOG_LEVEL_VERBOSE, Applies::AT_BOOT,
+        ofConfig(&Config_t::logForwarder, &LogForwarderConfig_t::minLevel),
+        field(&starfinder_Config::log_forwarder, &starfinder_LogForwarderSection::has_min_level,
+              &starfinder_LogForwarderSection::min_level)),
     // The forwarder queue holds 64 lines, so sending more per pass than that is meaningless.
-    Param{.name = "log_forwarder.lines_per_step",
-          .min = uint32_t{1},
-          .max = uint32_t{64},
-          .applies = Applies::AT_BOOT,
-          .value = [](auto& c, std::size_t /*axis*/) -> auto&
-          { return c.logForwarder.linesPerStep; },
-          .wire = [](auto& w, std::size_t /*axis*/)
-          { return std::tie(w.log_forwarder.has_lines_per_step, w.log_forwarder.lines_per_step); }},
-};
-// cppcheck-suppress-end constParameterReference
+    row("log_forwarder.lines_per_step", uint32_t{1}, uint32_t{64}, Applies::AT_BOOT,
+        ofConfig(&Config_t::logForwarder, &LogForwarderConfig_t::linesPerStep),
+        field(&starfinder_Config::log_forwarder,
+              &starfinder_LogForwarderSection::has_lines_per_step,
+              &starfinder_LogForwarderSection::lines_per_step))};
 
 /// Call `visit(param, axis, prefix)` for every row, per-axis rows once per axis, in the wire
 /// message's field order, until it returns true.
