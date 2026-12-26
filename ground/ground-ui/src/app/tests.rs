@@ -122,7 +122,7 @@ fn arrow_key_press_and_release_on_motion_page() {
 
 #[test]
 fn step_mode_click_sends_step() {
-    let mut harness = motion_harness(Snapshot::default());
+    let mut harness = motion_harness(connected(None));
     harness.get_by_label("Step").click();
     harness.run();
     harness.get_by_label("az +").click();
@@ -185,14 +185,19 @@ fn plots_draw_series_with_gaps() {
     harness.run();
 }
 
-/// The header and the Motion page in one frame, as the window draws them.
+/// The header and the Motion page in one frame, as the window draws them. The header shows no
+/// connection: the test fonts have no "●".
 fn window_harness(snapshot: Snapshot) -> Harness<'static, Collected<(HeaderState, MotionState)>> {
+    let header_snapshot = Snapshot {
+        connection: ConnectionView::Disconnected,
+        ..snapshot.clone()
+    };
     Harness::builder()
         .with_size([1200.0, 900.0])
         .build_ui_state(
             move |ui, collected: &mut Collected<(HeaderState, MotionState)>| {
                 let (header_state, motion_state) = &mut collected.state;
-                let mut intents = header::show(ui, &snapshot, header_state);
+                let mut intents = header::show(ui, &header_snapshot, header_state);
                 intents.extend(motion::show(ui, &snapshot, motion_state));
                 collected.intents.extend(intents);
             },
@@ -202,7 +207,7 @@ fn window_harness(snapshot: Snapshot) -> Harness<'static, Collected<(HeaderState
 
 #[test]
 fn space_stops_without_pressing_the_focused_button() {
-    let mut harness = window_harness(Snapshot::default());
+    let mut harness = window_harness(connected(None));
     harness.run();
     harness.get_by_label("Go").focus();
     harness.run();
@@ -252,14 +257,14 @@ fn disabled<S>(harness: &Harness<'_, Collected<S>>, label: &str) -> bool {
 
 #[test]
 fn moves_are_greyed_while_a_stop_is_unconfirmed() {
-    let mut harness = motion_harness(Snapshot::default());
+    let mut harness = motion_harness(connected(None));
     harness.run();
     assert!(!disabled(&harness, "Go"));
     assert!(!disabled(&harness, "Start sweep"));
 
     let snapshot = Snapshot {
         stop_unconfirmed: Some("rejected: Busy".into()),
-        ..Snapshot::default()
+        ..connected(None)
     };
     let mut harness = motion_harness(snapshot);
     harness.run();
@@ -281,9 +286,41 @@ fn moves_are_greyed_while_a_stop_is_unconfirmed() {
 }
 
 #[test]
+fn moves_are_greyed_without_a_link() {
+    let reconnecting = Snapshot {
+        connection: ConnectionView::Reconnecting {
+            since: std::time::SystemTime::now(),
+            attempts: 1,
+        },
+        ..Snapshot::default()
+    };
+    for (snapshot, why) in [
+        (Snapshot::default(), "not connected"),
+        (
+            reconnecting,
+            "reconnecting — try again when the link is back",
+        ),
+    ] {
+        let mut harness = motion_harness(snapshot);
+        harness.run();
+        for label in ["Go", "Start sweep", "az +"] {
+            assert!(disabled(&harness, label), "{label}, {why}");
+        }
+        // The Focus panel may say the same.
+        let shown = harness.query_all_by_label(why).count();
+        harness.get_by_label("Go").hover();
+        harness.run();
+        assert_eq!(harness.query_all_by_label(why).count(), shown + 1, "{why}");
+        harness.get_by_label("Step").click();
+        harness.run();
+        assert!(disabled(&harness, "az +"), "{why}");
+    }
+}
+
+#[test]
 fn moves_are_greyed_while_orient_runs() {
     use ground_core::pointing::OrientPhase;
-    let mut snapshot = Snapshot::default();
+    let mut snapshot = connected(None);
     snapshot.pointing.orientation =
         OrientationView::Orienting(OrientPhase::Spinning { turned_deg: 90.0 });
     let mut harness = motion_harness(snapshot);
@@ -293,7 +330,11 @@ fn moves_are_greyed_while_orient_runs() {
     assert!(disabled(&harness, "az +"));
     harness.get_by_label("Go").hover();
     harness.run();
-    assert!(harness.query_by_label("Orient is running").is_some());
+    assert!(
+        harness
+            .query_by_label("Orient is running — Stop it first")
+            .is_some()
+    );
     harness.get_by_label("Step").click();
     harness.run();
     assert!(disabled(&harness, "az +"));
@@ -312,7 +353,7 @@ fn moves_are_greyed_while_orient_runs() {
 #[test]
 fn go_to_azimuth_is_wrapped() {
     for (entered, sent) in [(370.0, 10.0), (-30.0, 330.0), (360.0, 0.0)] {
-        let mut harness = motion_harness(Snapshot::default());
+        let mut harness = motion_harness(connected(None));
         harness.state_mut().state.goto_az = entered;
         harness.run();
         harness.get_by_label("Go").click();
@@ -583,7 +624,7 @@ fn presses(intents: &[Intent]) -> usize {
 
 #[test]
 fn mouse_held_jog_is_not_pressed_again_after_focus_loss() {
-    let mut harness = motion_harness(Snapshot::default());
+    let mut harness = motion_harness(connected(None));
     harness.run();
     pointer_button(&harness, "az +", true);
     harness.run();
@@ -608,7 +649,7 @@ fn mouse_held_jog_is_not_pressed_again_after_focus_loss() {
 
 #[test]
 fn mouse_held_jog_is_ignored_while_the_window_is_unfocused() {
-    let mut harness = motion_harness(Snapshot::default());
+    let mut harness = motion_harness(connected(None));
     harness.run();
     harness
         .input_mut()
@@ -1309,7 +1350,11 @@ fn reconnecting_greys_orient_and_says_why() {
     );
     harness.get_by_label("Orient").hover();
     harness.run();
-    assert!(harness.query_by_label("reconnecting").is_some());
+    assert!(
+        harness
+            .query_by_label("reconnecting — try again when the link is back")
+            .is_some()
+    );
 }
 
 fn config_snapshot(staged: &[(&'static str, Value)]) -> Snapshot {

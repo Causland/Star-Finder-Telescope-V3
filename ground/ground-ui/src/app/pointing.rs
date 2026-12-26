@@ -3,8 +3,7 @@
 //!
 //! A button the controller would refuse is greyed, and its hover says why.
 
-use super::track_running;
-use crate::controller::{ConnectionView, Intent, OrientationView, Snapshot, TargetRow};
+use crate::controller::{Intent, Motion, OrientationView, Snapshot, TargetRow};
 use eframe::egui::{self, Color32, RichText};
 use ground_core::pointing::OrientPhase;
 use ground_core::tracker::TrackPhase;
@@ -225,30 +224,10 @@ fn button(ui: &mut egui::Ui, text: &str, blocked: Option<String>, hover: &str) -
     response.clicked()
 }
 
-/// Why nothing that moves the mount, or changes the path it follows, may be sent now, if
-/// so: not connected or reconnecting, a jog held, a stop unconfirmed, or Orient running.
-fn command_blocked(snapshot: &Snapshot) -> Option<String> {
-    let reason = if matches!(snapshot.connection, ConnectionView::Reconnecting { .. }) {
-        "reconnecting"
-    } else if !matches!(snapshot.connection, ConnectionView::Connected { .. }) {
-        "not connected"
-    } else if !snapshot.jog.held.is_empty() {
-        "release the jog first"
-    } else if snapshot.stop_unconfirmed.is_some() {
-        "stop not confirmed yet"
-    } else if matches!(snapshot.pointing.orientation, OrientationView::Orienting(_)) {
-        "Orient is running"
-    } else {
-        return None;
-    };
-    Some(reason.into())
-}
-
-/// Why nothing that moves the mount may start now, if so: `command_blocked`, or a track
-/// running.
-fn move_blocked(snapshot: &Snapshot) -> Option<String> {
-    command_blocked(snapshot)
-        .or_else(|| track_running(snapshot).then(|| "a track is running — Stop it first".into()))
+/// Why `command` may not be sent now, if so.
+fn blocked(snapshot: &Snapshot, command: Motion) -> Option<String> {
+    let refusal = snapshot.interlocks().refusal(command);
+    refusal.map(|refusal| refusal.text().into())
 }
 
 /// "no GPS fix" when the latest telemetry has no fix (or there is none): Orient and Go need
@@ -259,11 +238,11 @@ fn no_fix(snapshot: &Snapshot) -> Option<String> {
 }
 
 pub(super) fn orient_blocked(snapshot: &Snapshot) -> Option<String> {
-    move_blocked(snapshot).or_else(|| no_fix(snapshot))
+    blocked(snapshot, Motion::Start).or_else(|| no_fix(snapshot))
 }
 
 pub(super) fn go_blocked(snapshot: &Snapshot, row: &TargetRow) -> Option<String> {
-    move_blocked(snapshot).or_else(|| match &snapshot.pointing.orientation {
+    blocked(snapshot, Motion::Start).or_else(|| match &snapshot.pointing.orientation {
         OrientationView::Oriented { .. } if row.reachable => no_fix(snapshot),
         OrientationView::Oriented { .. } => Some("below the telescope's reach".into()),
         OrientationView::NotOriented {
@@ -274,7 +253,7 @@ pub(super) fn go_blocked(snapshot: &Snapshot, row: &TargetRow) -> Option<String>
 }
 
 pub(super) fn sync_blocked(snapshot: &Snapshot) -> Option<String> {
-    if let Some(reason) = command_blocked(snapshot) {
+    if let Some(reason) = blocked(snapshot, Motion::Move) {
         return Some(reason);
     }
     if snapshot.pointing.tracking.is_none() {

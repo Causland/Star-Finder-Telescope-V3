@@ -849,7 +849,7 @@ mod jog {
         what: &str,
     ) {
         controller.send(intent);
-        let refusal = format!("stop not confirmed yet — {what} refused");
+        let refusal = format!("{what}: stop not confirmed yet");
         let snapshot = wait_snapshot(controller, |s| logged_text(s, &refusal)).await;
         assert!(snapshot.stop_unconfirmed.is_some());
         for _ in 0..2 {
@@ -1927,7 +1927,7 @@ mod pointing {
         wait_snapshot(&controller, |s| s.stop_unconfirmed.is_some()).await;
         controller.send(Intent::Sync);
         let snapshot = wait_snapshot(&controller, |s| {
-            logged_text(s, "stop not confirmed yet — sync refused")
+            logged_text(s, "sync: stop not confirmed yet")
         })
         .await;
         assert_eq!(snapshot.pointing.sync, None);
@@ -2545,7 +2545,7 @@ mod reconnect {
                 })
                 .unwrap();
         }
-        let arrived = next_samples(&mut controller.samples).await;
+        let arrived = next_items(&mut controller.samples).await;
         controller.samples_arrived(arrived);
         assert_eq!(controller.counters.telemetry_lagged, 6);
         assert_eq!(controller.store.len(), 4);

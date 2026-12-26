@@ -14,7 +14,7 @@
 use super::connection::trajectory_abort;
 use super::jog::{JogCommand, Prelude, move_prelude, positive};
 use super::track::{rejected, tracker_for};
-use super::{ConnectionView, Controller, Dir, JogMode, LogKind};
+use super::{Controller, Dir, JogMode, LogKind, Motion};
 use ground_core::session::{Session, SessionError};
 use ground_core::tracker::{TrackError, Tracker};
 use starfinder_proto::{AzElAngle, AzElRate, ManualMove, manual_move, request, response};
@@ -173,7 +173,7 @@ impl Controller {
 
     /// Sends a manual move after whatever must happen before it: stopping this app's track,
     /// or aborting a trajectory it did not start. A move replaces a stop still being
-    /// retried (only a rate jog meets an unconfirmed one: `stop_pending_for` refuses the
+    /// retried (only a rate jog meets an unconfirmed one: the interlocks refuse the
     /// rest).
     fn send_move(&mut self, kind: MoveKind, r#move: Move) {
         let Some(session) = self.session.clone() else {
@@ -244,12 +244,10 @@ impl Controller {
                 rejected,
                 was_moving,
             } => {
-                let log_kind = if rejected {
-                    LogKind::Rejected
-                } else {
-                    LogKind::Warning
-                };
-                self.log(log_kind, format!("{what} not accepted: {error}"));
+                self.log(
+                    LogKind::failure(rejected),
+                    format!("{what} not accepted: {error}"),
+                );
                 // A newer command has replaced this one; its own result decides.
                 if !latest {
                     return;
@@ -279,23 +277,6 @@ impl Controller {
         }
     }
 
-    /// Whether a command that moves the mount may be sent now; says why not in the log.
-    /// Stop is not one of them: it waits for the link.
-    pub(super) fn connected_for(&mut self, what: &str) -> bool {
-        if self.session.is_none() {
-            self.log(LogKind::Warning, format!("{what}: not connected"));
-            return false;
-        }
-        if matches!(self.connection, ConnectionView::Reconnecting { .. }) {
-            self.log(
-                LogKind::Warning,
-                format!("{what}: reconnecting — try again when the link is back"),
-            );
-            return false;
-        }
-        true
-    }
-
     fn jog_command(&mut self, command: Option<JogCommand>) {
         match command {
             Some(JogCommand::Rate(az, el)) => self.send_move(MoveKind::Rate, Move::Rate(az, el)),
@@ -305,10 +286,7 @@ impl Controller {
     }
 
     pub(super) fn jog_pressed(&mut self, dir: Dir) {
-        if self.jog.view.mode == JogMode::Rate
-            && self.connected_for("jog")
-            && !self.orienting_for("jog")
-        {
+        if self.jog.view.mode == JogMode::Rate && self.allowed(Motion::Jog, "jog") {
             let command = self.jog.press(dir);
             self.jog_command(command);
         }
@@ -341,35 +319,8 @@ impl Controller {
         }
     }
 
-    /// A step or go-to while a rate jog is held is refused: if the telescope rejected it,
-    /// the rate would go on with nothing held to stop it.
-    pub(super) fn jog_held_for(&mut self, what: &str) -> bool {
-        let held = !self.jog.view.held.is_empty();
-        if held {
-            self.log(LogKind::Warning, format!("{what}: release the jog first"));
-        }
-        held
-    }
-
-    /// A step, go-to or track start is refused while a stop is still being retried: it
-    /// would replace the stop, and if the telescope rejected it nothing would stop a jog.
-    pub(super) fn stop_pending_for(&mut self, what: &str) -> bool {
-        let pending = self.stop_unconfirmed.is_some();
-        if pending {
-            self.log(
-                LogKind::Warning,
-                format!("stop not confirmed yet — {what} refused"),
-            );
-        }
-        pending
-    }
-
     pub(super) fn step(&mut self, dir: Dir) {
-        if !self.connected_for("step")
-            || self.jog_held_for("step")
-            || self.stop_pending_for("step")
-            || self.orienting_for("step")
-        {
+        if !self.allowed(Motion::Move, "step") {
             return;
         }
         match self.jog.step(dir, self.telemetry.as_ref()) {
@@ -383,11 +334,7 @@ impl Controller {
             self.log(LogKind::Warning, "go-to: not a number");
             return;
         }
-        if self.connected_for("go-to")
-            && !self.jog_held_for("go-to")
-            && !self.stop_pending_for("go-to")
-            && !self.orienting_for("go-to")
-        {
+        if self.allowed(Motion::Move, "go-to") {
             self.jog.go_to(az_deg, el_deg);
             self.send_move(MoveKind::GoTo, Move::GoTo(az_deg, el_deg));
         }

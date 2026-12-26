@@ -5,7 +5,8 @@ use super::track::{rejected, take};
 use super::{Arrived, ConnectResult, ConnectionView, Controller, Counters, LogKind};
 use crate::sim::{SimProcess, find_binary};
 use ground_core::session::{
-    LinkState, Reconnect, Session, SessionConfig, SessionError, SessionState, UdpBind,
+    LinkState, ReceivedTelemetry, Reconnect, Session, SessionConfig, SessionError, SessionState,
+    UdpBind,
 };
 use ground_core::tracker::{TrackError, Tracker};
 use starfinder_proto::{Mode, RejectReason, TrajectoryAbort, request, response};
@@ -415,7 +416,7 @@ impl Controller {
     }
 
     /// Takes in the telemetry samples the session accepted, in order.
-    pub(super) fn samples_arrived(&mut self, arrived: Arrived) {
+    pub(super) fn samples_arrived(&mut self, arrived: Arrived<ReceivedTelemetry>) {
         self.counters.telemetry_lagged += arrived.lagged;
         if arrived.closed {
             // The session ended; its link state says how.
@@ -427,10 +428,10 @@ impl Controller {
                 format!("telemetry history missed {} samples", arrived.lagged),
             );
         }
-        if arrived.samples.is_empty() {
+        if arrived.items.is_empty() {
             return;
         }
-        for received in arrived.samples {
+        for received in arrived.items {
             let sample = received.message;
             self.store.push(sample.clone());
             self.jog.telemetry(&sample);
@@ -533,12 +534,10 @@ impl Controller {
             StopEvent::Sending(kind) => self.log(LogKind::Command, format!("stop: {kind}")),
             StopEvent::Failed { error, rejected } => {
                 if self.stop_unconfirmed.as_ref() != Some(&error) {
-                    let kind = if rejected {
-                        LogKind::Rejected
-                    } else {
-                        LogKind::Warning
-                    };
-                    self.log(kind, format!("stop not confirmed, retrying: {error}"));
+                    self.log(
+                        LogKind::failure(rejected),
+                        format!("stop not confirmed, retrying: {error}"),
+                    );
                     self.stop_unconfirmed = Some(error);
                 }
             }

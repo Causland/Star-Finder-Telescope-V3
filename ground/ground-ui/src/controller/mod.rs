@@ -7,6 +7,7 @@ mod config;
 mod connection;
 mod firmware;
 mod focus;
+mod interlock;
 mod jog;
 mod logs;
 mod motion;
@@ -25,9 +26,9 @@ use self::firmware::{FirmwareState, next_progress};
 pub use self::firmware::{FirmwareView, ImageSummary};
 pub use self::focus::{FocusDir, FocusView, StepSize};
 use self::focus::{FocusEvent, FocusState};
+pub use self::interlock::{Interlocks, Motion, Refusal};
 use self::jog::Jog;
 pub use self::jog::JogView;
-use self::logs::next_logs;
 #[cfg(all(test, not(any(windows, target_os = "macos"))))]
 use self::logs::unix_data_dir;
 pub use self::logs::{LogView, TelescopeLevel, config_dir, data_dir, log_dir, log_file_line};
@@ -299,6 +300,17 @@ pub enum LogKind {
     },
 }
 
+impl LogKind {
+    /// For a command that failed: whether the telescope refused it.
+    fn failure(rejected: bool) -> LogKind {
+        if rejected {
+            LogKind::Rejected
+        } else {
+            LogKind::Warning
+        }
+    }
+}
+
 type Repaint = Arc<dyn Fn() + Send + Sync>;
 
 /// How often the target table is refreshed (and emptied without a session or a fix).
@@ -398,7 +410,7 @@ struct Controller {
     /// Tags motion events; bumped by every new motion task, so an event of an earlier one
     /// is told apart.
     motion_generation: u64,
-    events: mpsc::UnboundedSender<(u64, MotionEvent)>,
+    events: MotionEvents,
     events_rx: mpsc::UnboundedReceiver<(u64, MotionEvent)>,
     stop_unconfirmed: Option<String>,
     /// A manual move of this app may be in effect: set when one is sent, cleared when a
@@ -550,10 +562,10 @@ impl Controller {
                 changed = changed(&mut self.session_state), if self.session_state.is_some() => {
                     self.session_changed(changed);
                 }
-                arrived = next_samples(&mut self.samples), if self.samples.is_some() => {
+                arrived = next_items(&mut self.samples), if self.samples.is_some() => {
                     self.samples_arrived(arrived);
                 }
-                arrived = next_logs(&mut self.logs), if self.logs.is_some() => {
+                arrived = next_items(&mut self.logs), if self.logs.is_some() => {
                     self.logs_arrived(arrived);
                 }
                 Some((generation, event)) = self.events_rx.recv() => match event {
@@ -708,6 +720,40 @@ impl Drop for Controller {
     }
 }
 
+/// Where motion tasks report, each event tagged with the task's generation.
+type MotionEvents = mpsc::UnboundedSender<(u64, MotionEvent)>;
+
+/// Reports how a motion task finished; sends `cancelled` instead when dropped before that,
+/// also if the task was never polled.
+struct FinishGuard {
+    generation: u64,
+    events: MotionEvents,
+    cancelled: Option<MotionEvent>,
+}
+
+impl FinishGuard {
+    fn new(generation: u64, events: MotionEvents, cancelled: impl Into<MotionEvent>) -> Self {
+        FinishGuard {
+            generation,
+            events,
+            cancelled: Some(cancelled.into()),
+        }
+    }
+
+    fn finish(mut self, event: impl Into<MotionEvent>) {
+        self.cancelled = None;
+        let _ = self.events.send((self.generation, event.into()));
+    }
+}
+
+impl Drop for FinishGuard {
+    fn drop(&mut self) {
+        if let Some(cancelled) = self.cancelled.take() {
+            let _ = self.events.send((self.generation, cancelled));
+        }
+    }
+}
+
 /// Progress of a motion task.
 #[derive(Debug)]
 enum MotionEvent {
@@ -749,33 +795,29 @@ async fn changed(state: &mut Option<watch::Receiver<SessionState>>) -> bool {
     }
 }
 
-/// Samples taken off the broadcast in one go.
-struct Arrived {
-    samples: Vec<ReceivedTelemetry>,
-    /// Samples missed because the controller fell behind.
+/// What was taken off a broadcast of the session in one go.
+struct Arrived<T> {
+    items: Vec<T>,
+    /// Items missed because the controller fell behind.
     lagged: u64,
     /// The broadcast has ended with the session.
     closed: bool,
 }
 
-/// Waits for a telemetry sample, then takes all that are there. Only polled while there is
-/// a session.
-async fn next_samples(samples: &mut Option<broadcast::Receiver<ReceivedTelemetry>>) -> Arrived {
+/// Waits for an item, then takes all that are there. Only polled while there is a session.
+async fn next_items<T: Clone>(receiver: &mut Option<broadcast::Receiver<T>>) -> Arrived<T> {
     use broadcast::error::{RecvError, TryRecvError};
     let mut arrived = Arrived {
-        samples: Vec::new(),
+        items: Vec::new(),
         lagged: 0,
         closed: false,
     };
-    let Some(receiver) = samples else {
+    let Some(receiver) = receiver else {
         return std::future::pending().await;
     };
-    loop {
+    while arrived.items.is_empty() {
         match receiver.recv().await {
-            Ok(sample) => {
-                arrived.samples.push(sample);
-                break;
-            }
+            Ok(item) => arrived.items.push(item),
             Err(RecvError::Lagged(missed)) => arrived.lagged += missed,
             Err(RecvError::Closed) => {
                 arrived.closed = true;
@@ -785,7 +827,7 @@ async fn next_samples(samples: &mut Option<broadcast::Receiver<ReceivedTelemetry
     }
     loop {
         match receiver.try_recv() {
-            Ok(sample) => arrived.samples.push(sample),
+            Ok(item) => arrived.items.push(item),
             Err(TryRecvError::Lagged(missed)) => arrived.lagged += missed,
             Err(TryRecvError::Empty) => break,
             Err(TryRecvError::Closed) => {

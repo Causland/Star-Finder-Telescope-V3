@@ -7,7 +7,7 @@
 
 use super::{live, plots, track_grid, track_running, value};
 use crate::controller::{
-    ConnectionView, Dir, FocusDir, Intent, JogMode, JogView, OrientationView, Snapshot, StepSize,
+    ConnectionView, Dir, FocusDir, Intent, JogMode, JogView, Motion, Refusal, Snapshot, StepSize,
 };
 use eframe::egui::{self, RichText};
 use ground_core::focus::FocusLimit;
@@ -82,38 +82,30 @@ const STEP_PRESETS: [f64; 4] = [0.1, 1.0, 5.0, 10.0];
 
 pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut MotionState) -> Vec<Intent> {
     let mut intents = Vec::new();
-    // Step, go-to and sweep are refused by the controller while a rate jog is held, a
-    // stop is not confirmed yet (STOP NOT CONFIRMED) or Orient runs; a rate jog while
-    // Orient runs.
-    let jog_held = !snapshot.jog.held.is_empty() || state.holding();
-    let orienting = matches!(snapshot.pointing.orientation, OrientationView::Orienting(_))
-        .then_some("Orient is running");
-    let moves = if jog_held {
-        Some("release the jog first")
-    } else if snapshot.stop_unconfirmed.is_some() {
-        Some("stop not confirmed yet")
-    } else {
-        orienting
+    let mut interlocks = snapshot.interlocks();
+    interlocks.jog_held |= state.holding();
+    let blocked = Blocked {
+        jog: interlocks.refusal(Motion::Jog).map(Refusal::text),
+        moves: interlocks.refusal(Motion::Move).map(Refusal::text),
+        start: interlocks.refusal(Motion::Start).map(Refusal::text),
+        nudge: !track_running(snapshot) || interlocks.jog_held,
     };
-    let moves_blocked = moves.is_some();
+    // A button held while it is greyed (the link dropped, say) must be pressed again: the jog
+    // does not start by itself once the reason has passed.
+    state.buttons_latched |= blocked.jog.is_some();
     if state.buttons_latched && !ui.input(|i| i.pointer.any_down()) {
         state.buttons_latched = false;
     }
     // A held mouse button does not jog while the window is unfocused or latched.
     let buttons_live = !state.buttons_latched && ui.input(|i| i.viewport().focused) != Some(false);
-    arrow_keys(ui, state, moves_blocked, &mut intents);
+    arrow_keys(ui, state, blocked.moves.is_some(), &mut intents);
 
     egui::Panel::left("motion-controls")
         .resizable(false)
         .exact_size(330.0)
         .show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
-                let held = Held {
-                    jog: jog_held,
-                    moves,
-                    orienting,
-                };
-                controls(ui, snapshot, state, held, buttons_live, &mut intents);
+                controls(ui, snapshot, state, blocked, buttons_live, &mut intents);
             });
         });
     egui::CentralPanel::default().show(ui, |ui| {
@@ -164,16 +156,16 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut MotionState) -> 
     intents
 }
 
-/// What keeps controls greyed out.
+/// Why controls are greyed out, if they are.
 #[derive(Clone, Copy)]
-struct Held {
-    /// A rate jog is held: no nudge.
-    jog: bool,
-    /// Why no step, go-to or sweep, if so: a rate jog held, a stop not confirmed or Orient
-    /// running.
+struct Blocked {
+    /// The rate jog buttons.
+    jog: Option<&'static str>,
+    /// Step and go-to.
     moves: Option<&'static str>,
-    /// Orient is running: no rate jog either.
-    orienting: Option<&'static str>,
+    /// The sweep.
+    start: Option<&'static str>,
+    nudge: bool,
 }
 
 /// A button, greyed with `blocked` as its hover when that is set.
@@ -268,7 +260,7 @@ fn controls(
     ui: &mut egui::Ui,
     snapshot: &Snapshot,
     state: &mut MotionState,
-    held: Held,
+    blocked: Blocked,
     buttons_live: bool,
     intents: &mut Vec<Intent>,
 ) {
@@ -305,7 +297,7 @@ fn controls(
             for row in cells {
                 for cell in row {
                     match cell {
-                        Some(dir) => jog_button(ui, dir, state, held, buttons_live, intents),
+                        Some(dir) => jog_button(ui, dir, state, blocked, buttons_live, intents),
                         None => {
                             ui.label("");
                         }
@@ -379,7 +371,7 @@ fn controls(
                 .speed(0.1)
                 .suffix(" °"),
         );
-        if button(ui, egui::Button::new("Go"), held.moves).clicked() {
+        if button(ui, egui::Button::new("Go"), blocked.moves).clicked() {
             intents.push(Intent::GoTo {
                 az_deg: wrap_az(state.goto_az),
                 el_deg: state.goto_el,
@@ -417,7 +409,7 @@ fn controls(
         );
         ui.checkbox(&mut state.sweep_until_stopped, "until stopped");
     });
-    if button(ui, egui::Button::new("Start sweep"), held.moves).clicked() {
+    if button(ui, egui::Button::new("Start sweep"), blocked.start).clicked() {
         intents.push(Intent::TrackSweep {
             az_rate_dps: state.sweep_az_dps,
             el_rate_dps: state.sweep_el_dps,
@@ -429,7 +421,6 @@ fn controls(
     ui.separator();
     ui.heading("Nudge");
     ui.label(RichText::new("offset the running track's path").weak());
-    let can_nudge = track_running(snapshot) && !held.jog;
     ui.horizontal(|ui| {
         ui.add(
             egui::DragValue::new(&mut state.nudge_deg)
@@ -445,7 +436,7 @@ fn controls(
             ("Δel +", 0.0, nudge),
         ] {
             if ui
-                .add_enabled(can_nudge, egui::Button::new(label))
+                .add_enabled(!blocked.nudge, egui::Button::new(label))
                 .clicked()
             {
                 intents.push(Intent::Nudge {
@@ -521,13 +512,12 @@ fn focus(ui: &mut egui::Ui, snapshot: &Snapshot, intents: &mut Vec<Intent>) {
     ui.label(RichText::new("keys: [ ]  (Shift: coarse)").weak());
 }
 
-/// One arrow button: held in Rate mode (not while Orient runs), clicked in Step mode (not
-/// while `held.moves`).
+/// One arrow button: held in Rate mode, clicked in Step mode.
 fn jog_button(
     ui: &mut egui::Ui,
     dir: Dir,
     state: &mut MotionState,
-    held: Held,
+    blocked: Blocked,
     buttons_live: bool,
     intents: &mut Vec<Intent>,
 ) {
@@ -536,13 +526,13 @@ fn jog_button(
         .selected(state.sent.contains(&dir));
     match state.mode {
         JogMode::Rate => {
-            let response = self::button(ui, button, held.orienting);
+            let response = self::button(ui, button, blocked.jog);
             if buttons_live && response.is_pointer_button_down_on() {
                 state.buttons.push(dir);
             }
         }
         JogMode::Step => {
-            if self::button(ui, button, held.moves).clicked() {
+            if self::button(ui, button, blocked.moves).clicked() {
                 intents.push(Intent::Step(dir));
             }
         }

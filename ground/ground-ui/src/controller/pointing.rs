@@ -10,8 +10,8 @@
 //! telescope reboot (not a reconnect) or a turn count lost on either axis (`epoch`) discards it and the sync,
 //! and stops a track that follows a target.
 
-use super::track::{EventPath, Followed, Loan, Offset, maybe_applied, rejected, take};
-use super::{Controller, LogKind, MotionEvent};
+use super::track::{Followed, Replaced, rejected, replace_followed};
+use super::{Controller, FinishGuard, LogKind, Motion, MotionEvent};
 use ephemeris::{Body, Ephemeris, Meeus, Observer, Target};
 use ground_core::pointing::{
     AxisOffset, ELEVATION_MARGIN_DEG, FIRMWARE_DEFAULT_LIMITS, OrientPhase, Oriented, PLAN_WINDOW,
@@ -198,16 +198,13 @@ pub(super) enum PointingEvent {
         id: u64,
         reason: String,
     },
-    /// Track `id` follows `path` (with `sync`, and the nudges as before or reset) from about
-    /// telescope time `at_us`. `uncertain` as for a nudge. `seq` is the pointing's
-    /// `sync_seq` when the replacement was asked for.
+    /// Track `id` follows its target with `sync`, and the nudges as before or reset. `seq` is
+    /// the pointing's `sync_seq` when the replacement was asked for.
     Rebased {
         id: u64,
         seq: u64,
         sync: Option<AxisOffset>,
-        path: EventPath,
-        at_us: Option<u64>,
-        uncertain: Option<String>,
+        replaced: Replaced,
     },
     RebaseFailed {
         seq: u64,
@@ -220,32 +217,6 @@ pub(super) enum PointingEvent {
 impl From<PointingEvent> for MotionEvent {
     fn from(event: PointingEvent) -> Self {
         MotionEvent::Pointing(event)
-    }
-}
-
-type Events = tokio::sync::mpsc::UnboundedSender<(u64, MotionEvent)>;
-
-/// Sends `OrientCancelled` when dropped before Orient finished, also if never polled.
-struct OrientGuard {
-    id: u64,
-    generation: u64,
-    events: Events,
-    finished: bool,
-}
-
-impl OrientGuard {
-    fn send(mut self, event: PointingEvent) {
-        self.finished = true;
-        let _ = self.events.send((self.generation, event.into()));
-    }
-}
-
-impl Drop for OrientGuard {
-    fn drop(&mut self) {
-        if !self.finished {
-            let event = PointingEvent::OrientCancelled { id: self.id };
-            let _ = self.events.send((self.generation, event.into()));
-        }
     }
 }
 
@@ -291,18 +262,6 @@ impl Controller {
     /// The target this app's track follows.
     pub(super) fn tracking_target(&self) -> Option<Target> {
         self.track.as_ref().and_then(|track| track.target)
-    }
-
-    /// Moves are refused while Orient runs: Orient's own spin must not be replaced.
-    pub(super) fn orienting_for(&mut self, what: &str) -> bool {
-        let orienting = self.pointing.orienting.is_some();
-        if orienting {
-            self.log(
-                LogKind::Warning,
-                format!("{what}: Orient is running — Stop it first"),
-            );
-        }
-        orienting
     }
 
     /// Whether Orient runs.
@@ -426,18 +385,7 @@ impl Controller {
     /// when the focus stop fails.
     pub(super) fn orient(&mut self) {
         let what = "orient";
-        if !self.connected_for(what) || self.jog_held_for(what) || self.stop_pending_for(what) {
-            return;
-        }
-        if self.pointing.orienting.is_some() {
-            self.log(LogKind::Warning, "orient: already running");
-            return;
-        }
-        if self.track.is_some() {
-            self.log(
-                LogKind::Warning,
-                "orient: a track is running — Stop it first",
-            );
+        if !self.allowed(Motion::Start, what) {
             return;
         }
         if self.telemetry.as_ref().and_then(|t| t.gps).is_none() {
@@ -463,12 +411,11 @@ impl Controller {
         let events = self.events.clone();
         let focus_stop = self.focus_stop_wanted(false);
         self.spawn_motion(false, move |generation| {
-            let guard = OrientGuard {
-                id,
+            let guard = FinishGuard::new(
                 generation,
-                events: events.clone(),
-                finished: false,
-            };
+                events.clone(),
+                PointingEvent::OrientCancelled { id },
+            );
             async move {
                 let progress = move |phase| {
                     let event = PointingEvent::OrientPhase { id, phase };
@@ -477,7 +424,7 @@ impl Controller {
                 if let Some(focus_stop) = focus_stop
                     && let Err(reason) = focus_stop.once().await
                 {
-                    guard.send(PointingEvent::OrientRefused { id, reason });
+                    guard.finish(PointingEvent::OrientRefused { id, reason });
                     return;
                 }
                 let result = async {
@@ -486,7 +433,7 @@ impl Controller {
                     Ok::<_, PointingError>((Box::new(oriented), limits))
                 }
                 .await;
-                guard.send(PointingEvent::Oriented { id, result });
+                guard.finish(PointingEvent::Oriented { id, result });
             }
         });
     }
@@ -497,18 +444,7 @@ impl Controller {
     /// within `MIN_TIME_UP`. The path ends when it does.
     pub(super) fn go_to_target(&mut self, target: Target) {
         let what = format!("go to {}", target.name());
-        if !self.connected_for(&what)
-            || self.jog_held_for(&what)
-            || self.stop_pending_for(&what)
-            || self.orienting_for(&what)
-        {
-            return;
-        }
-        if self.track.is_some() {
-            self.log(
-                LogKind::Warning,
-                format!("{what}: a track is running — Stop it first"),
-            );
+        if !self.allowed(Motion::Start, &what) {
             return;
         }
         let Some(oriented) = self.pointing.oriented.as_ref() else {
@@ -596,8 +532,7 @@ impl Controller {
     /// one; the nudges are in the measured angles, so they start again from zero. Refused
     /// when not connected, while a jog is held or a stop is unconfirmed.
     pub(super) fn sync(&mut self) {
-        if !self.connected_for("sync") || self.jog_held_for("sync") || self.stop_pending_for("sync")
-        {
+        if !self.allowed(Motion::Move, "sync") {
             return;
         }
         let Some((id, followed, target)) = self.running_sky_track("sync") else {
@@ -749,49 +684,29 @@ impl Controller {
         let events = self.events.clone();
         let seq = self.pointing.sync_seq;
         self.spawn_motion(false, move |generation| async move {
-            let loan = Loan {
-                tracker: take(&slot),
-                slot,
-            };
-            // No tracker: the track is ending; its end shows in its status.
-            let Some(tracker) = &loan.tracker else {
-                return;
-            };
-            let offset = if reset_nudges {
-                AxisTarget {
-                    az_deg: 0.0,
-                    el_deg: 0.0,
-                }
-            } else {
-                followed.lock().unwrap().offset
-            };
-            let base: Arc<dyn Path> = Arc::new(sky.clone());
-            let path: Arc<dyn Path> = Arc::new(Offset(base.clone(), offset));
-            let result = tracker.replace_path(path.clone()).await;
-            let event = match result {
-                Ok(()) => Ok(None),
-                Err(error) if maybe_applied(&error) => Ok(Some(error.to_string())),
-                Err(error) => Err(error),
-            };
-            let event = match event {
-                Ok(uncertain) => {
-                    let sync = sky.sync();
-                    *followed.lock().unwrap() = Followed {
-                        base,
-                        sky: Some(sky),
-                        offset,
-                    };
-                    let estimate = session.state().borrow().time_sync;
-                    PointingEvent::Rebased {
-                        id,
-                        seq,
-                        sync: (sync != AxisOffset::default()).then_some(sync),
-                        path: EventPath(path),
-                        at_us: estimate.map(|e| e.to_telescope_us(SystemTime::now())),
-                        uncertain,
+            let sync = sky.sync();
+            let result = replace_followed(&session, slot, &followed, |followed| Followed {
+                base: Arc::new(sky.clone()),
+                sky: Some(sky),
+                offset: if reset_nudges {
+                    AxisTarget {
+                        az_deg: 0.0,
+                        el_deg: 0.0,
                     }
-                }
-                Err(error) => PointingEvent::RebaseFailed {
+                } else {
+                    followed.offset
+                },
+            })
+            .await;
+            let event = match result {
+                None => return,
+                Some(Ok(replaced)) => PointingEvent::Rebased {
+                    id,
+                    seq,
+                    sync: (sync != AxisOffset::default()).then_some(sync),
+                    replaced,
+                },
+                Some(Err(error)) => PointingEvent::RebaseFailed {
                     seq,
                     what,
                     rejected: rejected(&error),
@@ -856,9 +771,7 @@ impl Controller {
                 id,
                 seq,
                 sync,
-                path,
-                at_us,
-                uncertain,
+                replaced,
             } => {
                 if self.pointing.sync_in_flight == Some(seq) {
                     self.pointing.sync_in_flight = None;
@@ -870,7 +783,7 @@ impl Controller {
                     ),
                     None => "no sync".into(),
                 };
-                match uncertain {
+                match &replaced.uncertain {
                     None => self.log(LogKind::Info, format!("following with {text}")),
                     Some(error) => self.log(
                         LogKind::Warning,
@@ -881,7 +794,7 @@ impl Controller {
                 if seq == self.pointing.sync_seq && self.pointing.oriented.is_some() {
                     self.pointing.sync = sync;
                 }
-                self.path_replaced(id, path.0, at_us);
+                self.path_replaced(id, replaced);
             }
             PointingEvent::RebaseFailed {
                 seq,
@@ -892,12 +805,10 @@ impl Controller {
                 if self.pointing.sync_in_flight == Some(seq) {
                     self.pointing.sync_in_flight = None;
                 }
-                let kind = if rejected {
-                    LogKind::Rejected
-                } else {
-                    LogKind::Warning
-                };
-                self.log(kind, format!("{what} not accepted: {error}"));
+                self.log(
+                    LogKind::failure(rejected),
+                    format!("{what} not accepted: {error}"),
+                );
             }
         }
     }

@@ -1,14 +1,13 @@
 //! The log history: the app's own entries and the telescope's lines, the Log page's view of
 //! them, and saving them to a file.
 
-use super::{Controller, LogEntry, LogKind};
+use super::{Arrived, Controller, LogEntry, LogKind};
 use ground_core::session::ReceivedLogLine;
 use std::ffi::OsString;
 use std::ops::Deref;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::sync::broadcast;
 
 /// The level of a telescope log line, from the ESP-IDF prefix.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -195,58 +194,8 @@ pub(super) fn unix_data_dir(xdg: Option<OsString>, home: Option<OsString>) -> Op
     Some(data.join("starfinder"))
 }
 
-/// Telescope lines taken off the broadcast in one go.
-pub(super) struct ArrivedLogs {
-    pub lines: Vec<ReceivedLogLine>,
-    /// Lines missed because the controller fell behind.
-    pub lagged: u64,
-    /// The broadcast has ended with the session.
-    pub closed: bool,
-}
-
-/// Waits for a telescope line, then takes all that are there. Only polled while there is a
-/// session.
-pub(super) async fn next_logs(
-    logs: &mut Option<broadcast::Receiver<ReceivedLogLine>>,
-) -> ArrivedLogs {
-    use broadcast::error::{RecvError, TryRecvError};
-    let mut arrived = ArrivedLogs {
-        lines: Vec::new(),
-        lagged: 0,
-        closed: false,
-    };
-    let Some(receiver) = logs else {
-        return std::future::pending().await;
-    };
-    loop {
-        match receiver.recv().await {
-            Ok(line) => {
-                arrived.lines.push(line);
-                break;
-            }
-            Err(RecvError::Lagged(missed)) => arrived.lagged += missed,
-            Err(RecvError::Closed) => {
-                arrived.closed = true;
-                return arrived;
-            }
-        }
-    }
-    loop {
-        match receiver.try_recv() {
-            Ok(line) => arrived.lines.push(line),
-            Err(TryRecvError::Lagged(missed)) => arrived.lagged += missed,
-            Err(TryRecvError::Empty) => break,
-            Err(TryRecvError::Closed) => {
-                arrived.closed = true;
-                break;
-            }
-        }
-    }
-    arrived
-}
-
 impl Controller {
-    pub(super) fn logs_arrived(&mut self, arrived: ArrivedLogs) {
+    pub(super) fn logs_arrived(&mut self, arrived: Arrived<ReceivedLogLine>) {
         if arrived.closed {
             self.logs = None;
         }
@@ -256,7 +205,7 @@ impl Controller {
                 format!("log history missed {} telescope lines", arrived.lagged),
             );
         }
-        for line in arrived.lines {
+        for line in arrived.items {
             self.push_telescope(line);
         }
     }

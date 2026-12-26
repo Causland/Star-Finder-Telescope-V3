@@ -7,7 +7,7 @@
 
 use super::jog::Prelude;
 use super::series::{PathSegment, build_series, trim_segments};
-use super::{Controller, LogKind, MotionEvent};
+use super::{Controller, FinishGuard, LogKind, Motion};
 use ephemeris::Target;
 use ground_core::pointing::SkyPath;
 use ground_core::session::{Session, SessionError};
@@ -16,7 +16,7 @@ use ground_core::tracker::plan::TrackerConfig;
 use ground_core::tracker::{TrackEnd, TrackError, TrackPhase, Tracker, TrackerStatus};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 
 /// Where the running track's `Tracker` is kept; empty while a motion task has it.
 pub(super) type TrackerSlot = Arc<Mutex<Option<Tracker>>>;
@@ -59,6 +59,7 @@ impl Path for Offset {
 /// What the tracker follows: `base` plus `offset`. Changed only by the motion tasks once
 /// the tracker accepted the change; they run one after another, so each starts from what
 /// the ones before it left.
+#[derive(Clone)]
 pub(super) struct Followed {
     /// The path asked for, or the synced path that replaced it.
     pub base: Arc<dyn Path>,
@@ -70,7 +71,7 @@ pub(super) struct Followed {
 
 /// A path in an event; shown without its contents.
 #[derive(Clone)]
-pub(super) struct EventPath(pub Arc<dyn Path>);
+struct EventPath(Arc<dyn Path>);
 
 impl std::fmt::Debug for EventPath {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -138,16 +139,11 @@ pub(super) enum TrackEvent {
     },
     /// The start was cancelled (by a stop, or the session closing) before it finished.
     Cancelled { id: u64 },
-    /// The tracker follows `path` (the base plus `offset`) from about telescope time
-    /// `at_us` (when the splice was accepted; `None` without time sync). `uncertain` holds
-    /// the error of a splice that got no clear answer (a timeout, say): it may have been
-    /// applied, so it is taken as applied rather than silently undone.
+    /// The tracker follows the path with the nudges added up to `offset`.
     NudgeAccepted {
         id: u64,
-        path: EventPath,
         offset: AxisTarget,
-        at_us: Option<u64>,
-        uncertain: Option<String>,
+        replaced: Replaced,
     },
     /// The nudge by (`daz_deg`, `del_deg`) was not taken: the offset stays as it was.
     NudgeFailed {
@@ -165,41 +161,15 @@ pub(super) fn rejected(error: &TrackError) -> bool {
 
 /// The request may have reached the telescope and been carried out: a session error that
 /// is not an explicit rejection (a timeout, a garbled answer, the link closing).
-pub(super) fn maybe_applied(error: &TrackError) -> bool {
+fn maybe_applied(error: &TrackError) -> bool {
     matches!(error, TrackError::Session(error) if !matches!(error, SessionError::Rejected { .. }))
-}
-
-type Events = mpsc::UnboundedSender<(u64, MotionEvent)>;
-
-/// Sends `Cancelled` when dropped before the start finished, also if never polled.
-struct StartGuard {
-    id: u64,
-    generation: u64,
-    events: Events,
-    finished: bool,
-}
-
-impl StartGuard {
-    fn send(mut self, event: TrackEvent) {
-        self.finished = true;
-        let _ = self.events.send((self.generation, event.into()));
-    }
-}
-
-impl Drop for StartGuard {
-    fn drop(&mut self) {
-        if !self.finished {
-            let event = TrackEvent::Cancelled { id: self.id };
-            let _ = self.events.send((self.generation, event.into()));
-        }
-    }
 }
 
 /// The tracker taken out of its slot for a while; put back when dropped, also when the
 /// task is cancelled, unless its track has ended or the slot has been filled meanwhile.
-pub(super) struct Loan {
-    pub slot: TrackerSlot,
-    pub tracker: Option<Tracker>,
+struct Loan {
+    slot: TrackerSlot,
+    tracker: Option<Tracker>,
 }
 
 impl Drop for Loan {
@@ -212,6 +182,48 @@ impl Drop for Loan {
             }
         }
     }
+}
+
+/// A change of the running path that the tracker took.
+#[derive(Debug)]
+pub(super) struct Replaced {
+    path: EventPath,
+    /// About when it took effect, in telescope time (when the splice was accepted); `None`
+    /// without time sync.
+    at_us: Option<u64>,
+    /// The error of a splice that got no clear answer (a timeout, say): it may have been
+    /// applied, so it is taken as applied rather than silently undone.
+    pub uncertain: Option<String>,
+}
+
+/// Has the running track follow what `change` makes of what it follows now; `followed` changes
+/// only if the tracker takes it. `None` without a tracker: the track is ending, and its end
+/// shows in its status.
+pub(super) async fn replace_followed(
+    session: &Session,
+    slot: TrackerSlot,
+    followed: &Mutex<Followed>,
+    change: impl FnOnce(&Followed) -> Followed,
+) -> Option<Result<Replaced, TrackError>> {
+    let loan = Loan {
+        tracker: take(&slot),
+        slot,
+    };
+    let tracker = loan.tracker.as_ref()?;
+    let next = change(&followed.lock().unwrap());
+    let path: Arc<dyn Path> = Arc::new(Offset(next.base.clone(), next.offset));
+    let uncertain = match tracker.replace_path(path.clone()).await {
+        Ok(()) => None,
+        Err(error) if maybe_applied(&error) => Some(error.to_string()),
+        Err(error) => return Some(Err(error)),
+    };
+    *followed.lock().unwrap() = next;
+    let estimate = session.state().borrow().time_sync;
+    Some(Ok(Replaced {
+        path: EventPath(path),
+        at_us: estimate.map(|e| e.to_telescope_us(SystemTime::now())),
+        uncertain,
+    }))
 }
 
 /// Starts the tracker on `path` and leaves it in `slot`.
@@ -252,15 +264,7 @@ impl Controller {
             self.log(LogKind::Warning, "track: not a number");
             return;
         }
-        if !self.connected_for("track")
-            || self.jog_held_for("track")
-            || self.stop_pending_for("track")
-            || self.orienting_for("track")
-        {
-            return;
-        }
-        if self.track.is_some() {
-            self.log(LogKind::Warning, "track: a track is already running");
+        if !self.allowed(Motion::Start, "track") {
             return;
         }
         let measured = self.telemetry.as_ref().and_then(|telemetry| {
@@ -340,15 +344,10 @@ impl Controller {
         let events = self.events.clone();
         self.spawn_motion(false, move |generation| {
             // Made before the task is polled, so a start cancelled before it ran is told.
-            let guard = StartGuard {
-                id,
-                generation,
-                events,
-                finished: false,
-            };
+            let guard = FinishGuard::new(generation, events, TrackEvent::Cancelled { id });
             async move {
                 let event = start(&session, path, &slot, id).await;
-                guard.send(event);
+                guard.finish(event);
             }
         });
     }
@@ -378,46 +377,30 @@ impl Controller {
         let slot = self.tracker.clone();
         let events = self.events.clone();
         self.spawn_motion(false, move |generation| async move {
-            let loan = Loan {
-                tracker: take(&slot),
-                slot,
-            };
-            // No tracker: the track is ending; its end shows in its status.
-            let Some(tracker) = &loan.tracker else {
-                return;
-            };
             // Added to the nudges accepted before this one runs, not when it was asked
             // for: one that failed meanwhile is not sent along. The base too is the one
             // when it runs: a sync before it may have replaced it.
-            let (base, before) = {
-                let followed = followed.lock().unwrap();
-                (followed.base.clone(), followed.offset)
+            let mut offset = AxisTarget {
+                az_deg: daz_deg,
+                el_deg: del_deg,
             };
-            let offset = AxisTarget {
-                az_deg: before.az_deg + daz_deg,
-                el_deg: before.el_deg + del_deg,
-            };
-            let path: Arc<dyn Path> = Arc::new(Offset(base, offset));
-            let result = tracker.replace_path(path.clone()).await;
-            let event = match result {
-                Ok(()) => Ok(None),
-                Err(error) if maybe_applied(&error) => Ok(Some(error.to_string())),
-                Err(error) => Err(error),
-            };
-            let event = match event {
-                Ok(uncertain) => {
-                    followed.lock().unwrap().offset = offset;
-                    let estimate = session.state().borrow().time_sync;
-                    let at_us = estimate.map(|e| e.to_telescope_us(SystemTime::now()));
-                    TrackEvent::NudgeAccepted {
-                        id,
-                        path: EventPath(path),
-                        offset,
-                        at_us,
-                        uncertain,
-                    }
+            let result = replace_followed(&session, slot, &followed, |followed| {
+                offset.az_deg += followed.offset.az_deg;
+                offset.el_deg += followed.offset.el_deg;
+                Followed {
+                    offset,
+                    ..followed.clone()
                 }
-                Err(error) => TrackEvent::NudgeFailed {
+            })
+            .await;
+            let event = match result {
+                None => return,
+                Some(Ok(replaced)) => TrackEvent::NudgeAccepted {
+                    id,
+                    offset,
+                    replaced,
+                },
+                Some(Err(error)) => TrackEvent::NudgeFailed {
                     daz_deg,
                     del_deg,
                     rejected: rejected(&error),
@@ -462,12 +445,10 @@ impl Controller {
                 rejected,
             } => {
                 if current(&self.track, id) {
-                    let kind = if rejected {
-                        LogKind::Rejected
-                    } else {
-                        LogKind::Warning
-                    };
-                    self.log(kind, format!("track not started: {error}"));
+                    self.log(
+                        LogKind::failure(rejected),
+                        format!("track not started: {error}"),
+                    );
                     self.track_start_ended(generation);
                 }
             }
@@ -479,14 +460,12 @@ impl Controller {
             }
             TrackEvent::NudgeAccepted {
                 id,
-                path,
                 offset,
-                at_us,
-                uncertain,
+                replaced,
             } => {
                 let (az, el) = (offset.az_deg, offset.el_deg);
                 // Logged even if the track has ended meanwhile, as a failed splice ends it.
-                match uncertain {
+                match &replaced.uncertain {
                     None => self.log(
                         LogKind::Info,
                         format!("nudge accepted: offset az {az:+.3} el {el:+.3} °"),
@@ -499,7 +478,7 @@ impl Controller {
                         ),
                     ),
                 }
-                self.path_replaced(id, path.0, at_us);
+                self.path_replaced(id, replaced);
             }
             TrackEvent::NudgeFailed {
                 daz_deg,
@@ -507,13 +486,8 @@ impl Controller {
                 error,
                 rejected,
             } => {
-                let kind = if rejected {
-                    LogKind::Rejected
-                } else {
-                    LogKind::Warning
-                };
                 self.log(
-                    kind,
+                    LogKind::failure(rejected),
                     format!("nudge az {daz_deg:+.3} el {del_deg:+.3} ° not accepted: {error}"),
                 );
             }
@@ -590,15 +564,15 @@ impl Controller {
         self.series_dirty = true;
     }
 
-    /// Track `id`, if it is still the current one, follows `path` from about telescope
-    /// time `at_us`: a new plot segment starts.
-    pub(super) fn path_replaced(&mut self, id: u64, path: Arc<dyn Path>, at_us: Option<u64>) {
+    /// Track `id`, if it is still the current one, follows another path: a new plot segment
+    /// starts.
+    pub(super) fn path_replaced(&mut self, id: u64, replaced: Replaced) {
         if !self.track.as_ref().is_some_and(|track| track.id == id) {
             return;
         }
-        let at_us = at_us.unwrap_or_else(|| self.telescope_now_us());
+        let at_us = replaced.at_us.unwrap_or_else(|| self.telescope_now_us());
         self.close_segment(at_us);
-        self.open_segment(path, at_us);
+        self.open_segment(replaced.path.0, at_us);
     }
 
     /// Plots `path` from telescope time `since_us` on.
