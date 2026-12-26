@@ -1,0 +1,5 @@
+# Exported files, downloaded models, virtual environment
+/out/
+/reference/
+/.venv/
+.pytest_cache/
