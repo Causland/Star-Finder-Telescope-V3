@@ -37,9 +37,15 @@ def test_servo_opening_and_four_holes(p):
         p.servo_hole_pitch_len + f.SERVO_HOLE, abs=1e-3)
 
 
-def test_servo_slides_across_its_short_side(p):
-    fixed, sliding = f.servo_cutout(p, 5), f.servo_cutout(p, 5, slot=1)
-    assert len(sliding.solids()) == 5, "the screw slots stay separate from the opening"
+@pytest.mark.parametrize("slide", [{"slide_x": 0.6}, {"slide_y": 1}])
+def test_servo_slots_keep_a_wall_to_the_opening(p, slide):
+    case, *slots = sorted(f.servo_cutout(p, 5, **slide).solids(), key=lambda b: -b.volume)
+    assert len(slots) == 4
+    assert min(case.distance_to(slot) for slot in slots) > 1.2
+
+
+def test_servo_opening_grows_by_the_slide(p):
+    fixed, sliding = f.servo_cutout(p, 5), f.servo_cutout(p, 5, slide_y=1)
     grown = sliding.bounding_box().size - fixed.bounding_box().size
     assert (grown.X, grown.Y) == pytest.approx((0, 2), abs=1e-6)
 

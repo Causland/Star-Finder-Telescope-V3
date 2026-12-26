@@ -18,7 +18,8 @@ You need calipers (mm) and a kitchen scale (grams).
 | Length of the black part in front of the blue tube | `tube_front_len` | 73 | v2 |
 | Diameter of the two factory screw holes | `hole_dia` | 4.3 | v2 |
 | Center to center of the two factory holes | `hole_spacing` | 27.9 | v2 |
-| Rear end of the blue tube to the center of the front factory hole | `hole_front_from_tube_rear` | 104.6 | guess |
+| Rear end of the blue tube to the center of the nearest factory hole | `hole_from_tube_rear` | 39.9 | v2 |
+| Rear end of the blue tube to the point where the telescope, without camera, balances on a finger | `tube_balance` | 53.8 | guess |
 | Black focuser housing, the wide rim that touches the blue tube | `focus_rim_od` | 54.9 | v2 |
 | Black focuser housing, the thinner barrel behind the rim | `focus_barrel_od` | 31.5 | v2 |
 | Rear end of the blue tube to the rear end of the black focuser housing | `focus_barrel_len` | 56.5 | v2 |

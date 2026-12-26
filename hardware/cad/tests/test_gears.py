@@ -4,6 +4,7 @@ import pytest
 from build123d import Plane, Pos, Rectangle, Rot, section
 
 import gears
+from params import EL_CONTACT
 
 
 pytestmark = pytest.mark.xdist_group("gears")  # one worker builds the gears once
@@ -39,8 +40,10 @@ def test_ratio_is_six_to_one():
 def test_horn_screws_stay_inside_the_pinion(p):
     pinion = gears.pinion(p)
     assert len(pinion.solids()) == 1
-    # Outer edge of the screw head recess, against the bottom of the teeth.
-    assert p.servo_horn_screw_circle / 2 + 2.1 < 1.5 * 15 / 2 - 1.2 * 1.5
+    # Outer edge of the screw head recess, against the bottom of the teeth and the collar.
+    edge = p.servo_horn_screw_circle / 2 + 1.9
+    assert edge < 1.5 * 15 / 2 - 1.2 * 1.5
+    assert edge < gears.COLLAR_R
 
 
 def test_simple_gears_enclose_the_real_ones(p):
@@ -56,6 +59,6 @@ def test_sector_teeth_cover_the_travel(p):
     pitch = 2 * math.pi * 67.5 / 90
     for elevation in (-10, 85):
         for extra in (-2 * pitch, 0, 2 * pitch):
-            direction = math.radians(-70 - elevation) + extra / 67.5
+            direction = math.radians(EL_CONTACT - elevation) + extra / 67.5
             root = Pos(65 * math.cos(direction), -44, 65 * math.sin(direction))
             assert sector.is_inside(root.position)

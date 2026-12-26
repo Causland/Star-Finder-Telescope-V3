@@ -6,7 +6,7 @@ from math import cos, radians, sin
 from build123d import Align, Cylinder, Polyline, Pos, Rot, Shape, extrude, make_face
 from py_gearworks import SpurGear, SpurRingGear
 
-from params import Params
+from params import PLATE_TOP, Params
 
 UP = (Align.CENTER, Align.CENTER, Align.MIN)
 
@@ -22,8 +22,19 @@ TIP_R = WHEEL_R + MODULE  # elevation wheel, outside
 RING_TIP_R = WHEEL_R - 1.2 * MODULE  # azimuth ring, inside
 RING_OUTER_R = 75.0
 PINION_TIP_R = 12.7
-SECTOR_FROM, SECTOR_TO = -165.0, -50.0  # direction in the tube frame: 0 forward, -90 down
+COLLAR, COLLAR_R = 2.5, 9.0  # keeps the servo's horn off the big gear
+SECTOR_FROM, SECTOR_TO = -152.0, -35.0  # direction in the tube frame: 0 forward, -90 down
 SECTOR_Y = -40.0  # face next to the cradle
+
+
+def arm_outside(p: Params) -> float:
+    """Outer face of the fork arms, left and right: the servo's ears rest on it."""
+    return -SECTOR_Y + WIDTH + COLLAR + p.servo_flange_to_horn
+
+
+def ring_z0(p: Params) -> float:
+    """Bottom of the azimuth ring's teeth, with the servo's ears on top of the turntable."""
+    return PLATE_TOP - p.servo_flange_to_horn - COLLAR - WIDTH
 
 
 @cache
@@ -39,16 +50,19 @@ def _tooth_ring() -> Shape:
 
 
 def pinion(p: Params, detail: bool = True) -> Shape:
-    """z = 0 to 8, with the servo's horn against z = 8. The same part fits both axes.
+    """Teeth from z = 0 to 8, then a collar the servo's horn sits on. Fits both axes.
 
     Four of the servo's own horn screws go in from the z = 0 side.
     """
+    teeth = _tooth_gear(PINION_TEETH) if detail else Cylinder(PINION_TIP_R, WIDTH, align=UP)
+    length = WIDTH + COLLAR
+    body = teeth + Pos(0, 0, WIDTH) * Cylinder(COLLAR_R, COLLAR, align=UP)
     if not detail:
-        return Cylinder(PINION_TIP_R, WIDTH, align=UP)
-    body = _tooth_gear(PINION_TEETH) - Cylinder(3.5, WIDTH, align=UP)
+        return body
+    body -= Cylinder(3.5, length, align=UP)
     for angle in range(45, 360, 90):
         at = Rot(0, 0, angle) * Pos(p.servo_horn_screw_circle / 2, 0, 0)
-        body -= at * (Cylinder(1.2, WIDTH, align=UP) + Cylinder(2.1, WIDTH - 3, align=UP))
+        body -= at * (Cylinder(1.2, length, align=UP) + Cylinder(1.9, length - 3, align=UP))
     return body
 
 

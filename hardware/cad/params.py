@@ -10,6 +10,35 @@ Tube frame:  origin where the elevation axle crosses the tube axis; x toward the
 import tomllib
 from pathlib import Path
 
+# --- Elevation axle, in the mount frame ---
+PLATE_Z0, PLATE_T, PLATE_R = 1.0, 12.0, 82.0  # turntable: bottom, thickness, radius
+PLATE_TOP = PLATE_Z0 + PLATE_T
+AXLE_ABOVE_PLATE = 150.0
+AXLE_Z = PLATE_TOP + AXLE_ABOVE_PLATE
+SETBACK = 92.0  # axle behind the azimuth axis
+EL_CONTACT = -56.0  # direction from the axle to the elevation pinion, clear of the focus knob
+
+# --- Elevation travel, relative to the mount ---
+EL_MIN, EL_MAX = -5.0, 80.0
+SWITCH_LOW, SWITCH_HIGH = -7.0, 82.0
+STOP_LOW, STOP_HIGH = -10.0, 85.0
+
+# --- Tube group, in the tube frame ---
+TUBE_X = 45.0  # middle of the straight tube, ahead of the axle because the rear is heavier
+SLIDE_MIN, SLIDE_MAX = -15.0, 10.0  # how far the rail can move the tube to balance it
+RING_W = 15.0
+RING_FRONT_X, RING_REAR_X = 126.0, -38.0
+RAIL_X0, RAIL_X1, RAIL_W = -46.0, 134.0, 24.0
+CRADLE_X0, CRADLE_X1 = -14.0, 28.0
+RAIL_Z0, RAIL_Z1 = -50.0, -34.0
+CHEEK_Y0, CHEEK_Y1 = 33.0, 40.0  # cradle sides, left and right
+IMU_X, IMU_TOP = 145.0, 46.0
+
+# --- Fork and turntable, in the mount frame ---
+ARM_Y0 = 51.0  # inner face of the left arm; the right one mirrors it
+ROLLER_R = 76.0
+ROLLER_ANGLES = tuple(22.5 + 45 * i for i in range(8))
+
 DEFAULT = Path(__file__).with_name("measurements.toml")
 CONFIRMED = {"measured", "standard"}
 SOURCES = CONFIRMED | {"v2", "guess"}

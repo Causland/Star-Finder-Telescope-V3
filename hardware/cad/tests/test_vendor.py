@@ -14,20 +14,20 @@ def cylinder_axis(shape, radius):
 
 def test_focus_knob_is_where_v2_has_it(p):
     position = cylinder_axis(vendor.telescope(p)["knob"], p.knob_od / 2)
-    assert position.X == pytest.approx(-181.4 / 2 - 31.3)
+    assert position.X == pytest.approx(45 - 181.4 / 2 - 31.3)
     assert position.Z == pytest.approx(-19.8)
 
 
-def test_straight_tube_is_centered_on_the_axle(p):
+def test_straight_tube_sits_ahead_of_the_axle(p):
     box = vendor.telescope(p)["tube"].bounding_box()
-    assert (box.min.X, box.max.X) == pytest.approx((-90.7, 90.7), abs=1e-3)
+    assert (box.min.X, box.max.X) == pytest.approx((-45.7, 135.7), abs=1e-3)
 
 
 def test_rear_end_moves_by_the_focus_travel(p):
     near = vendor.telescope(p, focus=0)["eyepiece"].bounding_box().min.X
     far = vendor.telescope(p, focus=1)["eyepiece"].bounding_box().min.X
     assert abs(near - far) == pytest.approx(p.focus_travel)
-    assert (near + far) / 2 == pytest.approx(-90.7 - p.rear_len, abs=0.01)
+    assert (near + far) / 2 == pytest.approx(-45.7 - p.rear_len, abs=0.01)
 
 
 def test_camera_points_up_until_rolled(p):

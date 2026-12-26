@@ -2,7 +2,7 @@
 
 from build123d import Align, Box, Cylinder, Pos, Rot, Shape
 
-from params import Params
+from params import TUBE_X, Params
 
 UP = (Align.CENTER, Align.CENTER, Align.MIN)
 DOWN = (Align.CENTER, Align.CENTER, Align.MAX)
@@ -12,9 +12,14 @@ def _along_x(x0: float, x1: float, diameter: float) -> Shape:
     return Pos((x0 + x1) / 2, 0, 0) * Rot(0, 90, 0) * Cylinder(diameter / 2, x1 - x0)
 
 
+def tube_ends(p: Params) -> tuple[float, float]:
+    """Rear and front end of the straight tube along the tube frame's x axis."""
+    return TUBE_X - p.tube_straight_len / 2, TUBE_X + p.tube_straight_len / 2
+
+
 def telescope(p: Params, focus: float = 0.5, camera_roll: float = 0) -> dict[str, Shape]:
     """The telescope in the tube frame. `focus` goes from 0 (drawn in) to 1 (drawn out)."""
-    rear = -p.tube_straight_len / 2
+    rear, front = tube_ends(p)
     barrel_end = rear - p.focus_barrel_len
     shift = (0.5 - focus) * p.focus_travel
     draw_end = rear - 131 + shift
@@ -28,8 +33,8 @@ def telescope(p: Params, focus: float = 0.5, camera_roll: float = 0) -> dict[str
     prism = Pos(end + 23, 0, 0) * Box(46, 46, 46)
     camera = Pos(end + 23, 0, 0) * Cylinder(15, p.camera_height, align=UP)
     return {
-        "tube": _along_x(rear, -rear, p.tube_od),
-        "front": _along_x(-rear, -rear + p.tube_front_len, p.tube_front_od),
+        "tube": _along_x(rear, front, p.tube_od),
+        "front": _along_x(front, front + p.tube_front_len, p.tube_front_od),
         "focuser": barrel,
         "knob": knob,
         "drawtube": _along_x(draw_end, barrel_end + 20, p.drawtube_od),

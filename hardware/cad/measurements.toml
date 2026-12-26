@@ -13,7 +13,8 @@ tube_front_od = { value = 66.3, source = "v2", how = "Calipers across the widest
 tube_front_len = { value = 73.0, source = "v2", how = "Length of the black part in front of the blue tube" }
 hole_dia = { value = 4.3, source = "v2", how = "Diameter of the two factory screw holes" }
 hole_spacing = { value = 27.9, source = "v2", how = "Center to center of the two factory holes" }
-hole_front_from_tube_rear = { value = 104.6, source = "guess", how = "Rear end of the blue tube to the center of the front factory hole" }
+hole_from_tube_rear = { value = 39.9, source = "v2", how = "Rear end of the blue tube to the center of the nearest factory hole" }
+tube_balance = { value = 53.8, source = "guess", how = "Rear end of the blue tube to the point where the telescope, without camera, balances on a finger" }
 focus_rim_od = { value = 54.9, source = "v2", how = "Black focuser housing, the wide rim that touches the blue tube" }
 focus_barrel_od = { value = 31.5, source = "v2", how = "Black focuser housing, the thinner barrel behind the rim" }
 focus_barrel_len = { value = 56.5, source = "v2", how = "Rear end of the blue tube to the rear end of the black focuser housing" }

@@ -20,7 +20,7 @@ WASHER = {"M3": (7.0, 0.5), "M4": (9.0, 0.8), "M5": (10.0, 1.0)}  # diameter, th
 NUT_PLAY = 0.3
 HEAD_PLAY = 0.6
 FIT_INSERT = 0.0  # added to the insert hole, set from the test print
-SERVO_HOLE = 4.5  # M4 through the servo's ears
+SERVO_HOLE = CLEARANCE["M3"]  # M3 with washers through the servo's ears
 
 KIT = {
     # 525-piece screw kit, from its listing
@@ -60,17 +60,20 @@ def insert_hole(p: Params, size: str, fit: float = FIT_INSERT) -> Shape:
     return Cylinder((od - 0.4 + fit) / 2, depth, align=DOWN)
 
 
-def servo_cutout(p: Params, depth: float, slot: float = 0) -> Shape:
+def servo_cutout(p: Params, depth: float, slide_x: float = 0, slide_y: float = 0) -> Shape:
     """Opening for the servo's case and its four screws, output shaft on the z axis.
 
-    The servo can slide by `slot` each way along y, to set the gear spacing. Along x, its short
-    way out, the slots would break into the opening.
+    The servo can slide by `slide_x` or `slide_y` (not both) each way, to set the gear spacing.
+    Along x, more than 0.6 would leave too little plastic between the opening and the slots.
     """
-    play = 0.5
-    case = Box(p.servo_len + 2 * play, p.servo_width + 2 * (play + slot), depth, align=DOWN)
+    play = 0.3
+    case = Box(p.servo_len + 2 * (play + slide_x), p.servo_width + 2 * (play + slide_y), depth,
+               align=DOWN)
     hole = Cylinder(SERVO_HOLE / 2, depth, align=DOWN)
-    if slot:
-        hole = extrude(Rot(0, 0, 90) * SlotCenterToCenter(2 * slot, SERVO_HOLE), -depth)
+    if slide_x or slide_y:
+        slot = Rot(0, 0, 90 if slide_y else 0) * SlotCenterToCenter(2 * (slide_x + slide_y),
+                                                                    SERVO_HOLE)
+        hole = extrude(slot, -depth)
     holes = [place * hole
              for place in GridLocations(p.servo_hole_pitch_len, p.servo_hole_pitch_width, 2, 2)]
     return Pos(p.servo_axis_offset, 0, 0) * (case + holes)
