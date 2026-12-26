@@ -1480,7 +1480,7 @@ mod pointing {
     use ground_core::pointing::model::{HardIronFit, Orientation};
     use ground_core::pointing::{
         AxisOffset, ELEVATION_MARGIN_DEG, FIRMWARE_DEFAULT_LIMITS, MAX_ELEVATION_DEG, Oriented,
-        plan_end,
+        Sides, Turn, plan_end,
     };
     use ground_core::tracker::TrackPhase;
     use starfinder_proto::{
@@ -1611,6 +1611,7 @@ mod pointing {
             oriented: Box::new(oriented(observer)),
             limits: FIRMWARE_DEFAULT_LIMITS,
             sync,
+            sync_sides: None,
         });
         wait_snapshot(&controller, |s| is_oriented(s)).await;
         (controller, fake, port)
@@ -1770,6 +1771,7 @@ mod pointing {
         let site = polaris_site();
         let (controller, mut fake, port) = oriented_ready(site.observer, None).await;
         go_to(&controller, &mut fake, site.target).await;
+        landed(&controller, &mut fake).await;
         settle(&controller, port, site.observer).await;
         controller.send(Intent::Sync);
         let snapshot = wait_snapshot(&controller, |s| logged_text(s, "sync on Polaris")).await;
@@ -1910,14 +1912,194 @@ mod pointing {
         };
         let (controller, mut fake, _) = oriented_ready(site.observer, Some(sync)).await;
         let points = go_to(&controller, &mut fake, site.target).await;
-        for point in [&points[0], points.last().unwrap()] {
-            let (daz, del) = off_body(&controller, &site, point, sync);
-            // The level base's axis angles are the sky's; f32 points.
-            assert!(
-                daz.abs() < 1e-3 && del.abs() < 1e-3,
-                "off by az {daz} el {del}"
-            );
+        // After the landing; the level base's axis angles are the sky's; f32 points.
+        let (daz, del) = off_body(&controller, &site, points.last().unwrap(), sync);
+        assert!(
+            daz.abs() < 1e-3 && del.abs() < 1e-3,
+            "off by az {daz} el {del}"
+        );
+    }
+
+    /// Waits until the axes should rest on the path of the go-to or nudge before; the fake
+    /// answers the idle Pings meanwhile.
+    async fn landed(controller: &ControllerHandle, fake: &mut Fake) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while controller.snapshot().borrow().pointing.landing {
+            assert!(tokio::time::Instant::now() < deadline, "not landed");
+            fake.expect_no_command(Duration::from_millis(100)).await;
         }
+    }
+
+    /// The way `site`'s target turns the level mount's axes now, as signs.
+    fn turns(site: &Site) -> (f64, f64) {
+        let now = SystemTime::now();
+        let at = |t| Meeus.apparent(site.target, t, &site.observer);
+        let (a, b) = (at(now), at(now + Duration::from_secs(30)));
+        (
+            wrap_180(b.az_deg - a.az_deg).signum(),
+            (b.el_deg - a.el_deg).signum(),
+        )
+    }
+
+    /// Hold telemetry with the axes on `site`'s target now.
+    fn on_target(controller: &ControllerHandle, site: &Site) -> Telemetry {
+        let place = Meeus.apparent(site.target, SystemTime::now(), &site.observer);
+        let mut sample = fixed(telescope_now(controller), site.observer);
+        sample.az.as_mut().unwrap().angle_deg = place.az_deg as f32;
+        sample.el.as_mut().unwrap().angle_deg = place.el_deg as f32;
+        sample
+    }
+
+    fn assert_off(got: (f64, f64), want: (f64, f64)) {
+        let off = (got.0 - want.0).abs().max((got.1 - want.1).abs());
+        assert!(off < 1e-3, "off by {got:?}, not {want:?}");
+    }
+
+    const NO_OFFSET: AxisOffset = AxisOffset {
+        az_deg: 0.0,
+        el_deg: 0.0,
+    };
+
+    #[tokio::test]
+    async fn go_to_overshoots_then_lands_on_the_side_of_motion() {
+        let site = site();
+        let (controller, mut fake, port) = oriented_ready(site.observer, None).await;
+        send(&controller, port, on_target(&controller, &site)).await;
+        let points = go_to(&controller, &mut fake, site.target).await;
+        let (az, el) = turns(&site);
+        let first = off_body(&controller, &site, &points[0], NO_OFFSET);
+        assert_off(first, (-0.9 * az, -0.9 * el));
+        let last = off_body(&controller, &site, points.last().unwrap(), NO_OFFSET);
+        assert_off(last, (0.0, 0.0));
+    }
+
+    #[tokio::test]
+    async fn sync_refused_while_landing() {
+        let site = site();
+        let (controller, mut fake, port) = oriented_ready(site.observer, None).await;
+        go_to(&controller, &mut fake, site.target).await;
+        // Resting on the overshoot looks settled.
+        settle(&controller, port, site.observer).await;
+        assert!(controller.snapshot().borrow().pointing.landing);
+        controller.send(Intent::Sync);
+        let snapshot = wait_snapshot(&controller, |s| {
+            logged_text(s, "still settling on the target")
+        })
+        .await;
+        assert_eq!(snapshot.pointing.sync, None);
+        fake.expect_no_command(Duration::from_millis(100)).await;
+    }
+
+    #[tokio::test]
+    async fn nudge_lands_the_nudged_axis_only() {
+        let site = site();
+        let (controller, mut fake, port) = oriented_ready(site.observer, None).await;
+        send(&controller, port, on_target(&controller, &site)).await;
+        go_to(&controller, &mut fake, site.target).await;
+        landed(&controller, &mut fake).await;
+        let mut sample = on_target(&controller, &site);
+        sample.mode = Mode::Trajectory as i32;
+        send(&controller, port, sample).await;
+        controller.send(Intent::Nudge {
+            daz_deg: 0.0,
+            del_deg: 0.1,
+        });
+        let splice = accept_splice(&mut fake).await;
+        let (_, el) = turns(&site);
+        let first = off_body(&controller, &site, &splice[0], NO_OFFSET);
+        assert_off(first, (0.0, 0.1 - 0.9 * el));
+        let last = off_body(&controller, &site, splice.last().unwrap(), NO_OFFSET);
+        assert_off(last, (0.0, 0.1));
+        wait_snapshot(&controller, |s| s.pointing.landing).await;
+    }
+
+    #[tokio::test]
+    async fn nudge_during_a_landing_lands_both_axes() {
+        let site = site();
+        let (controller, mut fake, port) = oriented_ready(site.observer, None).await;
+        send(&controller, port, on_target(&controller, &site)).await;
+        go_to(&controller, &mut fake, site.target).await;
+        controller.send(Intent::Nudge {
+            daz_deg: 0.0,
+            del_deg: 0.1,
+        });
+        let splice = accept_splice(&mut fake).await;
+        let (az, el) = turns(&site);
+        let first = off_body(&controller, &site, &splice[0], NO_OFFSET);
+        assert_off(first, (-0.9 * az, 0.1 - 0.9 * el));
+    }
+
+    #[tokio::test]
+    async fn gear_play_is_clamped() {
+        let controller = spawn();
+        controller.send(Intent::SetGearPlay(AxisOffset {
+            az_deg: 7.0,
+            el_deg: f64::NAN,
+        }));
+        let want = AxisOffset {
+            az_deg: 0.6,
+            el_deg: 0.0,
+        };
+        wait_snapshot(&controller, |s| s.pointing.gear_play == want).await;
+        controller.send(Intent::SetGearPlay(AxisOffset {
+            az_deg: -1.0,
+            el_deg: 0.25,
+        }));
+        let want = AxisOffset {
+            az_deg: 0.0,
+            el_deg: 0.25,
+        };
+        wait_snapshot(&controller, |s| s.pointing.gear_play == want).await;
+    }
+
+    /// Syncs on `site`'s target, then goes to it again as if it moved the other way than at the
+    /// sync: the last point's distance from the synced place.
+    async fn go_to_after_a_sync_on_the_other_sides(play: AxisOffset) -> ((f64, f64), Snapshot) {
+        let site = site();
+        let (az, el) = turns(&site);
+        let turn = |sign: f64| if sign > 0.0 { Turn::Down } else { Turn::Up };
+        let (controller, mut fake, _) = fix_ready(site.observer).await;
+        controller.send(Intent::SetGearPlay(play));
+        controller.send(Intent::TestPointing {
+            oriented: Box::new(oriented(site.observer)),
+            limits: FIRMWARE_DEFAULT_LIMITS,
+            sync: Some(AxisOffset {
+                az_deg: 0.5,
+                el_deg: -0.25,
+            }),
+            sync_sides: Some(Sides {
+                az: turn(az),
+                el: turn(el),
+            }),
+        });
+        wait_snapshot(&controller, |s| is_oriented(s)).await;
+        let points = go_to(&controller, &mut fake, site.target).await;
+        let sync = controller.snapshot().borrow().pointing.sync.unwrap();
+        let (daz, del) = off_body(&controller, &site, points.last().unwrap(), sync);
+        let snapshot = Snapshot::clone(&controller.snapshot().borrow());
+        ((daz * az, del * el), snapshot)
+    }
+
+    #[tokio::test]
+    async fn go_to_the_other_way_adds_the_gear_play() {
+        let play = AxisOffset {
+            az_deg: 0.3,
+            el_deg: 0.2,
+        };
+        let (off, snapshot) = go_to_after_a_sync_on_the_other_sides(play).await;
+        assert_off(off, (0.3, 0.2));
+        assert!(!logged_text(&snapshot, "enter the gear play"));
+    }
+
+    #[tokio::test]
+    async fn go_to_the_other_way_without_a_gear_play_warns() {
+        let (off, snapshot) = go_to_after_a_sync_on_the_other_sides(NO_OFFSET).await;
+        assert_off(off, (0.0, 0.0));
+        assert!(logged_text(
+            &snapshot,
+            "the other way than the sync target in azimuth and elevation: enter the gear play or \
+             sync again"
+        ));
     }
 
     /// Sends Trajectory telemetry settled on az 100.25 el 40.5, wherever the body is.
@@ -1937,6 +2119,7 @@ mod pointing {
         let site = site();
         let (controller, mut fake, port) = oriented_ready(site.observer, None).await;
         go_to(&controller, &mut fake, site.target).await;
+        landed(&controller, &mut fake).await;
         settle(&controller, port, site.observer).await;
         controller.send(Intent::Sync);
         let splice = accept_splice(&mut fake).await;
@@ -1991,6 +2174,7 @@ mod pointing {
         let site = site();
         let (controller, mut fake, port) = oriented_ready(site.observer, None).await;
         go_to(&controller, &mut fake, site.target).await;
+        landed(&controller, &mut fake).await;
         // Measured az 100.25 el 40.5, a long way from the setpoint.
         for _ in 0..6 {
             let mut sample = fixed(telescope_now(&controller), site.observer);
@@ -2037,6 +2221,7 @@ mod pointing {
         let site = site();
         let (controller, mut fake, port) = oriented_ready(site.observer, None).await;
         go_to(&controller, &mut fake, site.target).await;
+        landed(&controller, &mut fake).await;
         settle(&controller, port, site.observer).await;
         controller.send(Intent::Sync);
         // The synced path's first append, not answered yet.
@@ -2344,6 +2529,7 @@ mod reconnect {
             oriented: Box::new(oriented(site.observer)),
             limits: FIRMWARE_DEFAULT_LIMITS,
             sync: None,
+            sync_sides: None,
         });
         wait_snapshot(&rig.controller, |s| is_oriented(s)).await;
 
@@ -2379,6 +2565,7 @@ mod reconnect {
             oriented: Box::new(oriented(site.observer)),
             limits: FIRMWARE_DEFAULT_LIMITS,
             sync: None,
+            sync_sides: None,
         });
         wait_snapshot(&rig.controller, |s| is_oriented(s)).await;
 
@@ -3018,6 +3205,7 @@ mod config {
             oriented: Box::new(oriented(observer)),
             limits: FIRMWARE_DEFAULT_LIMITS,
             sync: None,
+            sync_sides: None,
         });
         wait_snapshot(&controller, |s| s.pointing.limits.is_some()).await;
         let edits = [("el.max_rate_dps", Value::F64(3.0))];

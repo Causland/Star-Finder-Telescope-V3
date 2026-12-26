@@ -10,13 +10,13 @@
 //! telescope reboot (not a reconnect) or a turn count lost on either axis (`epoch`) discards it and the sync,
 //! and stops a track that follows a target.
 
-use super::track::{Followed, Replaced, rejected, replace_followed};
+use super::track::{Followed, LandingRequest, Replaced, rejected, replace_followed};
 use super::{Controller, FinishGuard, LogKind, Motion, MotionEvent};
 use ephemeris::{Body, Ephemeris, Meeus, Observer, Target};
 use ground_core::pointing::{
-    AxisOffset, ELEVATION_MARGIN_DEG, FIRMWARE_DEFAULT_LIMITS, MAX_ELEVATION_DEG, OrientPhase,
-    Oriented, PLAN_WINDOW, PointingError, PointingLimits, SkyPath, check_plan, fetch_limits,
-    orient, plan_end, settled_axes, sync_offset,
+    AxisOffset, ELEVATION_MARGIN_DEG, FIRMWARE_DEFAULT_LIMITS, Landing, MAX_ELEVATION_DEG,
+    MAX_GEAR_PLAY_DEG, OrientPhase, Oriented, PLAN_WINDOW, PointingError, PointingLimits, Sides,
+    SkyPath, check_plan, fetch_limits, orient, plan_end, settled_axes, sync_offset,
 };
 use ground_core::session::SessionError;
 use ground_core::time_sync::TimeSyncEstimate;
@@ -38,6 +38,10 @@ pub struct PointingView {
     pub tracking: Option<Target>,
     /// The sync offset added to every go-to-target path.
     pub sync: Option<AxisOffset>,
+    /// The axes have not come to rest on the path since the last go-to or nudge: no sync yet.
+    pub landing: bool,
+    /// The total play of the az and el gears, as the user entered it.
+    pub gear_play: AxisOffset,
     /// GPS UTC and this computer's UTC differ by more than `UTC_WARNING_S`.
     pub utc_warning: Option<String>,
     /// The limits plans keep to: read at Orient, refreshed after an accepted config change.
@@ -105,6 +109,9 @@ pub(super) struct Pointing {
     orienting: Option<Orienting>,
     orient_ids: u64,
     sync: Option<AxisOffset>,
+    /// The sides the gears were on at the sync.
+    sync_sides: Option<Sides>,
+    gear_play: AxisOffset,
     /// Counts every Sync, Clear sync and change of orientation. A path replaced under an
     /// older count does not set the sync: a later Clear sync, Sync or Orient wins.
     sync_seq: u64,
@@ -132,6 +139,8 @@ impl Default for Pointing {
             orienting: None,
             orient_ids: 0,
             sync: None,
+            sync_sides: None,
+            gear_play: AxisOffset::default(),
             sync_seq: 0,
             sync_in_flight: None,
             targets: Vec::new(),
@@ -143,7 +152,7 @@ impl Default for Pointing {
 }
 
 impl Pointing {
-    pub fn view(&self, tracking: Option<Target>) -> PointingView {
+    pub fn view(&self, tracking: Option<Target>, landing: bool) -> PointingView {
         let orientation = match (&self.orienting, &self.oriented) {
             (Some(orienting), _) => OrientationView::Orienting(orienting.phase.clone()),
             (None, Some(oriented)) => OrientationView::Oriented {
@@ -163,6 +172,8 @@ impl Pointing {
             stars: self.stars.clone(),
             tracking,
             sync: self.sync,
+            landing,
+            gear_play: self.gear_play,
             utc_warning: self.utc_warning.clone(),
             limits: self.limits,
         }
@@ -204,6 +215,7 @@ pub(super) enum PointingEvent {
         id: u64,
         seq: u64,
         sync: Option<AxisOffset>,
+        sides: Option<Sides>,
         replaced: Replaced,
     },
     RebaseFailed {
@@ -279,10 +291,12 @@ impl Controller {
     pub(super) fn pointing_new_session(&mut self) {
         let had = self.pointing.oriented.is_some() || self.pointing.sync.is_some();
         let eph = self.pointing.eph.clone();
+        let gear_play = self.pointing.gear_play;
         // Counting on, so that nothing asked for in the session before sets the sync.
         let sync_seq = self.pointing.sync_seq + 1;
         self.pointing = super::Pointing {
             eph,
+            gear_play,
             sync_seq,
             discarded: had.then(|| NEW_SESSION.to_string()),
             ..super::Pointing::default()
@@ -335,6 +349,7 @@ impl Controller {
         }
         self.pointing.oriented = None;
         self.pointing.sync = None;
+        self.pointing.sync_sides = None;
         self.pointing.discarded = Some(reason.to_string());
         self.log(LogKind::Warning, reason);
         if self.tracking_target().is_some() {
@@ -460,7 +475,8 @@ impl Controller {
             self.log(LogKind::Warning, format!("{what}: no GPS fix"));
             return;
         }
-        let Some(az) = self.telemetry.as_ref().and_then(|t| t.az) else {
+        let axes = self.telemetry.as_ref().and_then(|t| t.az.zip(t.el));
+        let Some((az, el)) = axes else {
             self.log(
                 LogKind::Warning,
                 format!("{what}: no telemetry to start from"),
@@ -480,7 +496,8 @@ impl Controller {
         let end = plan_end(eph.as_ref(), target, &observer, now, &limits);
         let sync = self.pointing.sync.unwrap_or_default();
         let current_az = f64::from(az.angle_deg);
-        let path = SkyPath::new(
+        let play = self.pointing.gear_play;
+        let mut path = SkyPath::new(
             eph,
             target,
             observer,
@@ -490,6 +507,11 @@ impl Controller {
             current_az,
             end,
         );
+        let sides = path.sides(now);
+        let synced = self.pointing.sync_sides;
+        if let Some(synced) = synced {
+            path = path.with_gear_play(play, synced);
+        }
         if let Err(refusal) = check_plan(&path, now, PLAN_WINDOW, &limits) {
             self.log(LogKind::Warning, format!("{what} refused: {refusal}"));
             return;
@@ -523,7 +545,51 @@ impl Controller {
                 sky.az_deg, sky.el_deg, sync.az_deg, sync.el_deg
             ),
         );
-        self.start_track(now, Arc::new(path.clone()), Some((target, path)));
+        let mut unknown = Vec::new();
+        if synced.is_some_and(|s| s.az != sides.az) && play.az_deg == 0.0 {
+            unknown.push("azimuth");
+        }
+        if synced.is_some_and(|s| s.el != sides.el) && play.el_deg == 0.0 {
+            unknown.push("elevation");
+        }
+        if !unknown.is_empty() {
+            self.log(
+                LogKind::Warning,
+                format!(
+                    "{} turns the other way than the sync target in {}: enter the gear play or \
+                     sync again",
+                    target.name(),
+                    unknown.join(" and ")
+                ),
+            );
+        }
+        let measured = AxisTarget {
+            az_deg: current_az,
+            el_deg: el.angle_deg.into(),
+        };
+        let base = Arc::new(path.clone());
+        let landing = Landing::plan(base, &path, [true, true], now, measured, play, &limits);
+        self.start_track(now, Arc::new(path.clone()), Some((target, path, landing)));
+    }
+
+    /// Sets the gear play used from the next go-to or sync: from 0 to `MAX_GEAR_PLAY_DEG`, and 0
+    /// for what is not a number.
+    pub(super) fn set_gear_play(&mut self, play: AxisOffset) {
+        // `max` gives 0 for NaN.
+        let usable = |deg: f64| deg.max(0.0).min(MAX_GEAR_PLAY_DEG);
+        self.pointing.gear_play = AxisOffset {
+            az_deg: usable(play.az_deg),
+            el_deg: usable(play.el_deg),
+        };
+    }
+
+    /// Whether the axes have yet to rest on the target's path for a whole `SYNC_WINDOW`: on the
+    /// overshoot of a landing they look settled, but off the target.
+    pub(super) fn landing(&self) -> bool {
+        self.track.as_ref().is_some_and(|track| {
+            track.target.is_some()
+                && track.followed.lock().unwrap().landed + SYNC_WINDOW > SystemTime::now()
+        })
     }
 
     /// Syncs on the target followed: the sync offset that makes its path go through the axis
@@ -539,6 +605,13 @@ impl Controller {
             return;
         };
         let what = format!("sync on {}", target.name());
+        if self.landing() {
+            self.log(
+                LogKind::Warning,
+                format!("{what} refused: still settling on the target"),
+            );
+            return;
+        }
         let Some(sky) = followed.lock().unwrap().sky.clone() else {
             return;
         };
@@ -586,7 +659,8 @@ impl Controller {
             return;
         };
         let mid_us = (window[0].0 + window[window.len() - 1].0) / 2;
-        let offset = sync_offset(&sky, estimate.to_utc(mid_us), measured);
+        let mid = estimate.to_utc(mid_us);
+        let offset = sync_offset(&sky, mid, measured);
         let now = SystemTime::now();
         // On the turn of the path it replaces.
         let current_az = sky.model_axes(now).az_deg + offset.az_deg;
@@ -599,7 +673,8 @@ impl Controller {
             now,
             current_az,
             sky.end(),
-        );
+        )
+        .with_gear_play(self.pointing.gear_play, sky.sides(mid));
         self.log(
             LogKind::Command,
             format!(
@@ -609,7 +684,7 @@ impl Controller {
         );
         self.pointing.sync_seq += 1;
         self.pointing.sync_in_flight = Some(self.pointing.sync_seq);
-        self.rebase(id, followed, synced, true, "sync");
+        self.rebase(id, followed, synced, true, None, "sync");
     }
 
     /// Clears the sync, also one whose path is still being replaced; a track that follows a
@@ -617,6 +692,7 @@ impl Controller {
     pub(super) fn clear_sync(&mut self) {
         let in_flight = self.pointing.sync_in_flight.take().is_some();
         self.pointing.sync_seq += 1;
+        self.pointing.sync_sides = None;
         if self.pointing.sync.take().is_none() && !in_flight {
             return;
         }
@@ -647,7 +723,8 @@ impl Controller {
             current_az,
             sky.end(),
         );
-        self.rebase(id, followed, unsynced, false, "clearing the sync");
+        let landing = Some(self.landing_request([true, true]));
+        self.rebase(id, followed, unsynced, false, landing, "clearing the sync");
     }
 
     /// The running track that follows a target: its id, what it follows and the target.
@@ -667,14 +744,24 @@ impl Controller {
         running
     }
 
+    /// How a change of the running path lands, with the gear play and limits of now.
+    pub(super) fn landing_request(&self, axes: [bool; 2]) -> LandingRequest {
+        LandingRequest {
+            axes,
+            play: self.pointing.gear_play,
+            limits: self.pointing.limits.unwrap_or(FIRMWARE_DEFAULT_LIMITS),
+        }
+    }
+
     /// Replaces the running path's base with `sky`, the nudges reset to zero if
-    /// `reset_nudges`, else kept.
+    /// `reset_nudges`, else kept; the axes land on it as `landing` says.
     fn rebase(
         &mut self,
         id: u64,
         followed: Arc<std::sync::Mutex<Followed>>,
         sky: SkyPath,
         reset_nudges: bool,
+        landing: Option<LandingRequest>,
         what: &'static str,
     ) {
         let Some(session) = self.link.session.clone() else {
@@ -685,25 +772,29 @@ impl Controller {
         let seq = self.pointing.sync_seq;
         self.spawn_motion(false, move |generation| async move {
             let sync = sky.sync();
-            let result = replace_followed(&session, slot, &followed, |followed| Followed {
-                base: Arc::new(sky.clone()),
-                sky: Some(sky),
-                offset: if reset_nudges {
-                    AxisTarget {
-                        az_deg: 0.0,
-                        el_deg: 0.0,
-                    }
-                } else {
-                    followed.offset
-                },
-            })
-            .await;
+            let sides = sky.synced_sides();
+            let result =
+                replace_followed(&session, slot, &followed, landing, |followed| Followed {
+                    base: Arc::new(sky.clone()),
+                    sky: Some(sky),
+                    offset: if reset_nudges {
+                        AxisTarget {
+                            az_deg: 0.0,
+                            el_deg: 0.0,
+                        }
+                    } else {
+                        followed.offset
+                    },
+                    landed: followed.landed,
+                })
+                .await;
             let event = match result {
                 None => return,
                 Some(Ok(replaced)) => PointingEvent::Rebased {
                     id,
                     seq,
                     sync: (sync != AxisOffset::default()).then_some(sync),
+                    sides,
                     replaced,
                 },
                 Some(Err(error)) => PointingEvent::RebaseFailed {
@@ -771,6 +862,7 @@ impl Controller {
                 id,
                 seq,
                 sync,
+                sides,
                 replaced,
             } => {
                 if self.pointing.sync_in_flight == Some(seq) {
@@ -793,6 +885,7 @@ impl Controller {
                 // Not after a Clear sync, another Sync or a change of orientation meanwhile.
                 if seq == self.pointing.sync_seq && self.pointing.oriented.is_some() {
                     self.pointing.sync = sync;
+                    self.pointing.sync_sides = sync.and(sides);
                 }
                 self.path_replaced(id, replaced);
             }
@@ -843,6 +936,7 @@ impl Controller {
         );
         self.pointing.sync_seq += 1;
         self.pointing.sync_in_flight = None;
+        self.pointing.sync_sides = None;
         if self.pointing.sync.take().is_some() {
             self.log(LogKind::Info, "sync cleared by Orient");
         }
@@ -859,10 +953,12 @@ impl Controller {
         oriented: Oriented,
         limits: PointingLimits,
         sync: Option<AxisOffset>,
+        sync_sides: Option<Sides>,
     ) {
         self.pointing.oriented = Some(oriented);
         self.pointing.limits = Some(limits);
         self.pointing.sync = sync;
+        self.pointing.sync_sides = sync_sides;
         self.pointing.discarded = None;
     }
 }

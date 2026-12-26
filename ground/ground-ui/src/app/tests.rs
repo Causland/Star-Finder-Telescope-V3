@@ -1069,6 +1069,19 @@ fn pointing_snapshot(orientation: OrientationView, targets: Vec<TargetRow>) -> S
     }
 }
 
+fn tracking_status() -> ground_core::tracker::TrackerStatus {
+    ground_core::tracker::TrackerStatus {
+        phase: ground_core::tracker::TrackPhase::Tracking,
+        trajectory_id: 1,
+        uploads: 1,
+        points_uploaded: 60,
+        last_point_us: None,
+        buffered_horizon: None,
+        retries: 0,
+        last_error: None,
+    }
+}
+
 fn oriented_view() -> OrientationView {
     OrientationView::Oriented {
         heading_deg: 20.4,
@@ -1176,6 +1189,19 @@ fn no_gps_fix_hides_the_stars_section() {
 }
 
 #[test]
+fn sync_is_greyed_while_landing() {
+    let mut snapshot = with_stars(two_stars());
+    snapshot.pointing.tracking = Some(Body::Moon.into());
+    snapshot.track = Some(tracking_status());
+    assert_eq!(super::pointing::sync_blocked(&snapshot), None);
+    snapshot.pointing.landing = true;
+    assert_eq!(
+        super::pointing::sync_blocked(&snapshot).as_deref(),
+        Some("still settling on the target")
+    );
+}
+
+#[test]
 fn star_go_sends_goto_star() {
     let mut harness = pointing_harness(with_stars(two_stars()));
     harness.run();
@@ -1264,19 +1290,9 @@ fn header_shows_utc_warning() {
 
 #[test]
 fn sync_is_disabled_while_a_stop_is_unconfirmed() {
-    use ground_core::tracker::{TrackPhase, TrackerStatus};
     let mut snapshot = pointing_snapshot(oriented_view(), vec![target(Body::Moon, 38.2, true)]);
     snapshot.pointing.tracking = Some(Body::Moon.into());
-    snapshot.track = Some(TrackerStatus {
-        phase: TrackPhase::Tracking,
-        trajectory_id: 1,
-        uploads: 1,
-        points_uploaded: 60,
-        last_point_us: None,
-        buffered_horizon: None,
-        retries: 0,
-        last_error: None,
-    });
+    snapshot.track = Some(tracking_status());
     let sync = |snapshot: Snapshot| {
         let mut harness = pointing_harness(snapshot);
         harness.run();

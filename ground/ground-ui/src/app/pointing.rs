@@ -262,7 +262,11 @@ pub(super) fn sync_blocked(snapshot: &Snapshot) -> Option<String> {
         .track
         .as_ref()
         .is_some_and(|t| t.phase == TrackPhase::Tracking);
-    (!tracking).then(|| "the track is not running yet".into())
+    if !tracking {
+        return Some("the track is not running yet".into());
+    }
+    let landing = snapshot.pointing.landing;
+    landing.then(|| "still settling on the target".into())
 }
 
 pub(super) fn orient_phase_text(phase: &OrientPhase) -> String {

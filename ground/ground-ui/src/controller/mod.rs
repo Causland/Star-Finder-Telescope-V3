@@ -43,9 +43,9 @@ use crate::sim::SimProcess;
 use ephemeris::Target;
 use ground_core::camera::CameraSettings;
 use ground_core::config_fields::Value;
-use ground_core::pointing::OrientConfig;
+use ground_core::pointing::{AxisOffset, OrientConfig};
 #[cfg(test)]
-use ground_core::pointing::{AxisOffset, Oriented, PointingLimits};
+use ground_core::pointing::{Oriented, PointingLimits, Sides};
 use ground_core::session::{Session, SessionError, SessionState};
 use ground_core::telemetry_store::TelemetryStore;
 use ground_core::time_sync::TimeSyncEstimate;
@@ -148,6 +148,8 @@ pub enum Intent {
     Orient,
     /// Go to the target and follow it until it leaves the telescope's reach or Stop.
     GoToTarget(Target),
+    /// The total play of the az and el gears, in axis degrees; used from the next go-to or sync.
+    SetGearPlay(AxisOffset),
     /// Sync on the target followed.
     Sync,
     ClearSync,
@@ -204,6 +206,7 @@ pub enum Intent {
         oriented: Box<Oriented>,
         limits: PointingLimits,
         sync: Option<AxisOffset>,
+        sync_sides: Option<Sides>,
     },
 }
 
@@ -586,6 +589,7 @@ impl Controller {
             Intent::Nudge { daz_deg, del_deg } => self.nudge(daz_deg, del_deg),
             Intent::Orient => self.orient(),
             Intent::GoToTarget(target) => self.go_to_target(target),
+            Intent::SetGearPlay(play) => self.set_gear_play(play),
             Intent::Sync => self.sync(),
             Intent::ClearSync => self.clear_sync(),
             Intent::SaveLog => self.save_log(),
@@ -612,7 +616,8 @@ impl Controller {
                 oriented,
                 limits,
                 sync,
-            } => self.test_pointing(*oriented, limits, sync),
+                sync_sides,
+            } => self.test_pointing(*oriented, limits, sync, sync_sides),
         }
     }
 
@@ -628,7 +633,7 @@ impl Controller {
             track: self.track.as_ref().map(Track::status),
             last_track_end: self.last_track_end.clone(),
             series: self.plots.series(),
-            pointing: self.pointing.view(self.tracking_target()),
+            pointing: self.pointing.view(self.tracking_target(), self.landing()),
             log: self.history.view(),
             config: self.telescope_config.view(),
             focus: self.focus_view(),

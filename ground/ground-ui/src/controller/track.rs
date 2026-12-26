@@ -8,7 +8,7 @@
 use super::jog::Prelude;
 use super::{Controller, FinishGuard, LogKind, Motion};
 use ephemeris::Target;
-use ground_core::pointing::SkyPath;
+use ground_core::pointing::{AxisOffset, Landing, PointingLimits, SkyPath};
 use ground_core::session::{Session, SessionError};
 use ground_core::tracker::path::{AxisTarget, Path, Sweep};
 use ground_core::tracker::plan::TrackerConfig;
@@ -65,6 +65,16 @@ pub(super) struct Followed {
     pub sky: Option<SkyPath>,
     /// The nudges the tracker accepted, added up.
     pub offset: AxisTarget,
+    /// When the axes should rest on the path after the last go-to or nudge.
+    pub landed: SystemTime,
+}
+
+/// How the axes land on a changed path of a track that follows a target.
+pub(super) struct LandingRequest {
+    /// Whether azimuth and elevation land; both do while an earlier landing goes on.
+    pub axes: [bool; 2],
+    pub play: AxisOffset,
+    pub limits: PointingLimits,
 }
 
 /// A path in an event; shown without its contents.
@@ -84,6 +94,8 @@ pub(super) struct Track {
     /// `None` while the track is starting.
     status: Option<watch::Receiver<TrackerStatus>>,
     pub followed: Arc<Mutex<Followed>>,
+    /// The path the track started on: with the landing, for a go-to-target track.
+    first: Arc<dyn Path>,
     /// The target followed, for a go-to-target track.
     pub target: Option<Target>,
     /// Telescope time the path starts being plotted at.
@@ -194,13 +206,26 @@ pub(super) struct Replaced {
     pub uncertain: Option<String>,
 }
 
+/// The axis angles in the session's newest telemetry.
+fn measured(session: &Session) -> Option<AxisTarget> {
+    let state = session.state();
+    let state = state.borrow();
+    let telemetry = &state.telemetry.as_ref()?.message;
+    Some(AxisTarget {
+        az_deg: telemetry.az.as_ref()?.angle_deg.into(),
+        el_deg: telemetry.el.as_ref()?.angle_deg.into(),
+    })
+}
+
 /// Has the running track follow what `change` makes of what it follows now; `followed` changes
-/// only if the tracker takes it. `None` without a tracker: the track is ending, and its end
-/// shows in its status.
+/// only if the tracker takes it. A path that follows a target is entered through a landing if
+/// `landing` is set. `None` without a tracker: the track is ending, and its end shows in its
+/// status.
 pub(super) async fn replace_followed(
     session: &Session,
     slot: TrackerSlot,
     followed: &Mutex<Followed>,
+    landing: Option<LandingRequest>,
     change: impl FnOnce(&Followed) -> Followed,
 ) -> Option<Result<Replaced, TrackError>> {
     let loan = Loan {
@@ -208,8 +233,23 @@ pub(super) async fn replace_followed(
         slot,
     };
     let tracker = loan.tracker.as_ref()?;
-    let next = change(&followed.lock().unwrap());
-    let path: Arc<dyn Path> = Arc::new(Offset(next.base.clone(), next.offset));
+    let mut next = change(&followed.lock().unwrap());
+    let mut path: Arc<dyn Path> = Arc::new(Offset(next.base.clone(), next.offset));
+    if let (Some(landing), Some(sky), Some(measured)) = (landing, &next.sky, measured(session)) {
+        let now = SystemTime::now();
+        let axes = landing.axes.map(|lands| lands || next.landed > now);
+        let landing = Landing::plan(
+            path,
+            sky,
+            axes,
+            now,
+            measured,
+            landing.play,
+            &landing.limits,
+        );
+        next.landed = landing.landed();
+        path = Arc::new(landing);
+    }
     let uncertain = match tracker.replace_path(path.clone()).await {
         Ok(()) => None,
         Err(error) if maybe_applied(&error) => Some(error.to_string()),
@@ -305,31 +345,40 @@ impl Controller {
     }
 
     /// Starts tracking `path` from `now`, plotted from then; `sky` is the path as a sky
-    /// path for a go-to-target track. The caller has checked that no track runs, a session
+    /// path and the landing on it, for a go-to-target track. The caller has checked that no track runs, a session
     /// and time sync exist, and logged the command.
     pub(super) fn start_track(
         &mut self,
         now: SystemTime,
         path: Arc<dyn Path>,
-        sky: Option<(Target, SkyPath)>,
+        sky: Option<(Target, SkyPath, Landing)>,
     ) {
         let (Some(session), Some(estimate)) = (self.link.session.clone(), self.time_sync) else {
             return;
         };
         self.track_ids += 1;
         let id = self.track_ids;
-        let (target, sky) = sky.unzip();
+        let (target, sky, landed, first) = match sky {
+            Some((target, sky, landing)) => {
+                let landed = landing.landed();
+                let first: Arc<dyn Path> = Arc::new(landing);
+                (Some(target), Some(sky), landed, first)
+            }
+            None => (None, None, now, path.clone()),
+        };
         self.track = Some(Track {
             id,
             status: None,
             followed: Arc::new(Mutex::new(Followed {
-                base: path.clone(),
+                base: path,
                 sky,
                 offset: AxisTarget {
                     az_deg: 0.0,
                     el_deg: 0.0,
                 },
+                landed,
             })),
+            first: first.clone(),
             target,
             since_us: estimate.to_telescope_us(now),
             stopping: false,
@@ -344,7 +393,7 @@ impl Controller {
             // Made before the task is polled, so a start cancelled before it ran is told.
             let guard = FinishGuard::new(generation, events, TrackEvent::Cancelled { id });
             async move {
-                let event = start(&session, path, &slot, id).await;
+                let event = start(&session, first, &slot, id).await;
                 guard.finish(event);
             }
         });
@@ -372,6 +421,7 @@ impl Controller {
             LogKind::Command,
             format!("nudge: az {daz_deg:+.3} el {del_deg:+.3} °"),
         );
+        let landing = self.landing_request([daz_deg != 0.0, del_deg != 0.0]);
         let slot = self.tracker.clone();
         let events = self.events.clone();
         self.spawn_motion(false, move |generation| async move {
@@ -382,7 +432,7 @@ impl Controller {
                 az_deg: daz_deg,
                 el_deg: del_deg,
             };
-            let result = replace_followed(&session, slot, &followed, |followed| {
+            let result = replace_followed(&session, slot, &followed, Some(landing), |followed| {
                 offset.az_deg += followed.offset.az_deg;
                 offset.el_deg += followed.offset.el_deg;
                 Followed {
@@ -426,7 +476,7 @@ impl Controller {
                 let trajectory_id = status.borrow().trajectory_id;
                 if let Some(track) = self.track.as_mut() {
                     track.status = Some(status);
-                    let path = track.followed.lock().unwrap().base.clone();
+                    let path = track.first.clone();
                     let since_us = track.since_us;
                     self.plots.open_segment(path, since_us);
                 }
