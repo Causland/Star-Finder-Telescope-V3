@@ -68,8 +68,8 @@ re-taken, the telescope reboots (a dropped link alone does not), or an axis repo
 **Stars as targets.** The ephemeris also holds a compiled-in catalog of the 100
 brightest stars that have an IAU name, with positions at J2000.0. A star's apparent place
 comes from proper motion, precession, nutation and aberration, agreeing with Skyfield to
-within 1 arcminute over 2000–2100. Go, tracking and sync treat a star like a planet; a star that never sets is followed until Stop. The
-Targets panel lists the stars at or above the reachable elevation, and nothing is listed
+within 1 arcminute over 2000–2100. Go, tracking and sync treat a star like a planet; a star that never leaves the reachable elevations is followed until Stop. The
+Targets panel lists the stars at the reachable elevations, and nothing is listed
 without a GPS fix.
 
 **Acceptance target:** after startup orientation, a go-to puts the Moon in the
@@ -118,14 +118,16 @@ of `ground-ui`:
   sync and the nudge. At the start the azimuth axis angle takes the turn nearest the
   current one (a slew of at most half a turn); after that it is unwrapped along the
   path, so it never reverses at north.
-- **Checks before a go-to** (`check_plan`, `plan_end`): the target must be at or above
-  the reachable elevation (`horizon_limit_deg` from `ConfigGet` + 2°), stay there at
-  least 5 minutes, and need no axis rate or acceleration above `max_rate_dps` /
-  `max_accel_dps2` over the next 10 minutes (1 s central differences, from 60 s on:
-  the slew is the telescope's). A refusal is shown as is. The path ends when the target
-  drops below the reachable elevation. The caps are checked only over those first 10
-  minutes: a longer track that later exceeds one ends when the telescope rejects the
-  points, and the rejection is logged.
+- **Checks before a go-to** (`check_plan`, `plan_end`): the target must be at a
+  reachable elevation, from `horizon_limit_deg` (from `ConfigGet`) + 2° to 80°, and stay
+  there at least 5 minutes, and need no axis rate or acceleration above `max_rate_dps` /
+  `max_accel_dps2` over the next 10 minutes (1 s central differences, from 60 s on: the
+  slew is the telescope's). A refusal is shown as is. The path ends when the target
+  leaves the reachable elevations at either end. 80° keeps a target on a base tilted by
+  up to 2° off the high limit switch, at 82° of the axis: a pressed switch blocks the
+  elevation and the track would carry on, pointing at the wrong place. The caps are
+  checked only over those first 10 minutes: a longer track that later exceeds one ends
+  when the telescope rejects the points, and the rejection is logged.
 - **Sync:** while following a target, the measured axis angles of the last second, once
   every sample is within the axes' hold band (`hold_band_deg`, read at Orient) plus 0.2°
   of its setpoint (0.6° in the geared scenario below), minus the model's at the window's

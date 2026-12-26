@@ -146,13 +146,13 @@ fn targets(
                 if row.reachable {
                     ui.label("");
                 } else {
-                    ui.label(RichText::new("below reach").weak());
+                    ui.label(RichText::new("out of reach").weak());
                 }
                 if button(
                     ui,
                     "Go",
                     go_blocked(snapshot, row),
-                    "go to it and follow it until it sets or you Stop",
+                    "go to it and follow it until it leaves the telescope's reach or you Stop",
                 ) {
                     intents.push(Intent::GoToTarget(row.target));
                 }
@@ -178,7 +178,7 @@ fn stars(
         ui.text_edit_singleline(star_filter).labelled_by(label.id);
     });
     if stars.is_empty() {
-        ui.label(RichText::new("no named stars above reach").weak());
+        ui.label(RichText::new("no named stars in reach").weak());
         return;
     }
     let needle = star_filter.trim().to_lowercase();
@@ -206,7 +206,7 @@ fn stars(
                     ui,
                     "Go",
                     go_blocked(snapshot, row),
-                    "go to it and follow it until it sets or you Stop",
+                    "go to it and follow it until it leaves the telescope's reach or you Stop",
                 ) {
                     intents.push(Intent::GoToTarget(row.target));
                 }
@@ -243,7 +243,7 @@ pub(super) fn orient_blocked(snapshot: &Snapshot) -> Option<String> {
 pub(super) fn go_blocked(snapshot: &Snapshot, row: &TargetRow) -> Option<String> {
     blocked(snapshot, Motion::Start).or_else(|| match &snapshot.pointing.orientation {
         OrientationView::Oriented { .. } if row.reachable => no_fix(snapshot),
-        OrientationView::Oriented { .. } => Some("below the telescope's reach".into()),
+        OrientationView::Oriented { .. } => Some("out of the telescope's reach".into()),
         OrientationView::NotOriented {
             reason: Some(reason),
         } => Some(format!("not oriented: {reason}")),

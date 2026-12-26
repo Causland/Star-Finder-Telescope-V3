@@ -162,3 +162,49 @@ fn next_below_when_already_below_is_from() {
         Some(from)
     );
 }
+
+#[test]
+fn next_above_finds_a_planet_climbing_past_a_limit() {
+    let mut from = UNIX_EPOCH + Duration::from_secs(1_900_000_000);
+    let el = |t| Meeus.apparent(Body::Jupiter.into(), t, &DENVER).el_deg;
+    while !(el(from) > 5.0 && el(from) < 14.0 && el(from + Duration::from_secs(600)) > el(from)) {
+        from += Duration::from_secs(600);
+    }
+    let day = Duration::from_secs(86_400);
+    let got = events::next_above(&Meeus, Body::Jupiter.into(), &DENVER, from, day, 15.0).unwrap();
+    // First whole second above the limit.
+    let want = (0..=86_400)
+        .map(|s| from + Duration::from_secs(s))
+        .find(|&t| el(t) > 15.0)
+        .unwrap();
+    let diff = got
+        .duration_since(want)
+        .unwrap_or_else(|e| e.duration())
+        .as_secs_f64();
+    assert!(diff <= 1.0, "next_above off by {diff} s");
+    // Never before the crossing.
+    assert!(el(got) > 15.0, "{}", el(got));
+}
+
+#[test]
+fn next_above_when_already_above_is_from() {
+    let mut from = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    while Meeus.apparent(Body::Moon.into(), from, &DENVER).el_deg < 10.0 {
+        from += Duration::from_secs(600);
+    }
+    let day = Duration::from_secs(86_400);
+    assert_eq!(
+        events::next_above(&Meeus, Body::Moon.into(), &DENVER, from, day, 0.0),
+        Some(from)
+    );
+}
+
+#[test]
+fn next_above_is_none_for_a_limit_never_reached() {
+    let from = UNIX_EPOCH + Duration::from_secs(1_900_000_000);
+    let day = Duration::from_secs(86_400);
+    assert_eq!(
+        events::next_above(&Meeus, Body::Jupiter.into(), &DENVER, from, day, 89.0),
+        None
+    );
+}

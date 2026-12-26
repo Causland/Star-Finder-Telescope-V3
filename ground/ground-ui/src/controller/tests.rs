@@ -1479,7 +1479,8 @@ mod pointing {
     use ephemeris::{Body, Ephemeris, Meeus, Observer, Target};
     use ground_core::pointing::model::{HardIronFit, Orientation};
     use ground_core::pointing::{
-        AxisOffset, ELEVATION_MARGIN_DEG, FIRMWARE_DEFAULT_LIMITS, Oriented, plan_end,
+        AxisOffset, ELEVATION_MARGIN_DEG, FIRMWARE_DEFAULT_LIMITS, MAX_ELEVATION_DEG, Oriented,
+        plan_end,
     };
     use ground_core::tracker::TrackPhase;
     use starfinder_proto::{
@@ -1661,7 +1662,8 @@ mod pointing {
         let reach = FIRMWARE_DEFAULT_LIMITS.horizon_limit_deg + ELEVATION_MARGIN_DEG;
         let rows = &snapshot.pointing.stars;
         for row in rows {
-            assert!(row.reachable && row.el_deg >= reach, "{row:?}");
+            assert!(row.reachable, "{row:?}");
+            assert!((reach..=MAX_ELEVATION_DEG).contains(&row.el_deg), "{row:?}");
             assert!(matches!(row.target, Target::Star(_)));
             assert_eq!(row.magnitude, row.target.magnitude());
             assert!(row.magnitude.is_some());
@@ -1672,7 +1674,10 @@ mod pointing {
             .collect();
         assert!(names.windows(2).all(|w| w[0] <= w[1]), "{names:?}");
         let expected = Target::stars()
-            .filter(|&t| Meeus.apparent(t, SystemTime::now(), &site.observer).el_deg >= reach)
+            .filter(|&t| {
+                let el_deg = Meeus.apparent(t, SystemTime::now(), &site.observer).el_deg;
+                (reach..=MAX_ELEVATION_DEG).contains(&el_deg)
+            })
             .count();
         assert!(
             rows.len().abs_diff(expected) <= 1,
@@ -1716,8 +1721,48 @@ mod pointing {
         assert_eq!(snapshot.pointing.tracking, Some(site.target));
         assert!(logged_text(&snapshot, "go to Polaris"));
         assert!(logged_text(&snapshot, "without end"));
-        assert!(!logged_text(&snapshot, "sets in"));
-        assert!(!logged_text(&snapshot, "dropped below"));
+        assert!(!logged_text(&snapshot, "until it leaves"));
+        assert!(!logged_text(&snapshot, "left the telescope's reach"));
+    }
+
+    /// A place where Jupiter is about 85° up now: near the zenith, above the mount's reach.
+    fn overhead_site() -> Site {
+        let now = SystemTime::now();
+        let target = Target::Body(Body::Jupiter);
+        for lat in (-34..=34).step_by(2) {
+            for lon in (-180..180).step_by(2) {
+                let observer = Observer {
+                    lat_deg: f64::from(lat),
+                    lon_deg: f64::from(lon),
+                    alt_m: 0.0,
+                };
+                let el_deg = Meeus.apparent(target, now, &observer).el_deg;
+                if (83.0..87.0).contains(&el_deg) {
+                    return Site { observer, target };
+                }
+            }
+        }
+        panic!("Jupiter is overhead nowhere");
+    }
+
+    #[tokio::test]
+    async fn a_target_above_the_reach_is_refused() {
+        let site = overhead_site();
+        let (controller, mut fake, _) = oriented_ready(site.observer, None).await;
+        let snapshot = wait_snapshot(&controller, |s| !s.pointing.targets.is_empty()).await;
+        let row = snapshot
+            .pointing
+            .targets
+            .iter()
+            .find(|r| r.target == site.target);
+        assert!(!row.unwrap().reachable, "{row:?}");
+        controller.send(Intent::GoToTarget(site.target));
+        let snapshot = wait_snapshot(&controller, |s| {
+            logged_text(s, "higher than the telescope can reach")
+        })
+        .await;
+        assert!(snapshot.track.is_none());
+        fake.expect_no_command(Duration::from_millis(100)).await;
     }
 
     #[tokio::test]
@@ -2033,12 +2078,12 @@ mod pointing {
     }
 
     #[test]
-    fn a_body_track_reaching_its_end_says_the_body_dropped_below_reach() {
+    fn a_body_track_reaching_its_end_says_the_body_left_the_reach() {
         use super::super::track::track_end_text;
         use ground_core::tracker::TrackEnd;
         assert_eq!(
             track_end_text(&TrackEnd::Completed, Some(Body::Jupiter.into())),
-            "Jupiter dropped below the reachable elevation — track ended"
+            "Jupiter left the telescope's reach — track ended"
         );
         assert_eq!(
             track_end_text(&TrackEnd::Completed, None),

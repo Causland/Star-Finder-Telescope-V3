@@ -26,13 +26,12 @@ pub(super) fn take(slot: &TrackerSlot) -> Option<Tracker> {
 }
 
 /// What the log says when a track ends: a track that follows a target completes only where its
-/// path ends, when the target drops below the reachable elevation.
+/// path ends, when the target leaves the telescope's reach.
 pub(super) fn track_end_text(end: &TrackEnd, target: Option<Target>) -> String {
     match (end, target) {
-        (TrackEnd::Completed, Some(target)) => format!(
-            "{} dropped below the reachable elevation — track ended",
-            target.name()
-        ),
+        (TrackEnd::Completed, Some(target)) => {
+            format!("{} left the telescope's reach — track ended", target.name())
+        }
         (TrackEnd::TelescopeRebooted, _) => "track ended: telescope rebooted".into(),
         _ => format!("track ended: {end:?}"),
     }

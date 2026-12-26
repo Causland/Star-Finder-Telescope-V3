@@ -146,7 +146,7 @@ pub enum Intent {
     PageChanged,
     /// Run the Orient procedure (spin, quiet reading); Stop cancels it.
     Orient,
-    /// Go to the target and follow it until it sets or Stop.
+    /// Go to the target and follow it until it leaves the telescope's reach or Stop.
     GoToTarget(Target),
     /// Sync on the target followed.
     Sync,

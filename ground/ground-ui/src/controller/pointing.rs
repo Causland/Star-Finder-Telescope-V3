@@ -14,14 +14,15 @@ use super::track::{Followed, Replaced, rejected, replace_followed};
 use super::{Controller, FinishGuard, LogKind, Motion, MotionEvent};
 use ephemeris::{Body, Ephemeris, Meeus, Observer, Target};
 use ground_core::pointing::{
-    AxisOffset, ELEVATION_MARGIN_DEG, FIRMWARE_DEFAULT_LIMITS, OrientPhase, Oriented, PLAN_WINDOW,
-    PointingError, PointingLimits, SkyPath, check_plan, fetch_limits, orient, plan_end,
-    settled_axes, sync_offset,
+    AxisOffset, ELEVATION_MARGIN_DEG, FIRMWARE_DEFAULT_LIMITS, MAX_ELEVATION_DEG, OrientPhase,
+    Oriented, PLAN_WINDOW, PointingError, PointingLimits, SkyPath, check_plan, fetch_limits,
+    orient, plan_end, settled_axes, sync_offset,
 };
 use ground_core::session::SessionError;
 use ground_core::time_sync::TimeSyncEstimate;
 use ground_core::tracker::path::{AxisTarget, Path};
 use starfinder_proto::{Config, Mode, Telemetry};
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -31,7 +32,7 @@ pub struct PointingView {
     pub orientation: OrientationView,
     /// Every body, as seen from the GPS fix now; empty without a fix.
     pub targets: Vec<TargetRow>,
-    /// The named stars at or above the reachable elevation now, by name; empty without a fix.
+    /// The named stars in the telescope's reach now, by name; empty without a fix.
     pub stars: Vec<TargetRow>,
     /// The target this app's track follows.
     pub tracking: Option<Target>,
@@ -72,7 +73,7 @@ pub struct TargetRow {
     pub target: Target,
     pub az_deg: f64,
     pub el_deg: f64,
-    /// At or above the reachable elevation (horizon limit plus margin).
+    /// Between the horizon limit plus its margin and the mount's highest elevation.
     pub reachable: bool,
     /// Visual magnitude; `None` for bodies.
     pub magnitude: Option<f64>,
@@ -167,11 +168,10 @@ impl Pointing {
         }
     }
 
-    fn reachable_deg(&self) -> f64 {
-        self.limits
-            .unwrap_or(FIRMWARE_DEFAULT_LIMITS)
-            .horizon_limit_deg
-            + ELEVATION_MARGIN_DEG
+    /// The elevations the telescope can follow a target at, in degrees.
+    fn reach_deg(&self) -> RangeInclusive<f64> {
+        let limits = self.limits.unwrap_or(FIRMWARE_DEFAULT_LIMITS);
+        limits.horizon_limit_deg + ELEVATION_MARGIN_DEG..=MAX_ELEVATION_DEG
     }
 }
 
@@ -360,7 +360,7 @@ impl Controller {
             alt_m: f64::from(gps.alt_m),
         };
         let now = SystemTime::now();
-        let reachable_deg = self.pointing.reachable_deg();
+        let reach_deg = self.pointing.reach_deg();
         let eph = &self.pointing.eph;
         let row = |target: Target| {
             let place = eph.apparent(target, now, &observer);
@@ -368,7 +368,7 @@ impl Controller {
                 target,
                 az_deg: place.az_deg,
                 el_deg: place.el_deg,
-                reachable: place.el_deg >= reachable_deg,
+                reachable: reach_deg.contains(&place.el_deg),
                 magnitude: target.magnitude(),
             }
         };
@@ -501,7 +501,7 @@ impl Controller {
             self.log(
                 LogKind::Warning,
                 format!(
-                    "{what} refused: {} sets in {} min",
+                    "{what} refused: {} leaves the telescope's reach in {} min",
                     target.name(),
                     minutes(left)
                 ),
@@ -511,7 +511,7 @@ impl Controller {
         let sky = path.sky(now);
         let lasting = match end {
             Some(end) => format!(
-                "until it sets in {} min",
+                "until it leaves the telescope's reach in {} min",
                 minutes(end.duration_since(now).unwrap_or_default())
             ),
             None => "without end".into(),

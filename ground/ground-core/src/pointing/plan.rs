@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime};
 
 use ephemeris::{Ephemeris, Observer, Target};
 
-use ephemeris::events::next_below;
+use ephemeris::events::{next_above, next_below};
 use starfinder_proto::{AxisConfig, Config, ConfigGet, ConfigGetReply, request, response};
 
 use super::PointingError;
@@ -35,6 +35,10 @@ pub struct PointingLimits {
 /// Margin above the horizon limit that a target must keep to be reachable, in degrees.
 pub const ELEVATION_MARGIN_DEG: f64 = 2.0;
 
+/// Highest elevation a target may have, in degrees. The mount's high limit switch closes at 82° of
+/// the elevation axis; 2° are left for a tilted base.
+pub const MAX_ELEVATION_DEG: f64 = 80.0;
+
 /// How far ahead [`check_plan`] looks by default.
 pub const PLAN_WINDOW: Duration = Duration::from_secs(600);
 
@@ -43,6 +47,8 @@ pub const PLAN_WINDOW: Duration = Duration::from_secs(600);
 pub enum PlanRefusal {
     #[error("the target is {el_deg:.1}° above the horizon, below the telescope's reach")]
     BelowHorizon { el_deg: f64 },
+    #[error("the target is {el_deg:.1}° above the horizon, higher than the telescope can reach")]
+    AboveReach { el_deg: f64 },
     #[error(
         "following the target needs the {axis} axis to turn at {rate_dps:.2}°/s, faster than it may"
     )]
@@ -120,9 +126,9 @@ pub async fn fetch_limits(session: &Session) -> Result<PointingLimits, PointingE
     Ok(PointingLimits::from_config(&config))
 }
 
-/// When `target`'s apparent elevation first drops below the reachable elevation
-/// (`horizon_limit_deg + ELEVATION_MARGIN_DEG`) within 24 h of `from`; `Some(from)` if it already
-/// is, `None` if it stays reachable for 24 h.
+/// When `target`'s apparent elevation first leaves the telescope's reach within 24 h of `from`:
+/// below `horizon_limit_deg + ELEVATION_MARGIN_DEG` or above [`MAX_ELEVATION_DEG`], whichever
+/// comes first. `Some(from)` if it already has, `None` if it stays reachable for 24 h.
 pub fn plan_end(
     eph: &dyn Ephemeris,
     target: Target,
@@ -130,21 +136,18 @@ pub fn plan_end(
     from: SystemTime,
     limits: &PointingLimits,
 ) -> Option<SystemTime> {
-    next_below(
-        eph,
-        target,
-        observer,
-        from,
-        Duration::from_secs(24 * 3600),
-        limits.horizon_limit_deg + ELEVATION_MARGIN_DEG,
-    )
+    let day = Duration::from_secs(24 * 3600);
+    let lowest_deg = limits.horizon_limit_deg + ELEVATION_MARGIN_DEG;
+    let below = next_below(eph, target, observer, from, day, lowest_deg);
+    let above = next_above(eph, target, observer, from, day, MAX_ELEVATION_DEG);
+    below.into_iter().chain(above).min()
 }
 
 /// The start of the window the telescope's shaper owns: the slew to the path.
 const SLEW_ALLOWANCE: Duration = Duration::from_secs(60);
 
 /// Refuses `path` from `from` if its target's apparent elevation at `from` is below the reachable
-/// elevation, or if following it over `window` (to the path's end, if sooner) needs an axis rate
+/// elevation or above [`MAX_ELEVATION_DEG`], or if following it over `window` (to the path's end, if sooner) needs an axis rate
 /// or acceleration above the caps. Rates and accelerations are central differences of the
 /// path's axis angles at 1 s, from `from` + 60 s on (the slew is shaped by the telescope).
 ///
@@ -159,6 +162,9 @@ pub fn check_plan(
     let el_deg = path.sky(from).el_deg;
     if el_deg < limits.horizon_limit_deg + ELEVATION_MARGIN_DEG {
         return Err(PlanRefusal::BelowHorizon { el_deg });
+    }
+    if el_deg > MAX_ELEVATION_DEG {
+        return Err(PlanRefusal::AboveReach { el_deg });
     }
     check_rates(path, from, window, limits)
 }
@@ -312,6 +318,22 @@ mod tests {
     }
 
     #[test]
+    fn above_reach_is_refused() {
+        let at = |el_deg: f64| {
+            let path = sky_path(move |_| Horizontal {
+                az_deg: 120.0,
+                el_deg,
+            });
+            check_plan(&path, t0(), PLAN_WINDOW, &limits())
+        };
+        match at(80.5) {
+            Err(PlanRefusal::AboveReach { el_deg }) => assert!((el_deg - 80.5).abs() < 1e-9),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(at(79.5), Ok(()));
+    }
+
+    #[test]
     fn too_fast_is_refused_after_the_first_minute() {
         // 50°/s in azimuth for the first 55 s, then still: the slew's business, not refused.
         let early = sky_path(|s| Horizontal {
@@ -362,6 +384,11 @@ mod tests {
             below.to_string(),
             "the target is 8.0° above the horizon, below the telescope's reach"
         );
+        let above = PlanRefusal::AboveReach { el_deg: 84.26 };
+        assert_eq!(
+            above.to_string(),
+            "the target is 84.3° above the horizon, higher than the telescope can reach"
+        );
         let fast = PlanRefusal::TooFast {
             axis: "azimuth",
             rate_dps: 41.256,
@@ -371,6 +398,35 @@ mod tests {
             fast.to_string(),
             "following the target needs the azimuth axis to turn at 41.26°/s, faster than it may"
         );
+    }
+
+    #[test]
+    fn plan_end_is_when_target_climbs_out_of_reach() {
+        // Rising 0.01°/s from 70°: passes 80° at 1000 s.
+        let eph = FnEphemeris::new(|s| Horizontal {
+            az_deg: 180.0,
+            el_deg: 70.0 + 0.01 * s,
+        });
+        let end = |from| plan_end(&eph, Body::Saturn.into(), &observer(), from, &limits());
+        let s = end(t0()).unwrap().duration_since(t0()).unwrap();
+        assert!((s.as_secs_f64() - 1000.0).abs() <= 1.0, "{s:?}");
+        // Already at 85°: now.
+        assert_eq!(end(secs(1500.0)), Some(secs(1500.0)));
+    }
+
+    #[test]
+    fn plan_end_is_the_sooner_of_the_two_ends() {
+        // Up to 85° at 1500 s and down again at 0.01°/s: out of reach from 1000 s.
+        let eph = FnEphemeris::new(|s| Horizontal {
+            az_deg: 180.0,
+            el_deg: 85.0 - 0.01 * (s - 1500.0).abs(),
+        });
+        let end = |from| plan_end(&eph, Body::Saturn.into(), &observer(), from, &limits());
+        let s = end(t0()).unwrap().duration_since(t0()).unwrap();
+        assert!((s.as_secs_f64() - 1000.0).abs() <= 1.0, "{s:?}");
+        // On the way down it leaves at the low end, 12°, at 8800 s.
+        let s = end(secs(2500.0)).unwrap().duration_since(t0()).unwrap();
+        assert!((s.as_secs_f64() - 8800.0).abs() <= 1.0, "{s:?}");
     }
 
     #[test]

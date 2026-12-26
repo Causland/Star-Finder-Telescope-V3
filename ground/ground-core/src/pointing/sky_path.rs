@@ -450,16 +450,17 @@ mod tests {
         let swing = p.at(secs(3600.0)).az_deg - p.at(t0()).az_deg;
         assert!((swing.abs() - 180.0).abs() < 30.0, "swing {swing}");
 
+        // The path is sound, but so near the zenith it is above the mount's reach.
         let limits = super::super::plan::FIRMWARE_DEFAULT_LIMITS;
-        assert_eq!(
+        assert!(matches!(
             super::super::plan::check_plan(
                 &p,
                 secs(1500.0),
                 super::super::plan::PLAN_WINDOW,
                 &limits
             ),
-            Ok(())
-        );
+            Err(super::super::plan::PlanRefusal::AboveReach { .. })
+        ));
     }
 
     #[test]

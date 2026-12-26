@@ -1,4 +1,4 @@
-//! Event search: when a target sinks below an elevation.
+//! Event search: when a target sinks below or climbs above an elevation.
 
 use crate::{Ephemeris, Observer, Target};
 use std::time::{Duration, SystemTime};
@@ -27,31 +27,62 @@ pub fn next_below(
     within: Duration,
     el_deg: f64,
 ) -> Option<SystemTime> {
-    let below = |t: SystemTime| eph.apparent(target, t, observer).el_deg < el_deg;
-    if below(from) {
+    first(from, within, &|t| {
+        eph.apparent(target, t, observer).el_deg < el_deg
+    })
+}
+
+/// First instant ≥ `from` at which the **apparent** (refracted) elevation of
+/// `target` is above `el_deg`, to within a second (the result is never earlier
+/// than the true crossing). `Some(from)` if it is already above; `None` if it
+/// stays at or below `el_deg` until `from + within`. Searches as [`next_below`]
+/// does; a stay above `el_deg` shorter than a step can be missed.
+///
+/// # Panics
+/// If `from + within` overflows [`SystemTime`].
+pub fn next_above(
+    eph: &dyn Ephemeris,
+    target: Target,
+    observer: &Observer,
+    from: SystemTime,
+    within: Duration,
+    el_deg: f64,
+) -> Option<SystemTime> {
+    first(from, within, &|t| {
+        eph.apparent(target, t, observer).el_deg > el_deg
+    })
+}
+
+/// First instant in `[from, from + within]` at which `holds`, by coarse steps and bisection.
+fn first(
+    from: SystemTime,
+    within: Duration,
+    holds: &dyn Fn(SystemTime) -> bool,
+) -> Option<SystemTime> {
+    if holds(from) {
         return Some(from);
     }
     let end = from + within;
     let mut lo = from;
     while lo < end {
         let hi = (lo + STEP).min(end);
-        if below(hi) {
-            return Some(bisect(&below, lo, hi));
+        if holds(hi) {
+            return Some(bisect(holds, lo, hi));
         }
         lo = hi;
     }
     None
 }
 
-/// Narrows `(lo, hi]` with `!below(lo)` and `below(hi)`; returns the final `hi`.
+/// Narrows `(lo, hi]` with `!holds(lo)` and `holds(hi)`; returns the final `hi`.
 fn bisect(
-    below: &dyn Fn(SystemTime) -> bool,
+    holds: &dyn Fn(SystemTime) -> bool,
     mut lo: SystemTime,
     mut hi: SystemTime,
 ) -> SystemTime {
     while hi.duration_since(lo).unwrap_or_default() > RESOLUTION {
         let mid = lo + hi.duration_since(lo).unwrap_or_default() / 2;
-        if below(mid) {
+        if holds(mid) {
             hi = mid;
         } else {
             lo = mid;

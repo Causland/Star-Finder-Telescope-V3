@@ -1157,7 +1157,7 @@ fn no_stars_up_says_so() {
     let mut harness = pointing_harness(with_stars(Vec::new()));
     harness.run();
     harness.get_by_label("Stars (0 up)");
-    harness.get_by_label_contains("no named stars above reach");
+    harness.get_by_label_contains("no named stars in reach");
 }
 
 #[test]
@@ -1218,7 +1218,7 @@ fn pointing_page_lists_targets_and_greys_unreachable() {
     harness.run();
     harness.get_by_label("Moon");
     harness.get_by_label("Mars");
-    harness.get_by_label("below reach");
+    harness.get_by_label("out of reach");
     assert_eq!(go_enabled(&harness), [true, false]);
     harness.query_all_by_label("Go").next().unwrap().click();
     harness.run();
