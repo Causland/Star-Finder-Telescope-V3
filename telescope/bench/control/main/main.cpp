@@ -17,6 +17,7 @@
 #include "core/dispatch/command_dispatcher.hpp"
 #include "core/gps/gps.hpp"
 #include "core/hw/byte_stream.hpp"
+#include "core/hw/camera_sensor.hpp"
 #include "core/hw/digital_input.hpp"
 #include "core/hw/imu_sensor.hpp"
 #include "core/hw/pulse_capture.hpp"
@@ -33,6 +34,7 @@
 #include "core/telemetry/telemetry.hpp"
 #include "core/trajectory/trajectory_executor.hpp"
 #include "core/vec3.hpp"
+#include "esp32/esp_firmware_target.hpp"
 #include "esp32/gpio_digital_input.hpp"
 #include "esp32/i2c_bus.hpp"
 #include "esp32/imu_reader.hpp"
@@ -44,7 +46,9 @@
 #include "esp32/runtime.hpp"
 #include "esp32/uart_byte_stream.hpp"
 #include "esp32/wifi_ap.hpp"
+#include "runtime/camera_runner.hpp"
 #include "runtime/control_runner.hpp"
+#include "runtime/ota_service.hpp"
 
 #include <esp_app_desc.h>
 #include <esp_err.h>
@@ -203,6 +207,22 @@ class OpenSwitch final : public core::DigitalInput
 {
 public:
   [[nodiscard]] bool active() override { return false; }
+};
+
+/// The camera the bench does not have: every call fails. The dispatcher refuses camera requests
+/// before they get here; the runtime needs one to step.
+class AbsentCamera final : public core::CameraSensor
+{
+public:
+  [[nodiscard]] bool configure(const core::CameraSettings_t& /*settings*/) override
+  {
+    return false;
+  }
+  [[nodiscard]] core::CameraLimits_t limits() const override { return {}; }
+  [[nodiscard]] bool startCapture(core::Resolution /*resolution*/) override { return false; }
+  [[nodiscard]] std::optional<std::size_t> frameSize() override { return 0; }
+  [[nodiscard]] std::size_t read(std::span<std::byte> /*out*/) override { return 0; }
+  [[nodiscard]] std::size_t fifoLimitBytes() const override { return 0; }
 };
 
 /// Where the bench's IMU samples come from.
@@ -385,6 +405,12 @@ const char* reasonName(core::RejectReason reason)
     return "id_mismatch";
   case core::RejectReason::BUSY:
     return "busy";
+  case core::RejectReason::OTA_FAILED:
+    return "ota_failed";
+  case core::RejectReason::CAMERA_BUSY:
+    return "camera_busy";
+  case core::RejectReason::OUT_OF_RANGE:
+    return "out_of_range";
   }
   return "?";
 }
@@ -428,9 +454,11 @@ public:
                   m_telemetry,
                   config,
                   m_gps,
+                  m_ota,
                   {.forwarder = m_forwarder,
                    .tickEvents = m_tickEvents,
-                   .networkEvents = m_networkEvents}}
+                   .networkEvents = m_networkEvents},
+                  m_cameraRunner}
   {
   }
 
@@ -899,7 +927,13 @@ private:
   core::TickEventDetector m_tickEvents;       ///< Filled by `ticked`; control task only.
   core::NetworkEventDetector m_networkEvents; ///< Filled by the network task.
   core::LogForwarder m_forwarder;             ///< Log forwarding; network task only.
-  esp32::Runtime m_runtime;                   ///< Control and network tasks.
+  /// The update session the runtime needs. No update can start: the control loop is given no
+  /// update gate, so it refuses every `BeginUpdate`.
+  esp32::EspFirmwareTarget m_firmware;
+  runtime::OtaService m_ota{m_firmware};
+  AbsentCamera m_camera;                          ///< Stands in for the camera.
+  runtime::CameraRunner m_cameraRunner{m_camera}; ///< Steps `m_camera`; always idle.
+  esp32::Runtime m_runtime;                       ///< Control, network, OTA and camera tasks.
 
   uint32_t m_nextTag{};                    ///< Last local tag offset used; console task only.
   uint64_t m_tickStartUs{};                ///< Start of the current tick; control task only.

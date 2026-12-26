@@ -15,3 +15,6 @@ CONFIG_MCPWM_ISR_CACHE_SAFE=y
 # Loading the config at boot puts several whole configs on the main task's stack; its deepest
 # path, an invalid stored config, uses about 3.4 KB, too close to the default 4 KB (3584 + 512).
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144
+
+# A 1.5 MB app partition: the bench links the whole runtime and nearly fills the default 1 MB.
+CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
