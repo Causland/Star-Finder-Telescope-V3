@@ -52,6 +52,8 @@ pub struct SimTruth {
     pub az_shaft_deg: f64,
     /// Elevation servo shaft angle since startup, in degrees.
     pub el_shaft_deg: f64,
+    /// True focus axis angle, in degrees.
+    pub focus_axis_deg: f64,
 }
 
 impl SimTruth {
@@ -59,6 +61,7 @@ impl SimTruth {
     fn parse(json: &str) -> Option<SimTruth> {
         let az = object(json, "az")?;
         let el = object(json, "el")?;
+        let focus = object(json, "focus")?;
         Some(SimTruth {
             t_us: value(json, "t_us")?.parse().ok()?,
             tube_az_deg: value(json, "tube_az_deg")?.parse().ok()?,
@@ -68,6 +71,7 @@ impl SimTruth {
             el_axis_deg: value(el, "axis_deg")?.parse().ok()?,
             az_shaft_deg: value(az, "shaft_deg")?.parse().ok()?,
             el_shaft_deg: value(el, "shaft_deg")?.parse().ok()?,
+            focus_axis_deg: value(focus, "axis_deg")?.parse().ok()?,
         })
     }
 }

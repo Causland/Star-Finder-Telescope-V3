@@ -1,5 +1,5 @@
 //! The one way focus is moved: nudges from a ground-side target, stop, and a status read
-//! from telemetry. Camera autofocus will build on this.
+//! from telemetry. [`crate::autofocus`] moves it too.
 
 use crate::session::{Session, SessionError, refusal_text};
 use starfinder_proto::{AxisState, Telemetry, focus};
@@ -94,7 +94,7 @@ pub struct Focuser {
     state: Arc<Mutex<State>>,
 }
 
-fn active_limit(focus: &AxisState) -> Option<FocusLimit> {
+pub(crate) fn active_limit(focus: &AxisState) -> Option<FocusLimit> {
     if focus.limit_low {
         Some(FocusLimit::Low)
     } else if focus.limit_high {

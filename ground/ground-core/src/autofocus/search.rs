@@ -97,7 +97,7 @@ impl Search {
     }
 
     /// The next step. After `Measure` at least one `record` or `limit` must follow.
-    pub fn next(&mut self) -> Result<Step, SearchError> {
+    pub fn next_step(&mut self) -> Result<Step, SearchError> {
         if self.pass.is_empty() {
             if self.fine {
                 return self.finish();
@@ -297,7 +297,7 @@ mod tests {
             self.angle = start;
             let mut search = Search::new(start);
             for _ in 0..100 {
-                match search.next()? {
+                match search.next_step()? {
                     Step::Done { deg, .. } => return Ok(deg),
                     Step::Measure { deg, run_up } => {
                         if run_up {
