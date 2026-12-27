@@ -1973,6 +1973,134 @@ mod pointing {
         assert_off(last, (0.0, 0.0));
     }
 
+    /// Following a target, at rest on it, with centring on its way: live view is on, and no frame
+    /// has arrived.
+    async fn centring() -> (ControllerHandle, Fake, u16) {
+        let site = site();
+        let (controller, mut fake, port) = oriented_ready(site.observer, None).await;
+        go_to(&controller, &mut fake, site.target).await;
+        landed(&controller, &mut fake).await;
+        controller.send(Intent::Centre);
+        let command = next(&mut fake).await;
+        let on = matches!(&command, request::Command::LiveView(live_view) if live_view.enabled);
+        assert!(on, "{command:?}");
+        fake.accept().await;
+        wait_snapshot(&controller, |s| s.centring() && s.camera.live_view_on).await;
+        (controller, fake, port)
+    }
+
+    fn nudge_up() -> Intent {
+        Intent::Nudge {
+            daz_deg: 0.0,
+            del_deg: 0.1,
+        }
+    }
+
+    #[tokio::test]
+    async fn centring_says_why_it_cannot_start() {
+        let site = site();
+        let (controller, mut fake, _) = oriented_ready(site.observer, None).await;
+        let failed = |s: &Snapshot, why: &str| matches!(&s.pointing.centre, CentreView::Failed(error) if error == why);
+        controller.send(Intent::Centre);
+        wait_snapshot(&controller, |s| failed(s, "not following a target")).await;
+        go_to(&controller, &mut fake, site.target).await;
+        controller.send(Intent::Centre);
+        wait_snapshot(&controller, |s| failed(s, "still settling on the target")).await;
+        assert!(!controller.snapshot().borrow().camera.live_view_on);
+    }
+
+    #[tokio::test]
+    async fn nothing_else_moves_the_telescope_while_centring() {
+        let (controller, _fake, _) = centring().await;
+        let refused = "centring is running";
+        for (intent, what) in [
+            (nudge_up(), "nudge"),
+            (Intent::Sync, "sync"),
+            (Intent::ClearSync, "clear sync"),
+            (Intent::Orient, "orient"),
+            (
+                Intent::GoTo {
+                    az_deg: 0.0,
+                    el_deg: 0.0,
+                },
+                "go-to",
+            ),
+        ] {
+            controller.send(intent);
+            wait_snapshot(&controller, |s| {
+                s.log
+                    .iter()
+                    .any(|entry| entry.text.contains(what) && entry.text.contains(refused))
+            })
+            .await;
+        }
+        controller.send(Intent::CameraDir("/photos".into()));
+        controller.send(Intent::CameraTakePhoto);
+        wait_snapshot(&controller, |s| {
+            s.camera.photo == PhotoStatus::Failed(refused.into())
+        })
+        .await;
+        controller.send(Intent::Autofocus);
+        let snapshot = wait_snapshot(&controller, |s| {
+            matches!(&s.focus.autofocus, AutofocusView::Failed(error) if error.contains(refused))
+        })
+        .await;
+        assert!(snapshot.centring());
+        assert_eq!(snapshot.pointing.sync, None);
+    }
+
+    #[tokio::test]
+    async fn cancelling_centring_leaves_the_track() {
+        let (controller, mut fake, _) = centring().await;
+        controller.send(Intent::CentreCancel);
+        let snapshot = wait_snapshot(&controller, |s| !s.centring()).await;
+        assert_eq!(snapshot.pointing.centre, CentreView::Stopped);
+        assert!(snapshot.track.is_some());
+        // The tracker is free for the next command.
+        controller.send(nudge_up());
+        accept_splice(&mut fake).await;
+        wait_snapshot(&controller, |s| logged_text(s, "nudge accepted")).await;
+    }
+
+    #[tokio::test]
+    async fn stop_ends_centring_and_the_track() {
+        let (controller, mut fake, _) = centring().await;
+        controller.send(Intent::Stop);
+        loop {
+            // A top-up may be on its way.
+            let command = next(&mut fake).await;
+            fake.accept().await;
+            if is_abort(&command) {
+                break;
+            }
+        }
+        let snapshot = wait_snapshot(&controller, |s| s.track.is_none() && !s.centring()).await;
+        assert!(!matches!(snapshot.pointing.centre, CentreView::Done { .. }));
+        assert_eq!(snapshot.pointing.sync, None);
+    }
+
+    #[tokio::test]
+    async fn turning_live_view_off_ends_centring() {
+        let (controller, _fake, _) = centring().await;
+        controller.send(Intent::CameraLiveView(false));
+        let snapshot = wait_snapshot(&controller, |s| !s.centring()).await;
+        assert_eq!(snapshot.pointing.centre, CentreView::Stopped);
+        assert!(snapshot.track.is_some());
+    }
+
+    #[tokio::test]
+    async fn centring_without_a_picture_fails_and_does_not_sync() {
+        let (controller, _fake, _) = centring().await;
+        let snapshot =
+            wait_snapshot_for(Duration::from_secs(8), &controller, |s| !s.centring()).await;
+        assert_eq!(
+            snapshot.pointing.centre,
+            CentreView::Failed("no live-view frames arrive".into())
+        );
+        assert_eq!(snapshot.pointing.sync, None);
+        assert!(snapshot.track.is_some());
+    }
+
     #[tokio::test]
     async fn sync_refused_while_landing() {
         let site = site();

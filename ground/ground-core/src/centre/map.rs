@@ -48,7 +48,7 @@ impl CameraMap {
             let (a, b, _, _) = parts(l);
             a * a + b * b
         });
-        if !(spread > 1e-9) {
+        if spread.is_nan() || spread <= 1e-9 {
             return None;
         }
         let re = mean(&|l| {

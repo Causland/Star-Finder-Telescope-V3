@@ -115,6 +115,8 @@ fn photo_blocked(snapshot: &Snapshot) -> Option<&'static str> {
         Some("taking a photo…")
     } else if snapshot.autofocus_running() {
         Some("autofocus is running")
+    } else if snapshot.centring() {
+        Some("centring is running")
     } else if snapshot.camera.dir.is_none() {
         Some("choose a folder to save in")
     } else {

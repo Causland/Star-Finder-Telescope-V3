@@ -10,9 +10,9 @@ use super::{
     overview, pointing, stop_wins, telemetry,
 };
 use crate::controller::{
-    AutofocusView, CameraLimits, ConnectionView, ControllerHandle, Counters, DecodedImage, Dir,
-    FocusDir, FocusView, ImageSummary, Intent, JogMode, LogEntry, LogKind, OrientationView,
-    PhotoStatus, PointingView, Snapshot, StepSize, TargetRow, TelescopeLevel,
+    AutofocusView, CameraLimits, CentreView, ConnectionView, ControllerHandle, Counters,
+    DecodedImage, Dir, FocusDir, FocusView, ImageSummary, Intent, JogMode, LogEntry, LogKind,
+    OrientationView, PhotoStatus, PointingView, Snapshot, StepSize, TargetRow, TelescopeLevel,
 };
 use eframe::egui;
 use egui_kittest::Harness;
@@ -20,6 +20,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use ephemeris::{Body, Target};
 use ground_core::autofocus::Progress;
 use ground_core::camera::CameraSettings;
+use ground_core::centre::Progress as CentreProgress;
 use ground_core::config_fields::{Kind, Value, fields, partial_config};
 use ground_core::ota::{OtaError, OtaProgress};
 use ground_core::pointing::AxisOffset;
@@ -1239,6 +1240,72 @@ fn sync_is_greyed_while_landing() {
         super::pointing::sync_blocked(&snapshot).as_deref(),
         Some("still settling on the target")
     );
+}
+
+/// The Pointing page of a telescope that follows the Moon.
+fn following() -> Snapshot {
+    let mut snapshot = with_stars(two_stars());
+    snapshot.pointing.tracking = Some(Body::Moon.into());
+    snapshot.track = Some(tracking_status());
+    snapshot
+}
+
+#[test]
+fn centre_button_starts_and_cancels() {
+    let mut harness = pointing_harness(following());
+    harness.get_by_label("Centre and sync").click();
+    harness.run();
+    assert!(matches!(harness.state().intents[..], [Intent::Centre]));
+
+    let mut snapshot = following();
+    snapshot.pointing.centre = CentreView::Running(CentreProgress::Searching {
+        looked: 2,
+        places: 33,
+    });
+    let mut harness = pointing_harness(snapshot);
+    harness.get_by_label("looking for it: place 3 of 33");
+    assert!(harness.query_by_label("Centre and sync").is_none());
+    assert!(disabled(&harness, "Sync on Moon"));
+    harness.get_by_label("Cancel centring").click();
+    harness.run();
+    assert!(matches!(
+        harness.state().intents[..],
+        [Intent::CentreCancel]
+    ));
+}
+
+#[test]
+fn centring_shows_how_it_ended_and_why_it_cannot_start() {
+    for (view, text) in [
+        (
+            CentreView::Done {
+                picture_width_deg: 2.42,
+            },
+            "centred; the picture is 2.4° wide",
+        ),
+        (CentreView::Stopped, "centring stopped"),
+        (
+            CentreView::Failed("the target left the picture".into()),
+            "centring: the target left the picture",
+        ),
+    ] {
+        let mut snapshot = following();
+        snapshot.pointing.centre = view;
+        let harness = pointing_harness(snapshot);
+        harness.get_by_label(text);
+        assert!(!disabled(&harness, "Centre and sync"));
+    }
+    let mut snapshot = following();
+    snapshot.pointing.landing = true;
+    assert!(disabled(&pointing_harness(snapshot), "Centre and sync"));
+    let harness = pointing_harness(with_stars(two_stars()));
+    assert!(disabled(&harness, "Centre and sync"));
+}
+
+#[test]
+fn a_stop_frame_drops_a_centring_start() {
+    let kept = stop_wins(vec![Intent::Stop, Intent::Centre]);
+    assert!(matches!(kept[..], [Intent::Stop]));
 }
 
 #[test]

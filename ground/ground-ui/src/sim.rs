@@ -1,6 +1,7 @@
 //! Starts `telescope-sim` as a child process on free ports, for trying the app without
 //! hardware.
 
+use crate::sim_sky;
 use std::io::{BufRead, BufReader};
 use std::net::{SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
@@ -41,8 +42,8 @@ pub struct SimProcess {
     /// Where it sends live view.
     pub live_view_port: u16,
     child: Child,
-    // Kept open: the simulator reads scenario events and fault commands from it.
-    _stdin: Option<ChildStdin>,
+    // Kept open: the simulator reads commands from it. `show_sky` takes it.
+    stdin: Option<ChildStdin>,
     _settings: tempfile::TempDir,
     // Held so the simulator's truth datagrams have somewhere to go.
     _truth: UdpSocket,
@@ -148,10 +149,17 @@ impl SimProcess {
             log_port,
             live_view_port,
             child,
-            _stdin: stdin,
+            stdin,
             _settings: settings,
             _truth: truth,
         })
+    }
+
+    /// From now on the simulated camera sees the sky as it is, instead of a test disk.
+    pub fn show_sky(&mut self) {
+        if let Some(stdin) = self.stdin.take() {
+            sim_sky::feed(stdin);
+        }
     }
 }
 

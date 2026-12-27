@@ -266,6 +266,7 @@ impl Controller {
         if !on {
             // It cannot see.
             self.autofocus_cancel();
+            self.centre_cancel();
         }
         self.camera.live_view_on = on;
         self.camera.live_view_dirty = true;
@@ -479,6 +480,9 @@ impl Controller {
         }
         if self.autofocus_running() {
             return self.camera_photo_failed("autofocus is running");
+        }
+        if self.centring() {
+            return self.camera_photo_failed("centring is running");
         }
         self.log(LogKind::Command, "photo");
         self.camera.photo = PhotoStatus::Taking;

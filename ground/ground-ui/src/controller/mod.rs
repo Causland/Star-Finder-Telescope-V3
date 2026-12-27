@@ -4,6 +4,7 @@
 
 mod autofocus;
 mod camera;
+mod centre;
 mod config;
 mod connection;
 mod firmware;
@@ -22,6 +23,8 @@ use self::autofocus::AutofocusState;
 pub use self::autofocus::AutofocusView;
 use self::camera::{CameraEvent, CameraState, next_frame};
 pub use self::camera::{CameraLimits, CameraView, DecodedImage, PhotoStatus};
+pub use self::centre::CentreView;
+use self::centre::{CentreEvent, CentreState};
 use self::config::{ConfigEvent, ConfigState};
 pub use self::config::{ConfigFile, ConfigOp, ConfigView};
 use self::connection::{Link, StopEvent, StopState};
@@ -84,6 +87,8 @@ pub struct ControllerConfig {
     pub live_view_addr: SocketAddr,
     /// The simulator `StartSim` runs; `None` looks for it (`sim::find_binary`).
     pub sim_binary: Option<std::path::PathBuf>,
+    /// The simulator's camera sees the sky; else a test disk, wherever the telescope points.
+    pub sim_sky: bool,
     /// How Orient runs.
     pub orient: OrientConfig,
     /// Sync needs every measured axis angle over its window within the axes' hold band
@@ -106,6 +111,7 @@ impl Default for ControllerConfig {
             telescope_log_addr: SocketAddr::from(([0, 0, 0, 0], 8002)),
             live_view_addr: SocketAddr::from(([0, 0, 0, 0], 8005)),
             sim_binary: None,
+            sim_sky: true,
             orient: OrientConfig::default(),
             sync_overshoot_deg: 0.2,
         }
@@ -156,6 +162,11 @@ pub enum Intent {
     /// Sync on the target followed.
     Sync,
     ClearSync,
+    /// Find the target followed in the live view, which is turned on for it, bring it to the
+    /// middle and sync on it.
+    Centre,
+    /// End centring; the track goes on.
+    CentreCancel,
     /// Write the whole log to a file.
     SaveLog,
     /// Stage a config edit; a value equal to the telescope's unstages the path.
@@ -426,6 +437,7 @@ struct Controller {
     plots: Plots,
 
     pointing: Pointing,
+    centre: CentreState,
 
     /// The telescope's config and the edits staged on it.
     telescope_config: ConfigState,
@@ -482,6 +494,7 @@ impl Controller {
             counters: Counters::default(),
             plots: Plots::default(),
             pointing: Pointing::default(),
+            centre: CentreState::default(),
             telescope_config: ConfigState::default(),
             config_events,
             config_events_rx,
@@ -541,6 +554,7 @@ impl Controller {
                     MotionEvent::Move(event) => self.move_event(generation, event),
                     MotionEvent::Track(event) => self.track_event(generation, event),
                     MotionEvent::Pointing(event) => self.pointing_event(event),
+                    MotionEvent::Centre { id, event } => self.centre_event(id, event),
                 },
                 Some((session_id, event)) = self.config_events_rx.recv() => {
                     self.config_event(session_id, event);
@@ -601,6 +615,8 @@ impl Controller {
             Intent::SetGearPlay(play) => self.set_gear_play(play),
             Intent::Sync => self.sync(),
             Intent::ClearSync => self.clear_sync(),
+            Intent::Centre => self.centre_start(),
+            Intent::CentreCancel => self.centre_cancel(),
             Intent::SaveLog => self.save_log(),
             Intent::ConfigStage { path, value } => self.config_stage(path, value),
             Intent::ConfigUnstage(path) => self.config_unstage(path),
@@ -644,7 +660,10 @@ impl Controller {
             track: self.track.as_ref().map(Track::status),
             last_track_end: self.last_track_end.clone(),
             series: self.plots.series(),
-            pointing: self.pointing.view(self.tracking_target(), self.landing()),
+            pointing: PointingView {
+                centre: self.centre.view.clone(),
+                ..self.pointing.view(self.tracking_target(), self.landing())
+            },
             log: self.history.view(),
             config: self.telescope_config.view(),
             focus: self.focus_view(),
@@ -724,6 +743,11 @@ enum MotionEvent {
     Move(MoveEvent),
     Track(TrackEvent),
     Pointing(PointingEvent),
+    /// News of centring run number `id`.
+    Centre {
+        id: u64,
+        event: CentreEvent,
+    },
 }
 
 impl From<StopEvent> for MotionEvent {

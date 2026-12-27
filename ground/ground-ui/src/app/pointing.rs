@@ -4,9 +4,10 @@
 //! A button the controller would refuse is greyed, and its hover says why.
 
 use super::{theme, widgets};
-use crate::controller::{Intent, Motion, OrientationView, Snapshot, TargetRow};
+use crate::controller::{CentreView, Intent, Motion, OrientationView, Snapshot, TargetRow};
 use crate::times::hour_minute;
 use eframe::egui::{self, RichText};
+use ground_core::centre::Progress;
 use ground_core::pointing::{AxisOffset, MAX_GEAR_PLAY_DEG, OrientPhase};
 use ground_core::tracker::TrackPhase;
 
@@ -112,12 +113,59 @@ fn sync(ui: &mut egui::Ui, snapshot: &Snapshot, intents: &mut Vec<Intent>) {
         let clear = pointing
             .sync
             .is_none()
-            .then(|| "no sync to clear".to_string());
+            .then(|| "no sync to clear".to_string())
+            .or_else(|| {
+                snapshot
+                    .centring()
+                    .then(|| "centring is running".to_string())
+            });
         if button(ui, "Clear sync", clear, "drop the sync offset") {
             intents.push(Intent::ClearSync);
         }
     });
+    centre(ui, snapshot, intents);
     gear_play(ui, pointing.gear_play, intents);
+}
+
+/// The Centre button, or Cancel while it runs, and how the run is going or ended.
+fn centre(ui: &mut egui::Ui, snapshot: &Snapshot, intents: &mut Vec<Intent>) {
+    let view = &snapshot.pointing.centre;
+    if let CentreView::Running(progress) = view {
+        if ui.button("Cancel centring").clicked() {
+            intents.push(Intent::CentreCancel);
+        }
+        ui.label(match progress {
+            Progress::Searching { places: 0, .. } => "looking for it in the live view".into(),
+            Progress::Searching { looked, places } => {
+                format!("looking for it: place {} of {places}", looked + 1)
+            }
+            Progress::Learning => "making small moves to see how the camera sits".into(),
+            Progress::Approaching { off_deg } => format!("{off_deg:.2}° from the middle"),
+        });
+        return;
+    }
+    if button(
+        ui,
+        "Centre and sync",
+        snapshot.centre_refusal().map(Into::into),
+        "find the target in the live view, bring it to the middle, then sync on it; focus first",
+    ) {
+        intents.push(Intent::Centre);
+    }
+    match view {
+        CentreView::Idle | CentreView::Running(_) => {}
+        CentreView::Done { picture_width_deg } => {
+            ui.label(format!(
+                "centred; the picture is {picture_width_deg:.1}° wide"
+            ));
+        }
+        CentreView::Stopped => {
+            ui.label("centring stopped");
+        }
+        CentreView::Failed(error) => {
+            ui.colored_label(theme::ERROR, format!("centring: {error}"));
+        }
+    }
 }
 
 fn gear_play(ui: &mut egui::Ui, before: AxisOffset, intents: &mut Vec<Intent>) {

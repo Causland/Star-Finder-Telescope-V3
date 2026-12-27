@@ -244,7 +244,10 @@ impl Controller {
         })
         .await;
         match started {
-            Ok(Ok(sim)) => {
+            Ok(Ok(mut sim)) => {
+                if self.config.sim_sky {
+                    sim.show_sky();
+                }
                 let telescope = sim.telescope;
                 let telemetry = SocketAddr::from(([127, 0, 0, 1], sim.telemetry_port));
                 let logs = SocketAddr::from(([127, 0, 0, 1], sim.log_port));

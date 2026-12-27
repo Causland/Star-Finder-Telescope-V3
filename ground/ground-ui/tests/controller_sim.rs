@@ -3,8 +3,8 @@
 
 use ground_core::tracker::TrackPhase;
 use ground_ui::controller::{
-    AutofocusView, ConnectionView, ControllerConfig, ControllerHandle, Dir, Intent, LogKind,
-    Snapshot,
+    AutofocusView, CentreView, ConnectionView, ControllerConfig, ControllerHandle, Dir, Intent,
+    LogKind, OrientationView, Snapshot,
 };
 use starfinder_proto::Mode;
 use std::net::{SocketAddr, TcpStream};
@@ -351,7 +351,12 @@ async fn link_drop_reconnects_and_keeps_the_track() {
 /// 3° of its target.
 #[tokio::test(flavor = "multi_thread")]
 async fn autofocus_finds_the_simulators_best_focus() {
-    let app = App::new();
+    // On the test disk: the sky is only bright where a target is.
+    let app = App::with_config(ControllerConfig {
+        telescope_log_addr: ([127, 0, 0, 1], 0).into(),
+        sim_sky: false,
+        ..ControllerConfig::default()
+    });
     app.start_sim().await;
     app.send(Intent::Autofocus);
     let snapshot = app
@@ -366,5 +371,64 @@ async fn autofocus_finds_the_simulators_best_focus() {
         panic!("{:?}", snapshot.focus.autofocus);
     };
     assert!((angle_deg - 40.0).abs() <= 4.0, "{angle_deg}");
+    app.exit().await;
+}
+
+/// What a user does under the simulated sky: orient, go to a target, focus on it if it shows, then
+/// centre and sync.
+#[tokio::test(flavor = "multi_thread")]
+async fn centres_and_syncs_on_the_brightest_target_up() {
+    let app = App::new();
+    app.start_sim().await;
+    let fixed = |s: &Snapshot| s.telemetry.as_ref().is_some_and(|t| t.gps.is_some());
+    app.wait(Duration::from_secs(15), |s| {
+        fixed(s) && !s.pointing.stars.is_empty()
+    })
+    .await;
+    app.send(Intent::Orient);
+    let snapshot = app
+        .wait(Duration::from_secs(60), |s| {
+            matches!(s.pointing.orientation, OrientationView::Oriented { .. })
+        })
+        .await;
+    let row = snapshot
+        .pointing
+        .stars
+        .iter()
+        .filter(|row| (20.0..70.0).contains(&row.el_deg))
+        .min_by(|a, b| a.magnitude.unwrap().total_cmp(&b.magnitude.unwrap()))
+        .expect("a star");
+    println!("{row:?}");
+    app.send(Intent::GoToTarget(row.target));
+    app.wait(Duration::from_secs(60), |s| {
+        s.track
+            .as_ref()
+            .is_some_and(|t| t.phase == TrackPhase::Tracking)
+            && !s.pointing.landing
+    })
+    .await;
+    app.send(Intent::Centre);
+    let snapshot = app
+        .wait(Duration::from_secs(200), |s| {
+            matches!(
+                s.pointing.centre,
+                CentreView::Done { .. } | CentreView::Failed(_)
+            )
+        })
+        .await;
+    let CentreView::Done { picture_width_deg } = snapshot.pointing.centre else {
+        panic!("{:?}", snapshot.pointing.centre);
+    };
+    assert!((picture_width_deg - 2.4).abs() < 0.5, "{picture_width_deg}");
+    let snapshot = app
+        .wait(Duration::from_secs(5), |s| s.pointing.sync.is_some())
+        .await;
+    let sync = snapshot.pointing.sync.unwrap();
+    // The scenario's magnetometer is off by a degree or two of heading.
+    assert!(
+        sync.az_deg.abs() < 5.0 && sync.el_deg.abs() < 1.0,
+        "{sync:?}"
+    );
+    println!("{sync:?}");
     app.exit().await;
 }

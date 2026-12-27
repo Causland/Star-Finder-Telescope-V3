@@ -11,7 +11,7 @@
 //! and stops a track that follows a target.
 
 use super::track::{Followed, LandingRequest, Replaced, rejected, replace_followed};
-use super::{Controller, FinishGuard, LogKind, Motion, MotionEvent};
+use super::{CentreView, Controller, FinishGuard, LogKind, Motion, MotionEvent, Refusal};
 use ephemeris::{Body, Ephemeris, Meeus, Observer, Target};
 use ground_core::pointing::{
     AxisOffset, ELEVATION_MARGIN_DEG, FIRMWARE_DEFAULT_LIMITS, Landing, MAX_ELEVATION_DEG,
@@ -46,6 +46,7 @@ pub struct PointingView {
     pub utc_warning: Option<String>,
     /// The limits plans keep to: read at Orient, refreshed after an accepted config change.
     pub limits: Option<PointingLimits>,
+    pub centre: CentreView,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -176,6 +177,7 @@ impl Pointing {
             gear_play: self.gear_play,
             utc_warning: self.utc_warning.clone(),
             limits: self.limits,
+            centre: CentreView::default(),
         }
     }
 
@@ -274,6 +276,11 @@ impl Controller {
     /// The target this app's track follows.
     pub(super) fn tracking_target(&self) -> Option<Target> {
         self.track.as_ref().and_then(|track| track.target)
+    }
+
+    /// The limits plans keep to, once read.
+    pub(super) fn pointing_limits(&self) -> Option<PointingLimits> {
+        self.pointing.limits
     }
 
     /// Whether Orient runs.
@@ -660,12 +667,32 @@ impl Controller {
             );
             return;
         };
-        let Some(oriented) = self.pointing.oriented.as_ref() else {
-            return;
-        };
         let mid_us = (window[0].0 + window[window.len() - 1].0) / 2;
-        let mid = estimate.to_utc(mid_us);
-        let offset = sync_offset(&sky, mid, measured);
+        self.sync_at(
+            id,
+            followed,
+            target,
+            &sky,
+            estimate.to_utc(mid_us),
+            measured,
+        );
+    }
+
+    /// Syncs track `id`, which follows `target` along `sky`: at `mid` the target was where the
+    /// telescope points with its axes at `measured`. False without an orientation.
+    pub(super) fn sync_at(
+        &mut self,
+        id: u64,
+        followed: Arc<std::sync::Mutex<Followed>>,
+        target: Target,
+        sky: &SkyPath,
+        mid: SystemTime,
+        measured: AxisTarget,
+    ) -> bool {
+        let Some(oriented) = self.pointing.oriented.as_ref() else {
+            return false;
+        };
+        let offset = sync_offset(sky, mid, measured);
         let now = SystemTime::now();
         // On the turn of the path it replaces.
         let current_az = sky.model_axes(now).az_deg + offset.az_deg;
@@ -683,18 +710,28 @@ impl Controller {
         self.log(
             LogKind::Command,
             format!(
-                "{what}: offsets az {:+.3} el {:+.3} °",
-                offset.az_deg, offset.el_deg
+                "sync on {}: offsets az {:+.3} el {:+.3} °",
+                target.name(),
+                offset.az_deg,
+                offset.el_deg
             ),
         );
         self.pointing.sync_seq += 1;
         self.pointing.sync_in_flight = Some(self.pointing.sync_seq);
         self.rebase(id, followed, synced, true, None, "sync");
+        true
     }
 
     /// Clears the sync, also one whose path is still being replaced; a track that follows a
     /// target goes on without it (and with its nudges).
     pub(super) fn clear_sync(&mut self) {
+        if self.centring() {
+            self.log(
+                LogKind::Warning,
+                format!("clear sync: {}", Refusal::Centring.text()),
+            );
+            return;
+        }
         let in_flight = self.pointing.sync_in_flight.take().is_some();
         self.pointing.sync_seq += 1;
         self.pointing.sync_sides = None;
@@ -734,7 +771,7 @@ impl Controller {
 
     /// The running track that follows a target: its id, what it follows and the target.
     #[allow(clippy::type_complexity)]
-    fn running_sky_track(
+    pub(super) fn running_sky_track(
         &mut self,
         what: &str,
     ) -> Option<(u64, Arc<std::sync::Mutex<Followed>>, Target)> {

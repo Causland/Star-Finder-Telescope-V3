@@ -4,4 +4,5 @@
 pub mod app;
 pub mod controller;
 pub mod sim;
+mod sim_sky;
 mod times;

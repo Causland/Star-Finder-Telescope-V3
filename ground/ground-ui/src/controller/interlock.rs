@@ -29,6 +29,8 @@ pub enum Refusal {
     /// Orient's own spin must not be replaced.
     Orienting,
     TrackRunning,
+    /// Centring moves the track itself.
+    Centring,
 }
 
 impl Refusal {
@@ -41,6 +43,7 @@ impl Refusal {
             Refusal::StopUnconfirmed => "stop not confirmed yet",
             Refusal::Orienting => "Orient is running — Stop it first",
             Refusal::TrackRunning => "a track is running — Stop it first",
+            Refusal::Centring => "centring is running — Cancel it first",
         }
     }
 }
@@ -54,6 +57,7 @@ pub struct Interlocks {
     pub stop_unconfirmed: bool,
     pub orienting: bool,
     pub track_running: bool,
+    pub centring: bool,
 }
 
 impl Interlocks {
@@ -64,6 +68,7 @@ impl Interlocks {
             .or((self.jog_held && !jog).then_some(Refusal::JogHeld))
             .or((self.stop_unconfirmed && !jog).then_some(Refusal::StopUnconfirmed))
             .or(self.orienting.then_some(Refusal::Orienting))
+            .or(self.centring.then_some(Refusal::Centring))
             .or((self.track_running && command == Motion::Start).then_some(Refusal::TrackRunning))
     }
 }
@@ -84,6 +89,7 @@ impl Snapshot {
             stop_unconfirmed: self.stop_unconfirmed.is_some(),
             orienting: matches!(self.pointing.orientation, OrientationView::Orienting(_)),
             track_running: self.track.is_some(),
+            centring: self.centring(),
         }
     }
 }
@@ -96,6 +102,7 @@ impl Controller {
             stop_unconfirmed: self.stop.unconfirmed.is_some(),
             orienting: self.pointing_orienting(),
             track_running: self.own_track(),
+            centring: self.centring(),
         }
     }
 
@@ -120,6 +127,7 @@ mod tests {
         stop_unconfirmed: false,
         orienting: false,
         track_running: false,
+        centring: false,
     };
 
     #[test]
@@ -149,6 +157,12 @@ mod tests {
             ..CLEAR
         };
         assert_eq!(refusals(orienting), [Some(Refusal::Orienting); 3]);
+        let centring = Interlocks {
+            centring: true,
+            track_running: true,
+            ..CLEAR
+        };
+        assert_eq!(refusals(centring), [Some(Refusal::Centring); 3]);
         let track_running = Interlocks {
             track_running: true,
             ..CLEAR

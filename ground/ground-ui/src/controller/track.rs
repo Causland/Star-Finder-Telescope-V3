@@ -6,7 +6,7 @@
 //! has not finished yet still finds the tracker that start leaves there.
 
 use super::jog::Prelude;
-use super::{Controller, FinishGuard, LogKind, Motion};
+use super::{Controller, FinishGuard, LogKind, Motion, Refusal};
 use ephemeris::Target;
 use ground_core::pointing::{AxisOffset, Landing, PointingLimits, SkyPath};
 use ground_core::session::{Session, SessionError};
@@ -405,6 +405,13 @@ impl Controller {
             self.log(LogKind::Warning, "nudge: not a number");
             return;
         }
+        if self.centring() {
+            self.log(
+                LogKind::Warning,
+                format!("nudge: {}", Refusal::Centring.text()),
+            );
+            return;
+        }
         let running = self
             .track
             .as_mut()
@@ -597,6 +604,7 @@ impl Controller {
     /// Records how the track ended and drops it, and its tracker. The next step starts
     /// from telemetry.
     fn end_track(&mut self, end: TrackEnd) {
+        self.centre_track_ended();
         let kind = match end {
             TrackEnd::Completed | TrackEnd::Stopped => LogKind::Info,
             _ => LogKind::Warning,

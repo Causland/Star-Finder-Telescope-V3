@@ -89,7 +89,7 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut MotionState) -> 
         jog: interlocks.refusal(Motion::Jog).map(Refusal::text),
         moves: interlocks.refusal(Motion::Move).map(Refusal::text),
         start: interlocks.refusal(Motion::Start).map(Refusal::text),
-        nudge: !track_running(snapshot) || interlocks.jog_held,
+        nudge: !track_running(snapshot) || interlocks.jog_held || interlocks.centring,
     };
     // A button held while it is greyed (the link dropped, say) must be pressed again: the jog
     // does not start by itself once the reason has passed.
