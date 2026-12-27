@@ -479,3 +479,20 @@ review; change freely.
   picture. The telescope ends a focus move within 3° of its target (`focus.hold_band_deg`),
   so the final focus is no closer than that. Steps and thresholds were chosen on the
   simulator; the real focus range and blur are not measured.
+
+### D41. Centring learns how the camera sits from small moves — Decided
+
+- **Chosen:** the ground station finds the followed target in the live view, makes two small
+  moves, and fits from them how the camera is turned, whether its picture is mirrored, and its
+  scale. Then it moves the target to the middle and syncs. When the target is not in the picture
+  it looks around first, in azimuth before elevation.
+- **Considered:** entering the rotation and scale by hand (one more thing to measure, and wrong
+  as soon as the camera or the eyepiece is turned or changed); steering by trial without a map
+  (needs many more moves); plate solving (needs the camera to see faint stars, which is unknown).
+- **Why:** the moves cost under 20 s and need no measurement of the optics. Each look is paired
+  with the mean of the axis angles measured during it, because an axis may rest anywhere within
+  its hold band. The sync takes the path that was shown to go through the target, not the angles
+  of the moment.
+- **Cost:** the brightest thing in the picture is taken for the target. A star near a bright one
+  could be mistaken. How bright planets and stars are to the real camera is not measured, and the
+  simulator draws the Moon always full.

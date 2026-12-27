@@ -37,8 +37,10 @@ Simulated hardware:
 - **IMU**: readings derived from the simulated true mount orientation, plus bias and
   noise.
 - **Camera**: generated JPEG frames, a disk whose brightness follows exposure and gain, and
-  which blurs with the true focus angle's distance from a best focus, 40° by default (a
-  rendered star field from the true pointing direction is a later option).
+  which blurs with the true focus angle's distance from a best focus, 40° by default. Once told what is in the sky
+  (the `sky` command on standard input), it draws that from the tube's true direction instead, as
+  a camera turned and mirrored as the scenario says. The ground station's own simulator is told
+  the Moon, the planets and the named stars every second.
 - **Clock**: real time. The `Clock` interface leaves room for faster-than-real-time
   later if tests need it; not built now.
 

@@ -106,6 +106,10 @@ channels. (Builder's call on exact mechanism.)
   target and its geocentric apparent RA/Dec, axis angles, focus, exposure, gain, capture
   ID and firmware version. If only the `.json` fails, the photo is kept and the error
   says so.
+- **Centring** (`ground-core::centre`, D41): `spot` finds the target in a frame, `places` says
+  where to look for it, `CameraMap` is how the camera sees moves of the telescope, and `centre`
+  runs them on a session. It moves the track through the `Steer` trait, which the controller
+  implements with the same path replacement as a nudge.
 - **Autofocus** (`ground-core::autofocus`, D40): `sharpness` turns a frame into one number,
   `Search` picks the focus angles to measure, and `autofocus` runs both on a session. A first
   pass measures every 12° up to 60° either side of the start; while the sharpest reading is not
@@ -221,7 +225,11 @@ snapshot and page state in, intents out.
   the nudges are then in the sync and start again from zero. Go and nudges end from the
   side the target moves to ([05](05-pointing-and-time.md)), and Sync stays greyed until
   they have. **Gear play** takes the measured play of each axis (0 to 0.6°, kept between
-  runs, used from the next Go or Sync). A button the controller
+  runs, used from the next Go or Sync). **Centre and sync** finds the target in the live view,
+  which it turns on, brings it to the middle and syncs; the page shows how far it is, and
+  **Cancel centring** ends it with the track going on. Meanwhile other moves, Sync, Autofocus and
+  photos are refused; Stop ends it and the track. A run that fails goes back to where it started
+  and leaves the sync alone. A button the controller
   would refuse is greyed and its hover says why. Orient is refused without a fix, while
   a jog is held, a stop is unconfirmed or a track runs; Go for the same reasons, and
   also without an orientation, while a track runs (Stop first), or when the plan check

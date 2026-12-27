@@ -20,7 +20,8 @@ Focus is nudged from the keys `[` and `]` on every page, and from buttons on the
 page. OTA is built: the Firmware page streams an image to the telescope, which activates it and
 confirms it after the reboot, or rolls back (tested against the simulator; the ESP32 side is not
 tried on hardware yet). The camera is built: the Camera page shows live view, sets exposure and
-gain, saves full-resolution photos to a folder, and focuses by the live view with **Autofocus**
+gain, saves full-resolution photos to a folder, and focuses by the live view with **Autofocus**;
+**Centre and sync** on the Pointing page centres the target by it
 (tested against the simulator; the ESP32
 driver is not tried on hardware yet). The ground station is a
 `ground-core` session (link, time sync, telemetry, manual moves) tested against the

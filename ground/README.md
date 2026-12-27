@@ -46,8 +46,9 @@ Follow the target first: it must stay in the picture. Cancel leaves focus where 
 
 To point at a target: on the Pointing page, **Orient** (a full azimuth turn and a quiet IMU
 reading, about a minute; needs a GPS fix), then **Go** on a target (the Moon, a planet, or a named star from the filterable Stars list).
-Centre it with the
-Motion page's nudges, then **Sync on** it: later targets start from the corrected model.
+Centre it with the Motion page's nudges, then **Sync on** it: later targets start from the
+corrected model. **Centre and sync** does both from the live view, in half a minute, or a few
+minutes if it has to search; focus first.
 Each Go and nudge first stops about 1° beside the target, then moves onto it, so that the gears
 always rest on the same side; Sync is greyed until then. Enter the measured **Gear play** of each
 axis on the Pointing page, or sync again when a target moves the other way than the synced one.
@@ -73,7 +74,7 @@ cargo test
 ```
 
 `cargo test` includes the end-to-end tests, which start `telescope-sim` for each test:
-`sim.rs`, `camera_sim.rs`, `autofocus_sim.rs`, `ota_sim.rs`, `tracker_sim.rs` and `pointing_sim.rs` in
+`sim.rs`, `camera_sim.rs`, `autofocus_sim.rs`, `centre_sim.rs`, `ota_sim.rs`, `tracker_sim.rs` and `pointing_sim.rs` in
 `ground-core/tests/`, and `ground-ui/tests/controller_sim.rs`. To test `ground-core` alone, turn
 on its test helpers: `cargo test -p ground-core --features test-support`.
 `pointing_sim.rs` runs a geared scenario (gear ratio 6:1

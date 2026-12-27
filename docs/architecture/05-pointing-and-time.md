@@ -65,6 +65,16 @@ applies it to every later plan (D33). It is dropped when the IMU orientation is
 re-taken, the telescope reboots (a dropped link alone does not), or an axis reports a new `epoch` (lost turn count,
 [axis](core/axis.md)).
 
+**Centring by the camera** (`ground-core::centre`, D41). Centre and sync does the centring from
+the live view. It looks for the target where the go-to ended, then every 1.3° beside that out to
+8° of azimuth axis, then above and below. Two moves of 0.2° show how the camera is turned,
+whether it is mirrored and how wide its picture is. The target is then brought to within 0.05°
+of the middle by the ground station's own measurement, and the sync offset is taken from the path
+followed. The Moon's place is the centre of its whole disk at every phase. Against the simulator's
+truth the tube ends within 0.1° of the target, with 0.3° of gear play and a picture of 0.8° too
+(`centre_sim.rs`). The estimated picture width with the 20 mm eyepiece is 2.4°; the real one is
+not measured.
+
 **Stars as targets.** The ephemeris also holds a compiled-in catalog of the 100
 brightest stars that have an IAU name, with positions at J2000.0. A star's apparent place
 comes from proper motion, precession, nutation and aberration, agreeing with Skyfield to

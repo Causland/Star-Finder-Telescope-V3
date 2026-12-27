@@ -1980,6 +1980,13 @@ mod pointing {
         let (controller, mut fake, port) = oriented_ready(site.observer, None).await;
         go_to(&controller, &mut fake, site.target).await;
         landed(&controller, &mut fake).await;
+        // Resting on the path, as the telescope reports it while tracking.
+        let mut sample = on_target(&controller, &site);
+        sample.mode = Mode::Trajectory as i32;
+        for axis in [&mut sample.az, &mut sample.el].into_iter().flatten() {
+            axis.setpoint_deg = Some(axis.angle_deg);
+        }
+        send(&controller, port, sample).await;
         controller.send(Intent::Centre);
         let command = next(&mut fake).await;
         let on = matches!(&command, request::Command::LiveView(live_view) if live_view.enabled);

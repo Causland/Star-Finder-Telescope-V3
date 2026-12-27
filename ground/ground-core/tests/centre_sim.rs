@@ -238,8 +238,14 @@ impl Rig {
     async fn expect_centred(self, width_deg: f64) {
         let before = self.off_deg();
         let centred = self.centre().await.expect("centred");
-        sleep(Duration::from_millis(500)).await;
-        let after = self.off_deg();
+        // The truth and the telemetry are not of the same instant: the middle of several counts.
+        let mut offs = Vec::new();
+        for _ in 0..9 {
+            sleep(Duration::from_millis(200)).await;
+            offs.push(self.off_deg());
+        }
+        offs.sort_by(f64::total_cmp);
+        let after = offs[offs.len() / 2];
         println!("off by {before:.3}° before, {after:.3}° after");
         assert!(after <= 0.1, "{after}");
         assert!(

@@ -22,7 +22,8 @@ const REST: Duration = Duration::from_secs(1);
 const SKIPPED_FRAMES: usize = 2;
 /// Frames of one look; the target must be in most of them.
 const LOOK_FRAMES: usize = 3;
-/// A look counts when the axes moved less than this over it against their setpoints, in degrees.
+/// A look counts when the axes moved less than this against their setpoints from its first half to
+/// its second, in degrees.
 const STEADY_DEG: f64 = 0.05;
 /// Looks to take for a steady one.
 const LOOK_TRIES: u32 = 4;
@@ -36,7 +37,7 @@ const PICTURE_WIDTHS_DEG: RangeInclusive<f64> = 0.15..=8.0;
 /// The probes must agree with one camera to this part of what the target moved.
 const PROBE_MISFIT: f64 = 0.35;
 /// Centred when a look asks for a smaller move than this, in degrees on the sky.
-pub const CENTRED_DEG: f64 = 0.08;
+pub const CENTRED_DEG: f64 = 0.05;
 /// Moves toward the middle before giving up.
 const APPROACHES: u32 = 6;
 
@@ -278,16 +279,18 @@ impl<S: Steer> Run<'_, S> {
     /// The shift of the look is where the axes were, not where they were sent: they may rest
     /// anywhere within their hold band.
     async fn look(&mut self) -> Result<Option<Look>, CentreError> {
-        self.frames.mark_unchanged();
-        for _ in 0..SKIPPED_FRAMES {
-            self.next_frame().await?;
-        }
         let mut latest = None;
         for _ in 0..LOOK_TRIES {
-            let before = self.axes()?;
+            // Read from before the frames left out: a step of an axis just before the first frame
+            // that counts would else pair a picture from before it with the angle after it.
+            let mut axes = vec![self.axes()?];
+            self.frames.mark_unchanged();
+            for _ in 0..SKIPPED_FRAMES {
+                self.next_frame(&mut axes).await?;
+            }
             let mut spots: Vec<Spot> = Vec::with_capacity(LOOK_FRAMES);
             for _ in 0..LOOK_FRAMES {
-                let frame = self.next_frame().await?;
+                let frame = self.next_frame(&mut axes).await?;
                 // A frame that does not decode counts as one without the target.
                 if let Ok(Ok(Some(spot))) =
                     tokio::task::spawn_blocking(move || spot(&frame.jpeg)).await
@@ -295,7 +298,6 @@ impl<S: Steer> Run<'_, S> {
                     spots.push(spot);
                 }
             }
-            let after = self.axes()?;
             if spots.len() <= LOOK_FRAMES / 2 {
                 return Ok(None);
             }
@@ -305,16 +307,18 @@ impl<S: Steer> Run<'_, S> {
                 (values[(values.len() - 1) / 2] + values[values.len() / 2]) / 2.0
             };
             let whole = spots.iter().all(|spot| spot.whole);
+            let short = mean(&axes);
             latest = Some(Look {
                 at: Shift {
-                    across: self.at.across
-                        + (before.az_deg + after.az_deg) / 2.0 * self.across_per_az(),
-                    up: self.at.up + (before.el_deg + after.el_deg) / 2.0,
+                    across: self.at.across + short.az_deg * self.across_per_az(),
+                    up: self.at.up + short.el_deg,
                 },
                 x: middle(|spot| spot.x),
                 y: middle(|spot| spot.y),
                 weight: if whole { 1.0 } else { CUT_WEIGHT },
             });
+            let (before, after) = axes.split_at(axes.len() / 2);
+            let (before, after) = (mean(before), mean(after));
             let moved = (after.az_deg - before.az_deg)
                 .abs()
                 .max((after.el_deg - before.el_deg).abs());
@@ -325,18 +329,38 @@ impl<S: Steer> Run<'_, S> {
         Ok(latest)
     }
 
-    async fn next_frame(&mut self) -> Result<LiveViewFrame, CentreError> {
+    /// The next frame; the axes read until it came are added to `axes`.
+    async fn next_frame(
+        &mut self,
+        axes: &mut Vec<AxisOffset>,
+    ) -> Result<LiveViewFrame, CentreError> {
         timeout(FRAME_TIMEOUT, async {
             loop {
-                if self.frames.changed().await.is_err() {
-                    return Err(CentreError::Closed);
-                }
-                if let Some(frame) = self.frames.borrow_and_update().clone() {
-                    return Ok(frame);
+                tokio::select! {
+                    changed = self.frames.changed() => {
+                        changed.map_err(|_| CentreError::Closed)?;
+                        if let Some(frame) = self.frames.borrow_and_update().clone() {
+                            return Ok(frame);
+                        }
+                    }
+                    changed = self.state.changed() => {
+                        changed.map_err(|_| CentreError::Closed)?;
+                        self.state.mark_unchanged();
+                        axes.push(self.axes()?);
+                    }
                 }
             }
         })
         .await
         .map_err(|_| CentreError::NoFrames)?
+    }
+}
+
+/// The mean of `values`, which is not empty: a single angle is off by some hundredths of a degree.
+fn mean(values: &[AxisOffset]) -> AxisOffset {
+    let n = values.len().max(1) as f64;
+    AxisOffset {
+        az_deg: values.iter().map(|v| v.az_deg).sum::<f64>() / n,
+        el_deg: values.iter().map(|v| v.el_deg).sum::<f64>() / n,
     }
 }
