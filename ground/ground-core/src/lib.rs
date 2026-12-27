@@ -2,6 +2,7 @@
 
 pub mod autofocus;
 pub mod camera;
+pub mod centre;
 mod command_task;
 pub mod config_fields;
 pub mod config_file;

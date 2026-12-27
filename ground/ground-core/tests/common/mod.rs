@@ -1,7 +1,7 @@
 //! Runs `telescope-sim` for an end-to-end test.
 
 use ground_core::session::SessionState;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, UdpSocket};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -268,6 +268,13 @@ impl SimProcess {
     #[allow(dead_code)] // Only the config tests use it.
     pub fn stored_settings(&self) -> Option<Vec<u8>> {
         std::fs::read(self._files.path().join("settings.bin")).ok()
+    }
+
+    /// Gives the simulator one line on its standard input: a fault or `sky` command.
+    #[allow(dead_code)] // Not every test binary gives commands.
+    pub fn command_line(&mut self, line: &str) {
+        let stdin = self.child.stdin.as_mut().expect("stdin is piped");
+        writeln!(stdin, "{line}").unwrap();
     }
 
     pub fn kill(&mut self) {

@@ -5,6 +5,7 @@
 //! own, to the port the telescope names.
 
 pub mod live_view;
+pub(crate) mod picture;
 mod save;
 
 pub use save::{PhotoMeta, SaveError, save};

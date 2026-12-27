@@ -5,75 +5,14 @@
 //! dividing by it keeps a brighter exposure from looking sharper. The number only compares
 //! frames of the same target: a small target gives larger values than a large one.
 
-use zune_jpeg::JpegDecoder;
-use zune_jpeg::zune_core::bytestream::ZCursor;
-use zune_jpeg::zune_core::colorspace::ColorSpace;
-use zune_jpeg::zune_core::options::DecoderOptions;
+use crate::camera::picture::{Cells, luma, quantile};
 
-/// The border left out on every side is the picture's size over this.
-const BORDER_PART: usize = 16;
-/// The noise is taken as at least this, in levels: JPEG hides a smaller one.
-const MIN_NOISE: f64 = 0.5;
 /// The target is what stands above the background by this many times the noise.
 const LIT_NOISES: f64 = 6.0;
 /// A target covers at least this many cells.
 const MIN_LIT_CELLS: usize = 4;
 /// A step counts when its square is above this many times the noise's.
 const STEP_NOISES: f64 = 12.0;
-
-/// The part of the picture that counts, each cell the mean of 2 × 2 pixels.
-struct Cells {
-    width: usize,
-    levels: Vec<f64>,
-}
-
-impl Cells {
-    fn of(luma: &[u8], width: usize, height: usize) -> Cells {
-        let (left, top) = (width / BORDER_PART, height / BORDER_PART);
-        let columns = width.saturating_sub(2 * left) / 2;
-        let rows = height.saturating_sub(2 * top) / 2;
-        let pixel = |x: usize, y: usize| f64::from(luma[(top + y) * width + left + x]);
-        let levels = (0..rows * columns)
-            .map(|i| {
-                let (x, y) = (2 * (i % columns), 2 * (i / columns));
-                (pixel(x, y) + pixel(x + 1, y) + pixel(x, y + 1) + pixel(x + 1, y + 1)) / 4.0
-            })
-            .collect();
-        Cells {
-            width: columns,
-            levels,
-        }
-    }
-
-    /// The square of the brightness step at every cell inside the edge.
-    fn squared_steps(&self) -> impl Iterator<Item = f64> {
-        let (width, levels) = (self.width, &self.levels);
-        (width..levels.len().saturating_sub(width))
-            .filter(move |i| (1..width - 1).contains(&(i % width)))
-            .map(move |i| {
-                let across = (levels[i + 1] - levels[i - 1]) / 2.0;
-                let down = (levels[i + width] - levels[i - width]) / 2.0;
-                across * across + down * down
-            })
-    }
-
-    /// The standard deviation of the noise, from the usual step between neighbours.
-    fn noise(&self) -> f64 {
-        let steps = self
-            .levels
-            .windows(2)
-            .map(|pair| (pair[1] - pair[0]).abs())
-            .collect();
-        // The median of the difference of two normal values is 0.954 deviations.
-        (quantile(steps, 0.5) / 0.954).max(MIN_NOISE)
-    }
-}
-
-/// The value that `part` of `values` lie below; `values` is not empty.
-fn quantile(mut values: Vec<f64>, part: f64) -> f64 {
-    let at = ((values.len() - 1) as f64 * part) as usize;
-    *values.select_nth_unstable_by(at, f64::total_cmp).1
-}
 
 /// The sharpness of a grey picture; `None` when nothing in it stands out.
 fn of_luma(luma: &[u8], width: usize, height: usize) -> Option<f64> {
@@ -102,14 +41,8 @@ fn of_luma(luma: &[u8], width: usize, height: usize) -> Option<f64> {
 /// The sharpness of a JPEG frame; `None` when nothing in it stands out from the background.
 /// An error when it does not decode.
 pub fn sharpness(jpeg: &[u8]) -> Result<Option<f64>, String> {
-    let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::Luma);
-    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(jpeg), options);
-    let luma = decoder.decode().map_err(|error| error.to_string())?;
-    let (width, height) = decoder.dimensions().ok_or("no dimensions")?;
-    if luma.len() != width * height {
-        return Err("unexpected pixel format".into());
-    }
-    Ok(of_luma(&luma, width, height))
+    let picture = luma(jpeg)?;
+    Ok(of_luma(&picture.levels, picture.width, picture.height))
 }
 
 #[cfg(test)]
