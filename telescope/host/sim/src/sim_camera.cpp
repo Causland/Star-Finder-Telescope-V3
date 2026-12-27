@@ -103,6 +103,7 @@ SimCamera::SimCamera(const CameraParams_t& params, std::function<double()> focus
 {
 }
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): private; width before height.
 void SimCamera::drawDisk(int width, int height)
 {
   const int cx = width / 2;
