@@ -52,7 +52,7 @@ See [03-ground-station.md](03-ground-station.md).
 | Mount model (axis angles ↔ sky az/el) | Reports raw IMU + encoders | Owns |
 | Time: UTC ↔ telescope clock | Reports its clock | Owns the mapping |
 | Safety (limits, link loss) | Owns, unconditionally | Respects, displays |
-| Camera sensor control and transfer | Owns | Displays, saves, (later) autofocus |
+| Camera sensor control and transfer | Owns | Displays, saves, autofocus |
 | Focus position | Executes positional/jog commands | Decides target (manual now, auto later) |
 | Firmware updates | Receives image, verifies, swaps, rolls back if unhealthy | Streams image |
 

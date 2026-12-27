@@ -34,7 +34,7 @@ ephemeris (Meeus series, D37). Runs fully offline.
 | **Telemetry store** | Latest values plus bounded history for plots. |
 | **Mount model** | Maps axis angles ↔ sky az/el. V3: rough orientation from IMU heading and tilt plus encoder angles, refined by a 1-star sync. Replaceable boundary. |
 | **Planner** | Target → trajectory of axis-angle points in telescope clock. Samples ephemeris at a coarse step, converts through mount model and time sync, keeps the telescope's buffer topped up while tracking (rolling trajectory). Also simple go-to (slew-and-hold). Keeps plans above the horizon: the telescope does not check points against the horizon at upload, it only stops elevation at the limit at runtime. Checks each plan's axis rates and accelerations against the telescope's caps before upload and reports any stretch it cannot follow (below). Applies the user's centering offset (below). |
-| **Camera** | Assembles live-view frames for display; runs still captures and saves them to disk with metadata (time, pointing, focus position). Future home of autofocus (sharpness metric → focus commands). |
+| **Camera** | Assembles live-view frames for display; runs still captures and saves them to disk with metadata (time, pointing, focus position). Autofocus (`ground-core::autofocus`): sharpness of the live view → focus commands. |
 | **Focus** | Manual jog / go-to; reports position and limit state. |
 | **Config** | Download the telescope's config (`ConfigGet`), edit, push changes live (`ConfigSet`), save them on the telescope (`ConfigSave`), save/load config files on the laptop, show differences between them. |
 | **OTA** | Streams a firmware image to the telescope over TCP after `OtaBegin` (`ground-core::ota`). |
@@ -106,6 +106,17 @@ channels. (Builder's call on exact mechanism.)
   target and its geocentric apparent RA/Dec, axis angles, focus, exposure, gain, capture
   ID and firmware version. If only the `.json` fails, the photo is kept and the error
   says so.
+- **Autofocus** (`ground-core::autofocus`, D40): `sharpness` turns a frame into one number,
+  `Search` picks the focus angles to measure, and `autofocus` runs both on a session. A first
+  pass measures every 12° up to 60° either side of the start; while the sharpest reading is not
+  between two lower flanks, further passes of 60° follow on the open side, up to 240° or a
+  limit switch. A last pass measures every 5° around the sharpest reading, and the result is the
+  middle between the two flanks. At each angle the run waits until the move has ended, skips
+  two frames and takes the middle of the next three. Every pass, and the final move, starts
+  15° below and turns Out (+), so play in the knob cancels. The final focus must be at least
+  60 % as sharp as the best reading; it is tried twice. When nothing is found, focus returns to
+  the start. A run takes about 35 to 60 s, and longer when it
+  has to look through the whole travel.
 - **Tracker** (the planner's rolling trajectory, without the planning):
   `Session::track(path, config)` follows a `Path` (axis angles at a UTC time; `Sweep`
   and `Point` so far). It first sends `TrajectoryAbort` to clear stale points, uploads
@@ -185,6 +196,12 @@ snapshot and page state in, intents out.
   connection, a folder, no update and no photo in progress. A photo is decoded before it is
   saved; one that does not decode is reported failed and not saved. Decoding runs off the
   UI thread. Live view left on by an earlier session is turned off.
+  **Autofocus** turns live view on and runs as a task of its own; the button becomes **Cancel
+  autofocus** and the page shows how many angles were measured and the sharpest so far, then
+  the focus angle or why it failed. It needs what a go-to needs, no update and no photo in
+  progress; a running track goes on. Nudges and photos are refused meanwhile. Cancel stops
+  focus only. Stop, Orient, turning live view off, a lost link and a telescope reboot end the
+  run too; the focus stop is sent once its task is gone, so no move of it can follow.
 - **Pointing**: the orientation (heading, tilt, bias fit residual, when) and **Orient**;
   the targets (Moon, Mercury, Venus, Mars, Jupiter, Saturn) with their az/el from the
   GPS fix, refreshed every second, and a **Go** for each, greyed outside the reachable

@@ -80,7 +80,7 @@ the photo by at most `CAMERA_STEP_BYTES` (4096) frame bytes.
   works on JPEG bytes.
 - **Live-view transport:** chunked UDP today; MJPEG over TCP would change only the
   `CameraLink`.
-- **Plate solving or autofocus later** run on the ground on captured frames; no change
+- **Autofocus, and plate solving later,** run on the ground on captured frames; no change
   here.
 
 ## Methodology

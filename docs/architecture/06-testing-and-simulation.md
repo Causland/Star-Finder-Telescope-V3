@@ -36,7 +36,8 @@ Simulated hardware:
 - **GPS**: scripted NMEA stream (location, fix acquisition delay, no-fix case).
 - **IMU**: readings derived from the simulated true mount orientation, plus bias and
   noise.
-- **Camera**: generated JPEG frames, a disk whose brightness follows exposure and gain (a
+- **Camera**: generated JPEG frames, a disk whose brightness follows exposure and gain, and
+  which blurs with the true focus angle's distance from a best focus, 40° by default (a
   rendered star field from the true pointing direction is a later option).
 - **Clock**: real time. The `Clock` interface leaves room for faster-than-real-time
   later if tests need it; not built now.

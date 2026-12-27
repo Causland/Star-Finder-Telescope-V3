@@ -64,8 +64,6 @@ drawio -x -f svg -o docs/architecture/diagrams/<name>.svg docs/architecture/diag
 ## Non-goals (for now)
 
 - Arcsecond-class pointing accuracy. Rough IMU orientation is the V3 baseline.
-- Autofocus. Designed for (positional focus commands, camera feedback on the ground)
-  but not built.
 - Plate solving / multi-star alignment. Slot reserved in the mount model.
 - Phone or browser control. The ground station is a laptop-native app.
 - Internet-dependent features (online ephemerides, cloud services).

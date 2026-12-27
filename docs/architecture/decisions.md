@@ -112,7 +112,7 @@ review; change freely.
 
 ### D13. Focus commands are positional — Decided (intent), Proposed (shape)
 
-- Manual focus now; autofocus later on the ground station using camera sharpness.
+- Manual focus, and autofocus on the ground station using camera sharpness (D40).
   Positional focus commands mean autofocus needs no firmware change.
 
 ### D14. Firmware layering — Proposed; execution model — Decided
@@ -463,3 +463,19 @@ review; change freely.
 - **Why:** tracking keeps the gears on the side of motion by itself, so the error is constant
   for a whole track and a sync removes it. **Cost:** a go-to takes a few seconds longer, a nudge
   about 6 s, and targets that move the other way need the play measured or a new sync.
+
+### D40. Autofocus sweeps and takes the middle between the flanks — Decided
+
+- **Chosen:** the ground station measures the live view's sharpness over a range of focus
+  angles and goes to the middle between the angles, on either side, where it has fallen
+  equally. Sharpness is the summed squared brightness steps over the square of the target's
+  light. Readings go with the measured focus angle, not the commanded one.
+- **Considered:** climbing step by step towards sharper pictures (noise and a flat stretch far
+  from focus mislead it, and it reverses the knob, which brings its play in); fitting a curve
+  (the shape depends on the target and on optics that are not measured); locking the exposure
+  for the run (the telescope does not report what auto exposure chose).
+- **Why:** a sweep sees whether there is a peak at all, and the middle needs only that both
+  flanks fall alike. **Cost:** up to a minute, during which the target must stay in the
+  picture. The telescope ends a focus move within 3° of its target (`focus.hold_band_deg`),
+  so the final focus is no closer than that. Steps and thresholds were chosen on the
+  simulator; the real focus range and blur are not measured.
