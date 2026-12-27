@@ -180,7 +180,13 @@ snapshot and page state in, intents out.
 - **Window**: a header on every page (connection fields and Connect/Disconnect, Start
   simulator, mode, orientation state, a GPS-vs-laptop UTC warning, a Stop button) above a
   tab bar: Overview, Pointing, Motion, Camera, Telemetry, Log, Config, Firmware.
-- **Overview**: status, small az/el plots, the track and the last log lines.
+- **Look** (`app/theme.rs`, the only place with colours and fonts): dark whatever the desktop
+  prefers. Each area is a card boxed by a line of at least 3:1 contrast, and text has at least
+  4.5:1. Amber marks what is selected or commanded, red is kept for danger, and only Stop is
+  filled red. Orbitron (titles), Space Grotesk (text) and JetBrains Mono (values) are bundled
+  in `assets/fonts`, each with its licence (SIL OFL 1.1).
+- **Overview**: status, small az/el plots with the angles in large figures, the track and the
+  last log lines.
 - **Motion**: rate or step jogs (a Rate/Step toggle), go-to, a test sweep and a nudge, with
   az/el plots of path, setpoint, measured angle and error. Arrow keys jog while the Motion
   page is shown: up and down for el, right for az +, left for az −. Az + turns the tube

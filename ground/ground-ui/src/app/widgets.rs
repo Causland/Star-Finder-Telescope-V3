@@ -1,10 +1,7 @@
 //! What several pages draw the same way.
 
-use eframe::egui::{self, Color32};
+use eframe::egui;
 use starfinder_proto::AxisState;
-
-/// Errors and rejections.
-pub(super) const ERROR: Color32 = Color32::from_rgb(255, 120, 80);
 
 /// A button, greyed with `blocked` as its hover when that is set.
 pub(super) fn button(

@@ -3,10 +3,10 @@
 //!
 //! A button the controller would refuse is greyed, and its hover says why.
 
-use super::widgets;
+use super::{theme, widgets};
 use crate::controller::{Intent, Motion, OrientationView, Snapshot, TargetRow};
 use crate::times::hour_minute;
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, RichText};
 use ground_core::pointing::{AxisOffset, MAX_GEAR_PLAY_DEG, OrientPhase};
 use ground_core::tracker::TrackPhase;
 
@@ -14,20 +14,21 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, star_filter: &mut String) ->
     let mut intents = Vec::new();
     egui::Panel::left("pointing-left")
         .resizable(false)
-        .exact_size(360.0)
+        .show_separator_line(false)
+        .frame(egui::Frame::NONE.inner_margin(egui::Margin {
+            right: 10,
+            ..egui::Margin::ZERO
+        }))
+        .exact_size(370.0)
         .show(ui, |ui| {
-            ui.group(|ui| {
-                ui.set_width(ui.available_width());
+            theme::card(ui, "Orientation", |ui| {
                 orientation(ui, snapshot, &mut intents);
             });
-            ui.group(|ui| {
-                ui.set_width(ui.available_width());
-                sync(ui, snapshot, &mut intents);
-            });
+            theme::card(ui, "Sync", |ui| sync(ui, snapshot, &mut intents));
         });
-    egui::CentralPanel::default().show(ui, |ui| {
-        ui.group(|ui| {
-            ui.set_width(ui.available_width());
+    let bare = egui::Frame::NONE;
+    egui::CentralPanel::default().frame(bare).show(ui, |ui| {
+        theme::card(ui, "Targets", |ui| {
             targets(ui, snapshot, star_filter, &mut intents);
         });
     });
@@ -35,7 +36,6 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, star_filter: &mut String) ->
 }
 
 fn orientation(ui: &mut egui::Ui, snapshot: &Snapshot, intents: &mut Vec<Intent>) {
-    ui.heading("Orientation");
     match &snapshot.pointing.orientation {
         OrientationView::NotOriented { reason: None } => {
             ui.label("not oriented");
@@ -43,7 +43,7 @@ fn orientation(ui: &mut egui::Ui, snapshot: &Snapshot, intents: &mut Vec<Intent>
         OrientationView::NotOriented {
             reason: Some(reason),
         } => {
-            ui.colored_label(Color32::YELLOW, format!("not oriented: {reason}"));
+            ui.colored_label(theme::WARN, format!("not oriented: {reason}"));
         }
         OrientationView::Orienting(phase) => {
             ui.label(orient_phase_text(phase));
@@ -81,7 +81,6 @@ fn orientation(ui: &mut egui::Ui, snapshot: &Snapshot, intents: &mut Vec<Intent>
 }
 
 fn sync(ui: &mut egui::Ui, snapshot: &Snapshot, intents: &mut Vec<Intent>) {
-    ui.heading("Sync");
     let pointing = &snapshot.pointing;
     match pointing.tracking {
         Some(target) => ui.label(format!("tracking {}", target.name())),
@@ -170,7 +169,6 @@ fn targets(
     star_filter: &mut String,
     intents: &mut Vec<Intent>,
 ) {
-    ui.heading("Targets");
     if snapshot.pointing.targets.is_empty() {
         ui.label(RichText::new("no GPS fix: the targets need the location").weak());
         return;
@@ -234,10 +232,13 @@ fn stars(
         ui.label(RichText::new("no star matches the filter").weak());
         return;
     }
-    egui::Grid::new("pointing-stars")
-        .num_columns(5)
-        .striped(true)
-        .show(ui, |ui| {
+    let height = ui.available_height() - theme::GAP;
+    let scroll = egui::ScrollArea::vertical().auto_shrink([false, true]);
+    scroll.max_height(height).show(ui, |ui| {
+        let grid = egui::Grid::new("pointing-stars")
+            .num_columns(5)
+            .striped(true);
+        grid.show(ui, |ui| {
             for row in shown {
                 ui.label(row.target.name());
                 ui.label(RichText::new(format!("el {:5.1}°", row.el_deg)).monospace());
@@ -257,6 +258,7 @@ fn stars(
                 ui.end_row();
             }
         });
+    });
 }
 
 /// Draws a button, greyed with `blocked` as its hover when that is set, else with `hover`;

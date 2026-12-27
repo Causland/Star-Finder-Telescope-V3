@@ -2,7 +2,7 @@
 //! session's counters. Values are dimmed, and "—", when the link is not live.
 
 use super::widgets::{limits_text, yes_no};
-use super::{fault_text, live, mode_name, value};
+use super::{fault_text, live, mode_name, theme, value};
 use crate::controller::Snapshot;
 use crate::times::date_time;
 use eframe::egui::{self, RichText};
@@ -73,7 +73,6 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot) {
                     }),
                 );
             });
-            ui.add_space(8.0);
             section(ui, "GPS", "telemetry-gps", live, |row| {
                 // Telemetry without a fix says so; no telemetry at all says nothing.
                 let gps = t.map(|t| t.gps.as_ref());
@@ -98,7 +97,6 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot) {
                     field(&|g| format!("{:.1} s", g.age_us as f64 / 1e6)),
                 );
             });
-            ui.add_space(8.0);
             section(ui, "IMU", "telemetry-imu", live, |row| {
                 let imu = t.and_then(|t| t.imu.as_ref());
                 row(
@@ -119,7 +117,6 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot) {
                         .map_or("—".into(), vec3),
                 );
             });
-            ui.add_space(8.0);
             section(ui, "Camera", "telemetry-camera", live, |row| {
                 let camera = t.and_then(|t| t.camera.as_ref());
                 let text = |f: &dyn Fn(&CameraState) -> String| camera.map_or("—".to_string(), f);
@@ -164,7 +161,6 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot) {
                 row("link bytes out", link(&|l| l.bytes_out.to_string()));
                 row("link UDP drops", link(&|l| l.udp_drops.to_string()));
             });
-            ui.add_space(8.0);
             section(ui, "Time sync", "telemetry-sync", live, |row| {
                 let sync = snapshot.time_sync.as_ref();
                 row(
@@ -180,7 +176,6 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot) {
                     }),
                 );
             });
-            ui.add_space(8.0);
             // The counters are the app's own, live whatever the link does.
             section(ui, "Session counters", "telemetry-counters", true, |row| {
                 let c = &snapshot.counters;
@@ -198,17 +193,18 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot) {
 type Row<'a> = &'a mut dyn FnMut(&str, String);
 
 fn section(ui: &mut egui::Ui, title: &str, id: &str, live: bool, fill: impl FnOnce(Row<'_>)) {
-    ui.strong(title);
-    egui::Grid::new(id)
-        .num_columns(2)
-        .striped(true)
-        .show(ui, |ui| {
-            fill(&mut |name: &str, text: String| {
-                ui.label(name);
-                ui.label(value(text, live));
-                ui.end_row();
+    theme::card(ui, title, |ui| {
+        egui::Grid::new(id)
+            .num_columns(2)
+            .striped(true)
+            .show(ui, |ui| {
+                fill(&mut |name: &str, text: String| {
+                    ui.label(theme::name(name));
+                    ui.label(value(text, live));
+                    ui.end_row();
+                });
             });
-        });
+    });
 }
 
 fn axis_rows(row: Row<'_>, name: &str, axis: Option<&AxisState>) {

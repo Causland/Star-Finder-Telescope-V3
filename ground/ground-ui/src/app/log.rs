@@ -1,7 +1,7 @@
 //! The Log page: the app's log and the telescope's lines, newest first, filtered by kind,
 //! with a Save button.
 
-use super::log_color;
+use super::{log_color, theme};
 use crate::controller::{Intent, LogKind, Snapshot, TelescopeLevel};
 use crate::times::time_of_day;
 use eframe::egui::{self, RichText};
@@ -81,7 +81,7 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut LogState) -> Vec
             .weak(),
         );
     }
-    ui.separator();
+    ui.add_space(4.0);
     // Newest first. Only the rows in view are laid out: the history holds up to 10,000
     // entries and the page is redrawn at the telemetry rate. Rows are one line each, so
     // they have one height; a long line is cut and its hover shows all of it.
@@ -94,16 +94,18 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut LogState) -> Vec
         })
         .collect();
     let row_height = row_height(ui);
-    egui::ScrollArea::vertical().auto_shrink(false).show_rows(
-        ui,
-        row_height,
-        shown.len(),
-        |ui, rows| {
-            for &i in &shown[rows] {
-                log_row(ui, &snapshot.log[i], row_height);
-            }
-        },
-    );
+    theme::frame().show(ui, |ui| {
+        egui::ScrollArea::vertical().auto_shrink(false).show_rows(
+            ui,
+            row_height,
+            shown.len(),
+            |ui, rows| {
+                for &i in &shown[rows] {
+                    log_row(ui, &snapshot.log[i], row_height);
+                }
+            },
+        );
+    });
     intents
 }
 

@@ -1,7 +1,7 @@
 //! The Config page: every telescope parameter in the field table, edited as staged text,
 //! then applied together. Export and Import go through files in the config folder.
 
-use super::widgets::ERROR;
+use super::theme::{self, ERROR};
 use crate::controller::{ConfigOp, ConfigView, ConnectionView, Intent, Snapshot};
 use eframe::egui::{self, Color32, RichText};
 use ground_core::config_fields::{Field, Kind, LOG_LEVELS, Value, field, fields, format, parse};
@@ -55,7 +55,7 @@ fn sub_group_name(segment: &str) -> &str {
     }
 }
 
-const STAGED_FILL: Color32 = Color32::from_rgb(60, 55, 20);
+const STAGED_FILL: Color32 = Color32::from_rgb(66, 48, 14);
 
 pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut ConfigState) -> Vec<Intent> {
     let mut intents = Vec::new();
@@ -67,20 +67,18 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut ConfigState) -> 
     }
     status(ui, snapshot);
     groups(ui, snapshot, state, &mut intents);
-    ui.separator();
-    actions(
-        ui,
-        view,
-        state,
-        connected && view.busy.is_none(),
-        &mut intents,
-    );
-    if state.export_open {
-        export(ui, view, state, &mut intents);
-    }
-    if state.import_open {
-        import(ui, view, state, &mut intents);
-    }
+    ui.add_space(theme::GAP);
+    theme::frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        let idle = connected && view.busy.is_none();
+        actions(ui, view, state, idle, &mut intents);
+        if state.export_open {
+            export(ui, view, state, &mut intents);
+        }
+        if state.import_open {
+            import(ui, view, state, &mut intents);
+        }
+    });
     // Also when the row has the mark: its group may be closed again. The message names the
     // field (`detail`).
     if let Some((_, message)) = &view.rejected {
@@ -117,7 +115,7 @@ fn status(ui: &mut egui::Ui, snapshot: &Snapshot) {
     let unsaved = system.is_some_and(|s| s.config_unsaved);
     ui.horizontal_wrapped(|ui| {
         if unsaved {
-            ui.label(RichText::new("unsaved").color(Color32::YELLOW));
+            ui.label(RichText::new("unsaved").color(theme::WARN));
         }
         if view.reboot_needed {
             let text = if unsaved {
@@ -125,7 +123,7 @@ fn status(ui: &mut egui::Ui, snapshot: &Snapshot) {
             } else {
                 "reboot needed"
             };
-            ui.label(RichText::new(text).color(Color32::YELLOW));
+            ui.label(RichText::new(text).color(theme::WARN));
         }
         if system.is_some_and(|s| s.config_source() == ConfigSource::Defaults) {
             ui.label(RichText::new("running defaults: stored config invalid").color(ERROR));
@@ -149,7 +147,7 @@ fn groups(
     state.revealed = view.rejected.clone();
     egui::ScrollArea::vertical()
         .auto_shrink([false, true])
-        .max_height((ui.available_height() - 110.0).max(150.0))
+        .max_height((ui.available_height() - 130.0).max(150.0))
         .show(ui, |ui| {
             for (top, name) in GROUPS {
                 let open = reveal.is_some_and(|g| g.split('.').next() == Some(top));
@@ -353,7 +351,7 @@ fn row(
     };
     egui::Frame::new().fill(fill).show(ui, |ui| {
         ui.horizontal(|ui| {
-            let label = ui.label(f.label);
+            let label = ui.label(theme::name(f.label));
             match f.kind {
                 Kind::Bool => {
                     let mut on = matches!(current, Some(Value::Bool(true)));
@@ -388,10 +386,10 @@ fn row(
                 ui.label(RichText::new(f.unit).weak());
             }
             if f.reboot {
-                ui.label(RichText::new("reboot").small().color(Color32::LIGHT_BLUE));
+                ui.label(RichText::new("reboot").small().color(theme::BLUE));
             }
             if view.stale.contains(f.path) {
-                ui.label(RichText::new("changed on telescope").color(Color32::YELLOW));
+                ui.label(RichText::new("changed on telescope").color(theme::WARN));
             }
             if let Some((Some(path), message)) = &view.rejected
                 && *path == f.path

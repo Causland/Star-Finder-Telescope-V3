@@ -6,7 +6,7 @@
 //! even when a text field took focus while it was held.
 
 use super::widgets::button;
-use super::{live, plots, track_grid, track_running, value};
+use super::{live, plots, theme, track_grid, track_running, value};
 use crate::controller::{
     ConnectionView, Dir, FocusDir, Intent, JogMode, JogView, Motion, Refusal, Snapshot, StepSize,
 };
@@ -103,18 +103,25 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut MotionState) -> 
 
     egui::Panel::left("motion-controls")
         .resizable(false)
-        .exact_size(330.0)
+        .show_separator_line(false)
+        .frame(egui::Frame::NONE.inner_margin(egui::Margin {
+            right: 10,
+            ..egui::Margin::ZERO
+        }))
+        .exact_size(446.0)
         .show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 controls(ui, snapshot, state, blocked, buttons_live, &mut intents);
             });
         });
-    egui::CentralPanel::default().show(ui, |ui| {
-        let plot_height = ((ui.available_height() - 230.0) / 3.0).max(80.0);
+    let bare = egui::Frame::NONE;
+    egui::CentralPanel::default().frame(bare).show(ui, |ui| {
+        let plot_height = ((ui.available_height() - 265.0) / 3.0 - theme::CARD_HEIGHT).max(80.0);
         plots::axis(
             ui,
             "motion-az",
             "Az",
+            None,
             &snapshot.series.az,
             plot_height,
             true,
@@ -123,14 +130,13 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut MotionState) -> 
             ui,
             "motion-el",
             "El",
+            None,
             &snapshot.series.el,
             plot_height,
             true,
         );
         plots::error(ui, "motion-error", &snapshot.series, plot_height);
-        ui.separator();
-        ui.strong("Track");
-        track_grid(ui, "motion-track", snapshot);
+        theme::card(ui, "Track", |ui| track_grid(ui, "motion-track", snapshot));
     });
 
     // The rate jog asked for: every held key and button, while in Rate mode.
@@ -257,17 +263,26 @@ fn controls(
     buttons_live: bool,
     intents: &mut Vec<Intent>,
 ) {
-    jog(ui, state, blocked, buttons_live, intents);
-    jog_amounts(ui, state, intents);
-    position(ui, snapshot);
-    ui.separator();
-    go_to(ui, state, blocked, intents);
-    ui.separator();
-    sweep(ui, state, blocked, intents);
-    ui.separator();
-    nudge(ui, state, blocked, intents);
-    ui.separator();
-    focus(ui, snapshot, intents);
+    let keys = theme::hint(match state.mode {
+        JogMode::Rate => "hold a button or an arrow key",
+        JogMode::Step => "each click or arrow key moves one step",
+    });
+    theme::card_with(ui, "Jog", keys, |ui| {
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| jog(ui, state, blocked, buttons_live, intents));
+            ui.vertical(|ui| position(ui, snapshot));
+        });
+        jog_amounts(ui, state, intents);
+    });
+    theme::card(ui, "Go to", |ui| go_to(ui, state, blocked, intents));
+    let from = theme::hint("from the current position");
+    theme::card_with(ui, "Track sweep", from, |ui| {
+        sweep(ui, state, blocked, intents)
+    });
+    let what = theme::hint("offset the running track's path");
+    theme::card_with(ui, "Nudge", what, |ui| nudge(ui, state, blocked, intents));
+    let keys = theme::hint("keys: [ ]  (Shift: coarse)");
+    theme::card_with(ui, "Focus", keys, |ui| focus(ui, snapshot, intents));
 }
 
 /// The Jog section: its mode and the arrow buttons.
@@ -278,7 +293,6 @@ fn jog(
     buttons_live: bool,
     intents: &mut Vec<Intent>,
 ) {
-    ui.heading("Jog");
     ui.horizontal(|ui| {
         for (mode, name) in [(JogMode::Rate, "Rate"), (JogMode::Step, "Step")] {
             if ui.selectable_label(state.mode == mode, name).clicked() && state.mode != mode {
@@ -291,13 +305,6 @@ fn jog(
             }
         }
     });
-    ui.label(
-        RichText::new(match state.mode {
-            JogMode::Rate => "hold a button or an arrow key",
-            JogMode::Step => "each click or arrow key moves one step",
-        })
-        .weak(),
-    );
 
     state.buttons.clear();
     egui::Grid::new("jog-arrows")
@@ -327,7 +334,7 @@ fn jog_amounts(ui: &mut egui::Ui, state: &mut MotionState, intents: &mut Vec<Int
     egui::Grid::new("jog-amounts")
         .num_columns(2)
         .show(ui, |ui| {
-            ui.label("rate");
+            ui.label(theme::name("rate"));
             ui.horizontal(|ui| {
                 let mut rate = state.rate_dps;
                 ui.add(
@@ -347,7 +354,7 @@ fn jog_amounts(ui: &mut egui::Ui, state: &mut MotionState, intents: &mut Vec<Int
                 }
             });
             ui.end_row();
-            ui.label("step size");
+            ui.label(theme::name("step size"));
             ui.horizontal(|ui| {
                 let mut step = state.step_deg;
                 ui.add(
@@ -372,16 +379,15 @@ fn jog_amounts(ui: &mut egui::Ui, state: &mut MotionState, intents: &mut Vec<Int
 
 /// The Go to section.
 fn go_to(ui: &mut egui::Ui, state: &mut MotionState, blocked: Blocked, intents: &mut Vec<Intent>) {
-    ui.heading("Go to");
     ui.horizontal(|ui| {
-        ui.label("az");
+        ui.label(theme::name("az"));
         ui.add(
             egui::DragValue::new(&mut state.goto_az)
                 .speed(0.1)
                 .suffix(" °"),
         );
         state.goto_az = wrap_az(state.goto_az);
-        ui.label("el");
+        ui.label(theme::name("el"));
         ui.add(
             egui::DragValue::new(&mut state.goto_el)
                 .range(-90.0..=90.0)
@@ -399,17 +405,15 @@ fn go_to(ui: &mut egui::Ui, state: &mut MotionState, blocked: Blocked, intents: 
 
 /// The Track sweep section.
 fn sweep(ui: &mut egui::Ui, state: &mut MotionState, blocked: Blocked, intents: &mut Vec<Intent>) {
-    ui.heading("Track sweep");
-    ui.label(RichText::new("from the current position at these rates").weak());
     ui.horizontal(|ui| {
-        ui.label("az");
+        ui.label(theme::name("az"));
         ui.add(
             egui::DragValue::new(&mut state.sweep_az_dps)
                 .range(-10.0..=10.0)
                 .speed(0.01)
                 .suffix(" °/s"),
         );
-        ui.label("el");
+        ui.label(theme::name("el"));
         ui.add(
             egui::DragValue::new(&mut state.sweep_el_dps)
                 .range(-10.0..=10.0)
@@ -418,7 +422,7 @@ fn sweep(ui: &mut egui::Ui, state: &mut MotionState, blocked: Blocked, intents: 
         );
     });
     ui.horizontal(|ui| {
-        ui.label("duration");
+        ui.label(theme::name("duration"));
         ui.add_enabled(
             !state.sweep_until_stopped,
             egui::DragValue::new(&mut state.sweep_duration_s)
@@ -427,21 +431,19 @@ fn sweep(ui: &mut egui::Ui, state: &mut MotionState, blocked: Blocked, intents: 
                 .suffix(" s"),
         );
         ui.checkbox(&mut state.sweep_until_stopped, "until stopped");
+        if button(ui, egui::Button::new("Start sweep"), blocked.start).clicked() {
+            intents.push(Intent::TrackSweep {
+                az_rate_dps: state.sweep_az_dps,
+                el_rate_dps: state.sweep_el_dps,
+                duration: (!state.sweep_until_stopped)
+                    .then(|| Duration::from_secs_f64(state.sweep_duration_s)),
+            });
+        }
     });
-    if button(ui, egui::Button::new("Start sweep"), blocked.start).clicked() {
-        intents.push(Intent::TrackSweep {
-            az_rate_dps: state.sweep_az_dps,
-            el_rate_dps: state.sweep_el_dps,
-            duration: (!state.sweep_until_stopped)
-                .then(|| Duration::from_secs_f64(state.sweep_duration_s)),
-        });
-    }
 }
 
 /// The Nudge section.
 fn nudge(ui: &mut egui::Ui, state: &mut MotionState, blocked: Blocked, intents: &mut Vec<Intent>) {
-    ui.heading("Nudge");
-    ui.label(RichText::new("offset the running track's path").weak());
     ui.horizontal(|ui| {
         ui.add(
             egui::DragValue::new(&mut state.nudge_deg)
@@ -472,7 +474,6 @@ fn nudge(ui: &mut egui::Ui, state: &mut MotionState, blocked: Blocked, intents: 
 /// The Focus section: status line, In/Out buttons and the step choice. The keys `[` and `]`
 /// are handled with the header's.
 fn focus(ui: &mut egui::Ui, snapshot: &Snapshot, intents: &mut Vec<Intent>) {
-    ui.heading("Focus");
     let connected = matches!(snapshot.connection, ConnectionView::Connected { .. });
     let status = &snapshot.focus.status;
     ui.horizontal_wrapped(|ui| {
@@ -493,16 +494,16 @@ fn focus(ui: &mut egui::Ui, snapshot: &Snapshot, intents: &mut Vec<Intent>) {
         ui.label(value(text, true));
         match status.limit {
             Some(FocusLimit::Low) => {
-                ui.colored_label(egui::Color32::ORANGE, "at the inner limit");
+                ui.colored_label(theme::WARN, "at the inner limit");
             }
             Some(FocusLimit::High) => {
-                ui.colored_label(egui::Color32::ORANGE, "at the outer limit");
+                ui.colored_label(theme::WARN, "at the outer limit");
             }
             None => {}
         }
     });
     if let Some(error) = &snapshot.focus.last_error {
-        ui.colored_label(egui::Color32::RED, error);
+        ui.colored_label(theme::ERROR, error);
     }
     let can_nudge = connected && !snapshot.autofocus_running();
     let step = snapshot.focus.step;
@@ -517,7 +518,7 @@ fn focus(ui: &mut egui::Ui, snapshot: &Snapshot, intents: &mut Vec<Intent>) {
         }
     });
     ui.horizontal(|ui| {
-        ui.label("step");
+        ui.label(theme::name("step"));
         for (choice, label) in [
             (StepSize::Fine, "Fine 2°"),
             (StepSize::Medium, "Medium 10°"),
@@ -528,7 +529,6 @@ fn focus(ui: &mut egui::Ui, snapshot: &Snapshot, intents: &mut Vec<Intent>) {
             }
         }
     });
-    ui.label(RichText::new("keys: [ ]  (Shift: coarse)").weak());
 }
 
 /// One arrow button: held in Rate mode, clicked in Step mode.
@@ -573,14 +573,14 @@ fn position(ui: &mut egui::Ui, snapshot: &Snapshot) {
         .num_columns(3)
         .show(ui, |ui| {
             ui.label("");
-            ui.label("measured");
-            ui.label("setpoint");
+            ui.label(theme::name("measured"));
+            ui.label(theme::name("setpoint"));
             ui.end_row();
             for (name, axis) in [
                 ("az", telemetry.and_then(|t| t.az.as_ref())),
                 ("el", telemetry.and_then(|t| t.el.as_ref())),
             ] {
-                ui.label(name);
+                ui.label(theme::name(name));
                 ui.label(value(
                     axis.map_or("—".into(), |a| format!("{:.3}°", a.angle_deg)),
                     live,
@@ -592,7 +592,7 @@ fn position(ui: &mut egui::Ui, snapshot: &Snapshot) {
                 ));
                 ui.end_row();
             }
-            ui.label("step from");
+            ui.label(theme::name("step from"));
             ui.label(value(
                 snapshot
                     .jog

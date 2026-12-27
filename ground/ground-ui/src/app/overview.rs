@@ -2,7 +2,7 @@
 //! centre, the track and the recent log on the right.
 
 use super::widgets::{limits_text, yes_no};
-use super::{fault_text, live, log_line, mode_name, plots, track_grid, value};
+use super::{fault_text, live, log_line, mode_name, plots, theme, track_grid, value};
 use crate::controller::{Intent, Snapshot};
 use eframe::egui::{self, RichText};
 use starfinder_proto::AxisState;
@@ -10,28 +10,55 @@ use starfinder_proto::AxisState;
 /// How many log lines the page shows.
 const RECENT_LOG: usize = 15;
 
+/// The narrowest page that has room for three columns.
+const THREE_COLUMNS_WIDTH: f32 = 1150.0;
+
 pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot) -> Vec<Intent> {
-    ui.columns(3, |columns| {
-        status(&mut columns[0], snapshot);
-        let ui = &mut columns[1];
-        let height = ((ui.available_height() - 60.0) / 2.0).clamp(80.0, 260.0);
-        plots::axis(ui, "overview-az", "Az", &snapshot.series.az, height, false);
-        plots::axis(ui, "overview-el", "El", &snapshot.series.el, height, false);
-        let ui = &mut columns[2];
-        ui.strong("Track");
-        track_grid(ui, "overview-track", snapshot);
-        ui.separator();
-        ui.strong("Recent log");
+    // The height in view: inside the scroll area it is endless.
+    let height = (ui.available_height() / 2.0 - theme::CARD_HEIGHT - 10.0).clamp(80.0, 320.0);
+    if ui.available_width() >= THREE_COLUMNS_WIDTH {
+        ui.columns(3, |columns| {
+            theme::card(&mut columns[0], "Status", |ui| status(ui, snapshot));
+            angles(&mut columns[1], snapshot, height);
+            track_and_log(&mut columns[2], snapshot);
+        });
+    } else {
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.columns(2, |columns| {
+                theme::card(&mut columns[0], "Status", |ui| status(ui, snapshot));
+                angles(&mut columns[1], snapshot, height);
+                track_and_log(&mut columns[1], snapshot);
+            });
+        });
+    }
+    Vec::new()
+}
+
+/// Each axis's plot, with its angle now in large figures.
+fn angles(ui: &mut egui::Ui, snapshot: &Snapshot, height: f32) {
+    let t = snapshot.telemetry.as_ref();
+    let (az, el) = (t.and_then(|t| t.az.as_ref()), t.and_then(|t| t.el.as_ref()));
+    let series = &snapshot.series;
+    for (id, title, axis, series) in [
+        ("overview-az", "Az", az, &series.az),
+        ("overview-el", "El", el, &series.el),
+    ] {
+        let angle = axis.map(|a| value(format!("{:.3}°", a.angle_deg), live(snapshot)));
+        plots::axis(ui, id, title, angle, series, height, false);
+    }
+}
+
+fn track_and_log(ui: &mut egui::Ui, snapshot: &Snapshot) {
+    theme::card(ui, "Track", |ui| track_grid(ui, "overview-track", snapshot));
+    theme::card(ui, "Recent log", |ui| {
         for entry in snapshot.log.iter().rev().take(RECENT_LOG) {
             log_line(ui, entry);
         }
     });
-    Vec::new()
 }
 
 fn status(ui: &mut egui::Ui, snapshot: &Snapshot) {
     let live = live(snapshot);
-    ui.strong("Status");
     if !live && snapshot.telemetry.is_some() {
         ui.label(RichText::new("last telemetry before the link went down").weak());
     }
@@ -41,7 +68,7 @@ fn status(ui: &mut egui::Ui, snapshot: &Snapshot) {
         .striped(true)
         .show(ui, |ui| {
             let mut row = |name: &str, text: String| {
-                ui.label(name);
+                ui.label(theme::name(name));
                 ui.label(value(text, live));
                 ui.end_row();
             };

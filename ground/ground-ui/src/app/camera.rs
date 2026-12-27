@@ -1,6 +1,6 @@
 //! The Camera page: live view, exposure and gain, and taking photos.
 
-use super::widgets::ERROR;
+use super::theme::{self, ERROR};
 use crate::controller::{
     AutofocusView, ConnectionView, DecodedImage, Intent, PhotoStatus, Snapshot,
 };
@@ -128,8 +128,35 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut CameraPage) -> V
         .inner
 }
 
+/// The narrowest page that has room for the controls beside the picture.
+const SIDE_BY_SIDE_WIDTH: f32 = 1120.0;
+
 fn page(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut CameraPage) -> Vec<Intent> {
     let mut intents = Vec::new();
+    let out = &mut intents;
+    if ui.available_width() >= SIDE_BY_SIDE_WIDTH {
+        ui.columns(2, |columns| {
+            theme::card(&mut columns[0], "Picture", |ui| {
+                live_view(ui, snapshot, state, out);
+            });
+            let ui = &mut columns[1];
+            theme::card(ui, "Settings", |ui| settings(ui, snapshot, state, out));
+            theme::card(ui, "Photos", |ui| photos(ui, snapshot, state, out));
+        });
+    } else {
+        theme::card(ui, "Picture", |ui| live_view(ui, snapshot, state, out));
+        theme::card(ui, "Settings", |ui| settings(ui, snapshot, state, out));
+        theme::card(ui, "Photos", |ui| photos(ui, snapshot, state, out));
+    }
+    intents
+}
+
+fn live_view(
+    ui: &mut egui::Ui,
+    snapshot: &Snapshot,
+    state: &mut CameraPage,
+    intents: &mut Vec<Intent>,
+) {
     let camera = &snapshot.camera;
     match &camera.latest_frame {
         Some(frame) => picture(ui, &mut state.frame, frame, "live_view", LIVE_VIEW_SIZE),
@@ -157,23 +184,36 @@ fn page(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut CameraPage) -> Vec<I
         let counts = format!("shown {}  dropped {}", stats.shown, stats.dropped);
         ui.label(RichText::new(counts).monospace());
     });
-    autofocus(ui, snapshot, &mut intents);
-    ui.add_space(8.0);
+    autofocus(ui, snapshot, intents);
+}
 
+fn settings(
+    ui: &mut egui::Ui,
+    snapshot: &Snapshot,
+    state: &mut CameraPage,
+    intents: &mut Vec<Intent>,
+) {
     let before = state.settings;
     settings_rows(ui, snapshot, &mut state.settings);
     if state.settings != before {
         intents.push(Intent::CameraSettings(state.settings));
     }
-    if let Some(error) = &camera.error {
+    if let Some(error) = &snapshot.camera.error {
         ui.colored_label(ERROR, error);
     }
-    ui.add_space(8.0);
+}
 
+fn photos(
+    ui: &mut egui::Ui,
+    snapshot: &Snapshot,
+    state: &mut CameraPage,
+    intents: &mut Vec<Intent>,
+) {
+    let camera = &snapshot.camera;
     ui.horizontal(|ui| {
         let label = ui.label("Save to");
         let edit = egui::TextEdit::singleline(&mut state.dir)
-            .desired_width(520.0)
+            .desired_width((ui.available_width() - 20.0).min(520.0))
             .hint_text("folder for photos");
         if ui.add(edit).labelled_by(label.id).changed() {
             intents.push(Intent::CameraDir(state.dir.trim().into()));
@@ -201,7 +241,6 @@ fn page(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut CameraPage) -> Vec<I
     if let Some(photo) = &camera.last_photo {
         picture(ui, &mut state.photo, photo, "last_photo", PHOTO_SIZE);
     }
-    intents
 }
 
 /// The Autofocus button, or Cancel while it runs, and how the run is going or ended.

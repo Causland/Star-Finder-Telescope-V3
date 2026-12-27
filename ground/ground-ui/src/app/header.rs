@@ -1,7 +1,7 @@
 //! The header on every page: addresses and connect, link and telescope state, and Stop.
 
 use super::pointing::orient_phase_text;
-use super::{fault_text, live, mode_name, value};
+use super::{fault_text, live, mode_color, mode_name, theme, value};
 use crate::controller::{ConnectionView, FocusDir, Intent, OrientationView, Snapshot, StepSize};
 use crate::times::hour_minute;
 use eframe::egui::{self, Color32, RichText};
@@ -33,7 +33,8 @@ impl Default for HeaderState {
     }
 }
 
-const STOP_RED: Color32 = Color32::from_rgb(200, 30, 30);
+/// The narrowest header that has room for the app's name and the Stop hint.
+const ROOMY_WIDTH: f32 = 1150.0;
 
 pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut HeaderState) -> Vec<Intent> {
     let mut intents = Vec::new();
@@ -62,14 +63,19 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut HeaderState) -> 
             | ConnectionView::Connecting
             | ConnectionView::Reconnecting { .. }
     );
+    let roomy = ui.available_width() >= ROOMY_WIDTH;
     ui.horizontal(|ui| {
-        let label = ui.label("telescope").id;
+        if roomy {
+            theme::brand(ui);
+            ui.separator();
+        }
+        let label = ui.label(theme::name("telescope")).id;
         ui.add_enabled(
             !busy,
             egui::TextEdit::singleline(&mut state.telescope).desired_width(130.0),
         )
         .labelled_by(label);
-        let label = ui.label("telemetry bind").id;
+        let label = ui.label(theme::name("telemetry bind")).id;
         ui.add_enabled(
             !busy,
             egui::TextEdit::singleline(&mut state.telemetry).desired_width(110.0),
@@ -99,13 +105,14 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut HeaderState) -> 
             intents.push(Intent::StartSim);
         }
         if let Some(error) = &state.error {
-            ui.colored_label(Color32::RED, error);
+            ui.colored_label(theme::ERROR, error);
         }
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let stop = egui::Button::new(RichText::new("Stop").strong().color(Color32::WHITE))
-                .fill(STOP_RED)
-                .min_size(egui::vec2(70.0, 28.0));
+                .fill(theme::STOP)
+                .stroke(egui::Stroke::new(1.0, theme::ERROR))
+                .min_size(egui::vec2(96.0, 32.0));
             if ui
                 .add(stop)
                 .on_hover_text("Stop all motion (Space, or Esc while typing)")
@@ -113,18 +120,17 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut HeaderState) -> 
             {
                 intents.push(Intent::Stop);
             }
-            ui.label(RichText::new("Space / Esc = Stop").weak());
             if let Some(error) = &snapshot.stop_unconfirmed {
-                ui.label(
-                    RichText::new("STOP NOT CONFIRMED")
-                        .strong()
-                        .color(Color32::RED),
-                )
-                .on_hover_text(error);
+                theme::pill(ui, "STOP NOT CONFIRMED", theme::ERROR).on_hover_text(error);
+            } else if roomy {
+                ui.label(RichText::new("Space / Esc = Stop").weak());
             }
         });
     });
-    ui.horizontal(|ui| {
+    ui.separator();
+    ui.horizontal_wrapped(|ui| {
+        // A label that does not fit moves to the next line whole.
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
         connection_label(ui, snapshot);
         ui.separator();
         let live = live(snapshot);
@@ -139,16 +145,21 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut HeaderState) -> 
         }
         ui.separator();
         let telemetry = snapshot.telemetry.as_ref();
-        ui.label("mode");
-        ui.label(value(telemetry.map_or("—", |t| mode_name(t.mode())), live));
-        ui.label("fault");
+        ui.label(theme::name("mode"));
+        match telemetry {
+            Some(t) if live => theme::pill(ui, mode_name(t.mode()), mode_color(t.mode())),
+            _ => ui.label(value(telemetry.map_or("—", |t| mode_name(t.mode())), false)),
+        };
+        ui.separator();
+        ui.label(theme::name("fault"));
         let fault = telemetry.map_or("—".into(), fault_text);
         if live && fault != "—" {
-            ui.label(RichText::new(fault).monospace().color(Color32::RED));
+            theme::pill(ui, fault, theme::ERROR);
         } else {
             ui.label(value(fault, live));
         }
-        ui.label("firmware");
+        ui.separator();
+        ui.label(theme::name("firmware"));
         ui.label(value(
             telemetry
                 .and_then(|t| t.system.as_ref())
@@ -163,7 +174,7 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut HeaderState) -> 
         orientation_label(ui, snapshot);
         if let Some(warning) = &snapshot.pointing.utc_warning {
             ui.separator();
-            ui.colored_label(Color32::YELLOW, warning);
+            ui.colored_label(theme::WARN, warning);
         }
     });
     intents
@@ -178,7 +189,7 @@ fn orientation_label(ui: &mut egui::Ui, snapshot: &Snapshot) {
         OrientationView::NotOriented {
             reason: Some(reason),
         } => {
-            ui.colored_label(Color32::YELLOW, "orientation stale")
+            ui.colored_label(theme::WARN, "orientation stale")
                 .on_hover_text(reason);
         }
         OrientationView::Orienting(phase) => {
@@ -254,21 +265,18 @@ fn connection_label(ui: &mut egui::Ui, snapshot: &Snapshot) {
             ui.label("Connecting…");
         }
         ConnectionView::Connected { telescope } => {
-            ui.colored_label(Color32::GREEN, format!("● Connected {telescope}"));
+            theme::pill(ui, format!("● Connected {telescope}"), theme::GOOD);
         }
         ConnectionView::Reconnecting { since, attempts } => {
             let down = SystemTime::now().duration_since(*since).unwrap_or_default();
-            ui.colored_label(
-                Color32::YELLOW,
-                format!("Reconnecting… ({} s)", down.as_secs()),
-            )
-            .on_hover_text(format!("attempt {attempts}"));
+            ui.colored_label(theme::WARN, format!("Reconnecting… ({} s)", down.as_secs()))
+                .on_hover_text(format!("attempt {attempts}"));
         }
         ConnectionView::Closed { reason } => {
-            ui.colored_label(Color32::YELLOW, format!("Closed: {reason}"));
+            ui.colored_label(theme::WARN, format!("Closed: {reason}"));
         }
         ConnectionView::Failed { error } => {
-            ui.colored_label(Color32::RED, format!("Failed: {error}"));
+            ui.colored_label(theme::ERROR, format!("Failed: {error}"));
         }
     }
 }

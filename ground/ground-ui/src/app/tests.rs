@@ -6,7 +6,7 @@ use super::config::ConfigState;
 use super::firmware::{self, FirmwareState};
 use super::log::LogState;
 use super::{
-    EXIT_MARGIN, GroundApp, HeaderState, MotionState, config, header, log, log_color, motion,
+    EXIT_MARGIN, GroundApp, HeaderState, MotionState, Page, config, header, log, log_color, motion,
     overview, pointing, stop_wins, telemetry,
 };
 use crate::controller::{
@@ -2314,4 +2314,108 @@ fn telemetry_page_shows_the_camera() {
     for value in ["live view", "41", "42", "43", "1.50 ms ×2.0"] {
         harness.get_by_label(value);
     }
+}
+
+/// A telescope in the middle of a track, with something to show on every page.
+fn busy_snapshot() -> Snapshot {
+    let mut snapshot = connected(Some(full_telemetry()));
+    snapshot.stop_unconfirmed = Some("no reply".into());
+    snapshot.sim_running = true;
+    snapshot.log = log_snapshot().log;
+    snapshot.pointing = with_stars(vec![star("Vega", 60.0, 0.0)]).pointing;
+    snapshot.pointing.utc_warning = Some("the laptop clock is 3.1 s off GPS".into());
+    snapshot.config = config_snapshot(&[("az.pid.kp", Value::F32(2.0))]).config;
+    snapshot.focus = focus_snapshot(StepSize::Medium).focus;
+    snapshot.firmware = firmware_snapshot(Mode::Hold, true, None).firmware;
+    snapshot.camera = camera_snapshot().camera;
+    snapshot
+}
+
+/// The harness panics on a character none of the installed fonts has.
+#[test]
+fn every_page_draws_with_the_themes_fonts() {
+    let (handle, _intents, snapshots) = ControllerHandle::detached();
+    let mut harness = Harness::builder()
+        .with_size([1400.0, 900.0])
+        .build_eframe(move |cc| GroundApp::new(cc, handle, Duration::from_secs(1)));
+    snapshots.send(Arc::new(busy_snapshot())).unwrap();
+    for page in Page::TABS {
+        harness.state_mut().page = page;
+        harness.run_steps(3);
+    }
+    let heading = harness.ctx.global_style().text_styles[&egui::TextStyle::Heading].clone();
+    assert_eq!(heading.family, egui::FontFamily::Name("display".into()));
+}
+
+#[test]
+fn the_window_is_dark_whatever_the_desktop_prefers() {
+    let (handle, _intents, _snapshots) = ControllerHandle::detached();
+    let mut harness = Harness::builder()
+        .with_theme(egui::Theme::Light)
+        .build_eframe(move |cc| GroundApp::new(cc, handle, Duration::from_secs(1)));
+    harness.run_steps(2);
+    assert!(harness.ctx.global_style().visuals.dark_mode);
+}
+
+/// Stop, the warning beside it and every tab stay inside the smallest window.
+#[test]
+fn stop_is_in_reach_in_the_smallest_window() {
+    let (handle, _intents, snapshots) = ControllerHandle::detached();
+    let size = egui::vec2(900.0, 600.0);
+    let mut harness = Harness::builder()
+        .with_size(size)
+        .build_eframe(move |cc| GroundApp::new(cc, handle, Duration::from_secs(1)));
+    snapshots.send(Arc::new(busy_snapshot())).unwrap();
+    harness.run_steps(3);
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+    for label in ["Stop", "STOP NOT CONFIRMED", "Disconnect", "Log"] {
+        let rect = harness.get_by_label(label).rect();
+        assert!(window.contains_rect(rect), "{label} at {rect:?}");
+    }
+    let stop = harness.get_by_label("Stop").rect();
+    let disconnect = harness.get_by_label("Disconnect").rect();
+    assert!(!stop.intersects(disconnect), "{stop:?} over {disconnect:?}");
+}
+
+/// The narrow Overview keeps the status clear of the plots.
+#[test]
+fn the_overview_fits_the_smallest_window() {
+    let snapshot = connected(Some(full_telemetry()));
+    let mut harness = Harness::builder()
+        .with_size([884.0, 440.0])
+        .build_ui(move |ui| {
+            overview::show(ui, &snapshot);
+        });
+    harness.run_steps(3);
+    let trajectory = harness.get_by_label_contains("12 buffered").rect();
+    let az = harness.get_by_label("Az").rect();
+    assert!(
+        trajectory.right() < az.left(),
+        "{trajectory:?} under {az:?}"
+    );
+}
+
+/// More stars than fit scroll inside the card, which stays in the window.
+#[test]
+fn a_long_star_list_stays_in_the_window() {
+    let up = Target::stars().map(|target| TargetRow {
+        target,
+        az_deg: 200.0,
+        el_deg: 40.0,
+        reachable: true,
+        magnitude: Some(1.0),
+    });
+    let snapshot = with_stars(up.collect());
+    assert!(snapshot.pointing.stars.len() > 40);
+    let mut harness = Harness::builder()
+        .with_size([1200.0, 700.0])
+        .build_ui_state(
+            move |ui, bottom: &mut f32| {
+                pointing::show(ui, &snapshot, &mut String::new());
+                *bottom = ui.min_rect().bottom();
+            },
+            0.0,
+        );
+    harness.run_steps(3);
+    assert!(*harness.state() <= 700.0, "{}", harness.state());
 }

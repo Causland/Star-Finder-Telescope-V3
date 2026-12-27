@@ -1,12 +1,13 @@
 //! The Firmware page: pick an image file, check what it is, and send it to the telescope.
 //! Update is enabled only in Hold with an image loaded.
 
-use super::widgets::{ERROR, yes_no};
+use super::theme::{self, ERROR};
+use super::widgets::yes_no;
 use super::{live, value};
 use crate::controller::{ConnectionView, FirmwareView, Intent, Snapshot};
 use eframe::egui::{self, RichText};
 use ground_core::ota::OtaProgress;
-use starfinder_proto::Mode;
+use starfinder_proto::{Mode, SystemState};
 use std::path::PathBuf;
 
 #[derive(Clone, Debug, Default)]
@@ -35,27 +36,41 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut FirmwareState) -
     let mut intents = Vec::new();
     let live = live(snapshot);
     let system = snapshot.telemetry.as_ref().and_then(|t| t.system.as_ref());
+    theme::card(ui, "On the telescope", |ui| running(ui, system, live));
+    theme::card(ui, "New firmware", |ui| {
+        update(ui, snapshot, state, &mut intents);
+    });
+    intents
+}
+
+fn running(ui: &mut egui::Ui, system: Option<&SystemState>, live: bool) {
     egui::Grid::new("firmware_running")
         .num_columns(2)
         .show(ui, |ui| {
-            ui.label("Running");
+            ui.label(theme::name("Running"));
             ui.label(value(
                 system.map_or("—", |s| s.firmware_version.as_str()),
                 live,
             ));
             ui.end_row();
-            ui.label("OTA confirmed");
+            ui.label(theme::name("OTA confirmed"));
             ui.label(value(
                 system.map_or("—".into(), |s| yes_no(s.ota_confirmed)),
                 live,
             ));
             ui.end_row();
         });
-    ui.add_space(8.0);
+}
 
+fn update(
+    ui: &mut egui::Ui,
+    snapshot: &Snapshot,
+    state: &mut FirmwareState,
+    intents: &mut Vec<Intent>,
+) {
     let firmware = &snapshot.firmware;
     ui.horizontal(|ui| {
-        ui.label("Image");
+        ui.label(theme::name("Image"));
         let edit = ui.add(
             egui::TextEdit::singleline(&mut state.path)
                 .desired_width(520.0)
@@ -77,7 +92,6 @@ pub fn show(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut FirmwareState) -
     }
     ui.add_space(8.0);
     progress_rows(ui, firmware);
-    intents
 }
 
 fn image_rows(ui: &mut egui::Ui, firmware: &FirmwareView) {

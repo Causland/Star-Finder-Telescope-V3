@@ -14,6 +14,7 @@ pub mod pointing;
 pub mod telemetry;
 #[cfg(test)]
 mod tests;
+mod theme;
 mod widgets;
 
 pub use self::camera::CameraPage;
@@ -22,7 +23,6 @@ pub use self::firmware::FirmwareState;
 pub use self::header::HeaderState;
 pub use self::log::LogState;
 pub use self::motion::MotionState;
-use self::widgets::ERROR;
 use crate::controller::{
     ConnectionView, ControllerHandle, Intent, LogEntry, LogKind, Snapshot, TelescopeLevel,
 };
@@ -118,6 +118,7 @@ impl GroundApp {
         handle: ControllerHandle,
         exit_stop_wait: Duration,
     ) -> Self {
+        theme::install(&cc.egui_ctx);
         let ctx = cc.egui_ctx.clone();
         handle.set_repaint(Arc::new(move || ctx.request_repaint()));
         let mut header = HeaderState::default();
@@ -207,13 +208,21 @@ impl eframe::App for GroundApp {
         }
         self.focused = focused;
 
-        egui::Panel::top("header").show(ui, |ui| {
+        let bar = egui::Frame::new()
+            .fill(theme::PANEL)
+            .inner_margin(egui::Margin {
+                left: 12,
+                right: 12,
+                top: 8,
+                bottom: 1,
+            });
+        egui::Panel::top("header").frame(bar).show(ui, |ui| {
+            theme::stars(ui.painter(), ui.max_rect().expand(12.0));
             intents.extend(header::show(ui, &snapshot, &mut self.header));
+            ui.separator();
             ui.horizontal(|ui| {
                 for page in Page::TABS {
-                    if ui
-                        .selectable_label(self.page == page, page.title())
-                        .clicked()
+                    if theme::tab(ui, self.page == page, page.title()).clicked()
                         && self.page != page
                     {
                         self.page = page;
@@ -270,6 +279,17 @@ fn live(snapshot: &Snapshot) -> bool {
 fn value(text: impl Into<String>, live: bool) -> RichText {
     let text = RichText::new(text).monospace();
     if live { text } else { text.weak() }
+}
+
+/// Calm while holding, amber while moving, red in a fault.
+fn mode_color(mode: Mode) -> Color32 {
+    match mode {
+        Mode::Unspecified => theme::MUTED,
+        Mode::Hold => theme::GOOD,
+        Mode::Manual | Mode::Trajectory => theme::ACCENT,
+        Mode::Updating => theme::BLUE,
+        Mode::Fault => theme::ERROR,
+    }
 }
 
 fn mode_name(mode: Mode) -> &'static str {
@@ -342,7 +362,7 @@ fn track_grid(ui: &mut egui::Ui, id: &str, snapshot: &Snapshot) {
     egui::Grid::new(id).num_columns(2).show(ui, |ui| {
         let track: Option<&TrackerStatus> = snapshot.track.as_ref();
         let row = |ui: &mut egui::Ui, name: &str, text: String| {
-            ui.label(name);
+            ui.label(theme::name(name));
             ui.label(RichText::new(text).monospace());
             ui.end_row();
         };
@@ -383,20 +403,20 @@ fn track_grid(ui: &mut egui::Ui, id: &str, snapshot: &Snapshot) {
 
 fn log_color(kind: LogKind) -> Color32 {
     match kind {
-        LogKind::Info => Color32::GRAY,
-        LogKind::Command => Color32::LIGHT_BLUE,
-        LogKind::Rejected => ERROR,
+        LogKind::Info => theme::MUTED,
+        LogKind::Command => theme::BLUE,
+        LogKind::Rejected => theme::ERROR,
         // The telescope's errors and warnings read like the app's warnings.
         LogKind::Warning
         | LogKind::Telescope {
             level: TelescopeLevel::Error | TelescopeLevel::Warn,
-        } => Color32::YELLOW,
+        } => theme::WARN,
         LogKind::Telescope {
             level: TelescopeLevel::Info,
-        } => Color32::LIGHT_GREEN,
+        } => theme::GOOD,
         LogKind::Telescope {
             level: TelescopeLevel::Debug | TelescopeLevel::Verbose,
-        } => Color32::DARK_GRAY,
+        } => theme::MUTED,
     }
 }
 
