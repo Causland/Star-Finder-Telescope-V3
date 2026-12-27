@@ -431,6 +431,7 @@ fn stop_wins(intents: Vec<Intent>) -> Vec<Intent> {
                     | Intent::GoToTarget(_)
                     | Intent::Sync
                     | Intent::FocusNudge { .. }
+                    | Intent::Autofocus
             )
         })
         .collect()

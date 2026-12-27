@@ -89,17 +89,20 @@ impl Snapshot {
 }
 
 impl Controller {
-    /// Whether `command`, called `what` in the log, may be sent now; says why not in the log.
-    /// Stop is never asked about: it waits for the link.
-    pub(super) fn allowed(&mut self, command: Motion, what: &str) -> bool {
-        let interlocks = Interlocks {
+    pub(super) fn interlocks(&self) -> Interlocks {
+        Interlocks {
             link: link_refusal(&self.link.view),
             jog_held: !self.jog.view.held.is_empty(),
             stop_unconfirmed: self.stop.unconfirmed.is_some(),
             orienting: self.pointing_orienting(),
             track_running: self.own_track(),
-        };
-        let refusal = interlocks.refusal(command);
+        }
+    }
+
+    /// Whether `command`, called `what` in the log, may be sent now; says why not in the log.
+    /// Stop is never asked about: it waits for the link.
+    pub(super) fn allowed(&mut self, command: Motion, what: &str) -> bool {
+        let refusal = self.interlocks().refusal(command);
         if let Some(refusal) = refusal {
             self.log(LogKind::Warning, format!("{what}: {}", refusal.text()));
         }

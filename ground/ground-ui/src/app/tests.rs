@@ -10,14 +10,15 @@ use super::{
     overview, pointing, stop_wins, telemetry,
 };
 use crate::controller::{
-    CameraLimits, ConnectionView, ControllerHandle, Counters, DecodedImage, Dir, FocusDir,
-    FocusView, ImageSummary, Intent, JogMode, LogEntry, LogKind, OrientationView, PhotoStatus,
-    PointingView, Snapshot, StepSize, TargetRow, TelescopeLevel,
+    AutofocusView, CameraLimits, ConnectionView, ControllerHandle, Counters, DecodedImage, Dir,
+    FocusDir, FocusView, ImageSummary, Intent, JogMode, LogEntry, LogKind, OrientationView,
+    PhotoStatus, PointingView, Snapshot, StepSize, TargetRow, TelescopeLevel,
 };
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use ephemeris::{Body, Target};
+use ground_core::autofocus::Progress;
 use ground_core::camera::CameraSettings;
 use ground_core::config_fields::{Kind, Value, fields, partial_config};
 use ground_core::ota::{OtaError, OtaProgress};
@@ -2158,6 +2159,79 @@ fn take_photo_disabled_rules() {
     let mut snapshot = camera_snapshot();
     snapshot.camera.dir = None;
     assert!(photo_disabled(snapshot), "no folder");
+}
+
+fn focusing() -> AutofocusView {
+    AutofocusView::Running(Progress {
+        measured: 7,
+        best_deg: Some(36.14),
+    })
+}
+
+#[test]
+fn autofocus_button_starts_and_cancels() {
+    let mut harness = camera_harness(camera_snapshot(), MANUAL);
+    harness.get_by_label("Autofocus").click();
+    harness.run();
+    assert!(matches!(
+        harness.state().intents.as_slice(),
+        [Intent::Autofocus]
+    ));
+
+    let mut snapshot = camera_snapshot();
+    snapshot.focus.autofocus = focusing();
+    let mut harness = camera_harness(snapshot, MANUAL);
+    harness.get_by_label("focusing: 7 angles measured, sharpest at 36.1°");
+    assert!(harness.query_by_label("Autofocus").is_none());
+    assert!(disabled(&harness, "Take photo"));
+    harness.get_by_label("Cancel autofocus").click();
+    harness.run();
+    assert!(matches!(
+        harness.state().intents.as_slice(),
+        [Intent::AutofocusCancel]
+    ));
+}
+
+#[test]
+fn autofocus_shows_how_it_ended_and_why_it_cannot_start() {
+    for (view, text) in [
+        (
+            AutofocusView::Done { angle_deg: 40.72 },
+            "in focus at 40.7°",
+        ),
+        (AutofocusView::Stopped, "autofocus stopped"),
+        (
+            AutofocusView::Failed("no peak".into()),
+            "autofocus: no peak",
+        ),
+    ] {
+        let mut snapshot = camera_snapshot();
+        snapshot.focus.autofocus = view;
+        let harness = camera_harness(snapshot, MANUAL);
+        harness.get_by_label(text);
+        assert!(!disabled(&harness, "Autofocus"));
+    }
+    let mut snapshot = camera_snapshot();
+    snapshot.camera.photo = PhotoStatus::Taking;
+    assert!(disabled(&camera_harness(snapshot, MANUAL), "Autofocus"));
+    let mut snapshot = camera_snapshot();
+    snapshot.connection = ConnectionView::Disconnected;
+    assert!(disabled(&camera_harness(snapshot, MANUAL), "Autofocus"));
+}
+
+#[test]
+fn focus_buttons_wait_for_autofocus() {
+    let mut snapshot = focus_snapshot(StepSize::Fine);
+    snapshot.focus.autofocus = focusing();
+    let harness = motion_harness(snapshot);
+    assert!(disabled(&harness, "In (−)"));
+    assert!(disabled(&harness, "Out (+)"));
+}
+
+#[test]
+fn a_stop_frame_drops_an_autofocus_start() {
+    let kept = stop_wins(vec![Intent::Stop, Intent::Autofocus]);
+    assert!(matches!(kept.as_slice(), [Intent::Stop]), "{kept:?}");
 }
 
 #[test]

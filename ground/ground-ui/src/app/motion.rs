@@ -504,11 +504,12 @@ fn focus(ui: &mut egui::Ui, snapshot: &Snapshot, intents: &mut Vec<Intent>) {
     if let Some(error) = &snapshot.focus.last_error {
         ui.colored_label(egui::Color32::RED, error);
     }
+    let can_nudge = connected && !snapshot.autofocus_running();
     let step = snapshot.focus.step;
     ui.horizontal(|ui| {
         for (label, dir) in [("In (−)", FocusDir::In), ("Out (+)", FocusDir::Out)] {
             if ui
-                .add_enabled(connected, egui::Button::new(label))
+                .add_enabled(can_nudge, egui::Button::new(label))
                 .clicked()
             {
                 intents.push(Intent::FocusNudge { dir, step });

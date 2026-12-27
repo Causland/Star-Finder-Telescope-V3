@@ -3,7 +3,8 @@
 
 use ground_core::tracker::TrackPhase;
 use ground_ui::controller::{
-    ConnectionView, ControllerConfig, ControllerHandle, Dir, Intent, LogKind, Snapshot,
+    AutofocusView, ConnectionView, ControllerConfig, ControllerHandle, Dir, Intent, LogKind,
+    Snapshot,
 };
 use starfinder_proto::Mode;
 use std::net::{SocketAddr, TcpStream};
@@ -343,5 +344,27 @@ async fn link_drop_reconnects_and_keeps_the_track() {
         s.connection == ConnectionView::Disconnected
     })
     .await;
+    app.exit().await;
+}
+
+/// The simulated picture is sharpest at a focus of 40°; the telescope ends a focus move within
+/// 3° of its target.
+#[tokio::test(flavor = "multi_thread")]
+async fn autofocus_finds_the_simulators_best_focus() {
+    let app = App::new();
+    app.start_sim().await;
+    app.send(Intent::Autofocus);
+    let snapshot = app
+        .wait(Duration::from_secs(90), |s| {
+            matches!(
+                s.focus.autofocus,
+                AutofocusView::Done { .. } | AutofocusView::Failed(_)
+            )
+        })
+        .await;
+    let AutofocusView::Done { angle_deg } = snapshot.focus.autofocus else {
+        panic!("{:?}", snapshot.focus.autofocus);
+    };
+    assert!((angle_deg - 40.0).abs() <= 4.0, "{angle_deg}");
     app.exit().await;
 }

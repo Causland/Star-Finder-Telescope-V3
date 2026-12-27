@@ -3,12 +3,14 @@
 //! with the session it was sent on; nudges pressed meanwhile add up into one pending nudge.
 //! Stop and Orient stop focus when a focus move may be active.
 
+use super::autofocus::{AutofocusEvent, AutofocusView};
 use super::{Controller, LogKind, Refusal};
 use ground_core::focus::{FocusError, FocusLimit, FocusStatus, Focuser};
 use ground_core::session::{LinkState, Session, SessionError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FocusDir {
@@ -45,6 +47,7 @@ pub struct FocusView {
     pub step: StepSize,
     /// The last nudge's or focus stop's error, until the next nudge goes through.
     pub last_error: Option<String>,
+    pub autofocus: AutofocusView,
 }
 
 /// The outcome of a focus request.
@@ -54,6 +57,8 @@ pub(super) enum FocusEvent {
     Nudged(Result<f64, FocusError>),
     /// Progress of Stop's focus stop number `stop` (see `StopSlot::generation`).
     Stop { stop: u64, progress: StopProgress },
+    /// News of autofocus run number `run`.
+    Autofocus { run: u64, event: AutofocusEvent },
 }
 
 #[derive(Debug)]
@@ -126,6 +131,9 @@ pub(super) struct FocusStop {
     slot: Arc<Mutex<StopSlot>>,
     /// The slot's generation when the stop was asked for.
     generation: u64,
+    /// The autofocus run this stop ended: its task is gone before the stop is sent, so none of
+    /// its moves can follow.
+    ended_run: Option<JoinHandle<()>>,
 }
 
 impl FocusStop {
@@ -145,12 +153,17 @@ impl FocusStop {
     ///   queued stop stops focus too.
     /// - the sender dropped (a later move cancelled the az/el stop): the focus stop is sent
     ///   anyway, after whatever the az/el stop already sent, on the session's FIFO.
-    pub(super) fn start(self, session: Session, backoff: Duration) -> oneshot::Sender<AzElStop> {
+    pub(super) fn start(
+        mut self,
+        session: Session,
+        backoff: Duration,
+    ) -> oneshot::Sender<AzElStop> {
         let (outcome, outcome_rx) = oneshot::channel();
         let slot = self.slot.clone();
         let mut slot = slot.lock().unwrap();
         if slot.generation == self.generation {
             let task = tokio::spawn(async move {
+                self.run_gone().await;
                 match outcome_rx.await {
                     Ok(AzElStop::LeftToSession) => self.report(StopProgress::Ended),
                     Ok(AzElStop::Accepted) | Err(_) => {
@@ -163,8 +176,17 @@ impl FocusStop {
         outcome
     }
 
+    /// Waits until the autofocus run this stop ended is gone.
+    async fn run_gone(&mut self) {
+        if let Some(run) = self.ended_run.take() {
+            // The error says that it was aborted.
+            let _ = run.await;
+        }
+    }
+
     /// Stops focus once, for Orient: the error's text if it failed.
-    pub(super) async fn once(&self) -> Result<(), String> {
+    pub(super) async fn once(mut self) -> Result<(), String> {
+        self.run_gone().await;
         self.focuser
             .stop()
             .await
@@ -203,6 +225,7 @@ impl FocusStop {
 impl Controller {
     /// A new session: earlier requests no longer report, and focus starts with no target.
     pub(super) fn focus_new_session(&mut self, session: &Session) {
+        self.autofocus.view = AutofocusView::Idle;
         let state = &mut self.focus;
         state.session_id += 1;
         state.focuser = Some(Focuser::new(session.clone()));
@@ -214,6 +237,9 @@ impl Controller {
     /// The session is gone.
     pub(super) fn focus_session_closed(&mut self) {
         self.focus_abort_stop();
+        if self.autofocus_abort().is_some() {
+            self.autofocus.view = AutofocusView::Failed("the link closed".into());
+        }
         self.focus.session_id += 1;
         self.focus.focuser = None;
         self.focus.in_flight = false;
@@ -221,7 +247,10 @@ impl Controller {
     }
 
     /// The telescope rebooted: its focus angle counts from a new zero.
-    pub(super) fn focus_rebooted(&self) {
+    pub(super) fn focus_rebooted(&mut self) {
+        if self.autofocus_abort().is_some() {
+            self.autofocus_failed("the telescope restarted".into());
+        }
         if let Some(focuser) = &self.focus.focuser {
             focuser.forget();
         }
@@ -245,6 +274,7 @@ impl Controller {
             status,
             step: self.focus.step,
             last_error: self.focus.last_error.clone(),
+            autofocus: self.autofocus.view.clone(),
         }
     }
 
@@ -262,6 +292,10 @@ impl Controller {
             self.focus_failed(format!("focus: {}", Refusal::Orienting.text()));
             return;
         }
+        if self.autofocus_running() {
+            self.focus_failed("focus: autofocus is running".into());
+            return;
+        }
         let step_deg = match dir {
             FocusDir::In => -step.degrees(),
             FocusDir::Out => step.degrees(),
@@ -271,6 +305,13 @@ impl Controller {
         } else {
             self.focus_send(step_deg);
         }
+    }
+
+    /// For autofocus: the focuser, with the pending nudge dropped.
+    pub(super) fn focus_hand_over(&mut self) -> Option<(Focuser, u64)> {
+        self.focus.pending = None;
+        let focuser = self.focus.focuser.clone()?;
+        Some((focuser, self.focus.session_id))
     }
 
     fn focus_send(&mut self, step_deg: f64) {
@@ -294,7 +335,7 @@ impl Controller {
     }
 
     /// Whether Stop's focus stop is still being retried.
-    fn focus_stop_running(&self) -> bool {
+    pub(super) fn focus_stop_running(&self) -> bool {
         let slot = self.focus.stop_slot.lock().unwrap();
         slot.task.as_ref().is_some_and(|task| !task.is_finished())
     }
@@ -322,11 +363,13 @@ impl Controller {
     }
 
     /// When a focus move may be active (telemetry shows a setpoint, the focuser holds a
-    /// target, a nudge is in flight or pending, or `also`), the pending nudge is dropped and
-    /// the focus stop to send is returned.
+    /// target, a nudge is in flight or pending, autofocus runs, or `also`), autofocus and the
+    /// pending nudge are dropped and the focus stop to send is returned.
     pub(super) fn focus_stop_wanted(&mut self, also: bool) -> Option<FocusStop> {
         let focuser = self.focus.focuser.clone()?;
+        let ended_run = self.autofocus_abort();
         let active = also
+            || ended_run.is_some()
             || focuser.status(self.telemetry.as_ref()).moving
             || focuser.holds_target()
             || self.focus.in_flight
@@ -339,6 +382,7 @@ impl Controller {
             session_id: self.focus.session_id,
             slot: self.focus.stop_slot.clone(),
             generation,
+            ended_run,
         })
     }
 
@@ -367,6 +411,7 @@ impl Controller {
                     }
                 }
             }
+            FocusEvent::Autofocus { run, event } => self.autofocus_event(run, event),
             FocusEvent::Stop { stop, progress } => {
                 if stop == self.focus.stop_slot.lock().unwrap().generation {
                     self.focus_stop_progress(progress);

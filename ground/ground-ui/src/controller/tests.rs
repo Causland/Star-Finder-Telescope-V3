@@ -4086,6 +4086,248 @@ mod focus {
         let degrees = [StepSize::Fine, StepSize::Medium, StepSize::Coarse].map(StepSize::degrees);
         assert_eq!(degrees, [2.0, 10.0, 45.0]);
     }
+
+    fn is_live_view_on(command: &request::Command) -> bool {
+        matches!(command, request::Command::LiveView(live_view) if live_view.enabled)
+    }
+
+    /// The first commands of a run from a focus of 0°, in either order: live view, and the
+    /// run-up to the first angle.
+    async fn autofocus_begins(fake: &mut Fake) {
+        let mut commands = Vec::new();
+        for _ in 0..2 {
+            commands.push(next(fake).await);
+            fake.accept().await;
+        }
+        assert!(commands.iter().any(is_live_view_on), "{commands:?}");
+        assert!(commands.contains(&go_to(-75.0)), "{commands:?}");
+    }
+
+    /// A run on its way to its first angle.
+    async fn autofocusing() -> (ControllerHandle, Fake, u16) {
+        let (controller, mut fake, port) = connected().await;
+        send(&controller, port, with_focus(axis(0.0, None))).await;
+        controller.send(Intent::Autofocus);
+        autofocus_begins(&mut fake).await;
+        wait_snapshot(&controller, |s| s.autofocus_running()).await;
+        (controller, fake, port)
+    }
+
+    /// Telemetry after every reply of the fake, with the first move ended: a run that is still
+    /// there goes on to its first angle.
+    fn run_up_ended() -> Telemetry {
+        Telemetry {
+            telescope_time_us: u64::MAX / 2,
+            ..with_focus(axis(-75.0, None))
+        }
+    }
+
+    #[tokio::test]
+    async fn autofocus_turns_live_view_on_and_moves_focus() {
+        let (controller, mut fake, port) = autofocusing().await;
+        send(&controller, port, run_up_ended()).await;
+        assert_eq!(next(&mut fake).await, go_to(-60.0));
+        assert!(controller.snapshot().borrow().camera.live_view_on);
+    }
+
+    #[tokio::test]
+    async fn cancel_stops_focus_and_nothing_follows() {
+        let (controller, mut fake, port) = autofocusing().await;
+        controller.send(Intent::AutofocusCancel);
+        assert_eq!(next(&mut fake).await, focus_stop());
+        fake.accept().await;
+        let snapshot = wait_snapshot(&controller, |s| !s.autofocus_running()).await;
+        assert_eq!(snapshot.focus.autofocus, AutofocusView::Stopped);
+        send(&controller, port, run_up_ended()).await;
+        fake.expect_no_command(QUIET).await;
+    }
+
+    #[tokio::test]
+    async fn stop_ends_autofocus_too() {
+        let (controller, mut fake, port) = autofocusing().await;
+        controller.send(Intent::Stop);
+        assert!(is_abort(&next(&mut fake).await));
+        fake.accept().await;
+        assert_eq!(next(&mut fake).await, focus_stop());
+        fake.accept().await;
+        send(&controller, port, run_up_ended()).await;
+        fake.expect_no_command(QUIET).await;
+        assert!(!controller.snapshot().borrow().autofocus_running());
+    }
+
+    /// Between two moves nothing else shows that focus may be in use.
+    #[tokio::test]
+    async fn stop_ends_autofocus_while_it_measures() {
+        let (controller, mut fake, port) = autofocusing().await;
+        send(&controller, port, run_up_ended()).await;
+        assert_eq!(next(&mut fake).await, go_to(-60.0));
+        fake.accept().await;
+        let measuring = Telemetry {
+            telescope_time_us: u64::MAX / 2 + 100_000,
+            ..with_focus(axis(-60.0, None))
+        };
+        send(&controller, port, measuring).await;
+        controller.send(Intent::Stop);
+        assert!(is_abort(&next(&mut fake).await));
+        fake.accept().await;
+        assert_eq!(next(&mut fake).await, focus_stop());
+        fake.accept().await;
+        wait_snapshot(&controller, |s| !s.autofocus_running()).await;
+    }
+
+    #[tokio::test]
+    async fn turning_live_view_off_ends_autofocus() {
+        let (controller, mut fake, _) = autofocusing().await;
+        controller.send(Intent::CameraLiveView(false));
+        let mut commands = Vec::new();
+        for _ in 0..2 {
+            commands.push(next(&mut fake).await);
+            fake.accept().await;
+        }
+        assert!(commands.contains(&focus_stop()), "{commands:?}");
+        assert!(!commands.iter().any(is_live_view_on), "{commands:?}");
+        wait_snapshot(&controller, |s| !s.autofocus_running()).await;
+    }
+
+    #[tokio::test]
+    async fn nudges_and_photos_wait_for_autofocus() {
+        let (controller, mut fake, _) = autofocusing().await;
+        controller.send(out_fine());
+        let snapshot = wait_snapshot(&controller, |s| s.focus.last_error.is_some()).await;
+        assert_eq!(
+            snapshot.focus.last_error.as_deref(),
+            Some("focus: autofocus is running")
+        );
+        controller.send(Intent::CameraDir("/photos".into()));
+        controller.send(Intent::CameraTakePhoto);
+        let snapshot = wait_snapshot(&controller, |s| s.camera.photo != PhotoStatus::Idle).await;
+        assert_eq!(
+            snapshot.camera.photo,
+            PhotoStatus::Failed("autofocus is running".into())
+        );
+        controller.send(Intent::Autofocus);
+        fake.expect_no_command(QUIET).await;
+        assert!(controller.snapshot().borrow().autofocus_running());
+    }
+
+    #[tokio::test]
+    async fn a_refused_move_ends_autofocus_with_the_reason() {
+        let (controller, mut fake, port) = autofocusing().await;
+        send(&controller, port, run_up_ended()).await;
+        assert_eq!(next(&mut fake).await, go_to(-60.0));
+        fake.reject(RejectReason::WrongMode).await;
+        let snapshot = wait_snapshot(&controller, |s| !s.autofocus_running()).await;
+        assert!(
+            matches!(&snapshot.focus.autofocus, AutofocusView::Failed(error) if error.contains("refused")),
+            "{:?}",
+            snapshot.focus.autofocus
+        );
+    }
+
+    /// After a reboot the angles count from a new zero.
+    #[tokio::test]
+    async fn a_focus_angle_that_jumped_ends_autofocus() {
+        let (controller, mut fake, port) = autofocusing().await;
+        let mut jumped = run_up_ended();
+        jumped.focus.as_mut().unwrap().epoch = 1;
+        send(&controller, port, jumped).await;
+        let snapshot = wait_snapshot(&controller, |s| !s.autofocus_running()).await;
+        assert_eq!(
+            snapshot.focus.autofocus,
+            AutofocusView::Failed("the telescope restarted".into())
+        );
+        fake.expect_no_command(QUIET).await;
+    }
+
+    /// A reboot behind a lost link: the new angles count from 0 with the same epoch, so nothing in
+    /// the telemetry tells them from the old ones.
+    #[tokio::test]
+    async fn a_reboot_ends_autofocus() {
+        let mut rig = super::reconnect::rig().await;
+        let idle = |time_us| Telemetry {
+            telescope_time_us: time_us,
+            ..with_focus(axis(0.0, None))
+        };
+        // Sampled before the first move, so the run waits for that to end.
+        send_telemetry_to(rig.port, idle(1)).await;
+        wait_snapshot(&rig.controller, |s| s.focus.status.angle_deg.is_some()).await;
+        rig.controller.send(Intent::Autofocus);
+        autofocus_begins(&mut rig.fake).await;
+        wait_snapshot(&rig.controller, |s| s.focus.status.target_deg.is_some()).await;
+        rig.cut();
+        rig.wait_reconnecting().await;
+        let mut fake = rig.restore(1_000).await;
+        rig.wait_connected().await;
+        send_telemetry_to(rig.port, idle(500_000)).await;
+        // Live view is asked for again, and nothing else.
+        assert!(is_live_view_on(&next(&mut fake).await));
+        fake.accept().await;
+        fake.expect_no_command(QUIET).await;
+        let snapshot = wait_snapshot(&rig.controller, |s| !s.autofocus_running()).await;
+        assert_eq!(
+            snapshot.focus.autofocus,
+            AutofocusView::Failed("the telescope restarted".into())
+        );
+    }
+
+    /// The stop the session queues for the redial would end a running track as well.
+    #[tokio::test]
+    async fn cancel_while_the_link_is_down_leaves_the_mount_alone() {
+        let mut rig = super::reconnect::rig().await;
+        let sample = with_focus(axis(0.0, None));
+        send_telemetry_to(rig.port, sample).await;
+        wait_snapshot(&rig.controller, |s| s.focus.status.angle_deg.is_some()).await;
+        rig.controller.send(Intent::Autofocus);
+        autofocus_begins(&mut rig.fake).await;
+        wait_snapshot(&rig.controller, |s| s.focus.status.target_deg.is_some()).await;
+        rig.cut();
+        rig.wait_reconnecting().await;
+        rig.controller.send(Intent::AutofocusCancel);
+        let snapshot = wait_snapshot(&rig.controller, |s| !s.autofocus_running()).await;
+        assert_eq!(snapshot.focus.autofocus, AutofocusView::Stopped);
+        let mut fake = rig.restore_running().await;
+        assert!(is_live_view_on(&next(&mut fake).await));
+        fake.accept().await;
+        fake.expect_no_command(QUIET).await;
+    }
+
+    #[tokio::test]
+    async fn disconnecting_ends_autofocus() {
+        let (controller, mut fake, _) = autofocusing().await;
+        controller.send(Intent::Disconnect);
+        while let Ok(Some(_)) = timeout(QUIET, fake.try_next_command()).await {
+            fake.accept().await;
+        }
+        let snapshot = wait_snapshot_for(Duration::from_secs(5), &controller, |s| {
+            s.connection == ConnectionView::Disconnected
+        })
+        .await;
+        assert_eq!(
+            snapshot.focus.autofocus,
+            AutofocusView::Failed("the link closed".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn autofocus_says_why_it_cannot_start() {
+        let failed = |snapshot: &Snapshot| match &snapshot.focus.autofocus {
+            AutofocusView::Failed(error) => Some(error.clone()),
+            _ => None,
+        };
+        let controller = spawn();
+        controller.send(Intent::Autofocus);
+        let snapshot = wait_snapshot(&controller, |s| failed(s).is_some()).await;
+        assert_eq!(failed(&snapshot).unwrap(), "not connected");
+
+        let (controller, mut fake, port) = connected().await;
+        let mut updating = with_focus(axis(0.0, None));
+        updating.set_mode(Mode::Updating);
+        send(&controller, port, updating).await;
+        controller.send(Intent::Autofocus);
+        let snapshot = wait_snapshot(&controller, |s| failed(s).is_some()).await;
+        assert_eq!(failed(&snapshot).unwrap(), "the telescope is updating");
+        fake.expect_no_command(QUIET).await;
+    }
 }
 
 mod firmware {

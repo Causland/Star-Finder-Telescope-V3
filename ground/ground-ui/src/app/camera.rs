@@ -1,7 +1,9 @@
 //! The Camera page: live view, exposure and gain, and taking photos.
 
 use super::widgets::ERROR;
-use crate::controller::{ConnectionView, DecodedImage, Intent, PhotoStatus, Snapshot};
+use crate::controller::{
+    AutofocusView, ConnectionView, DecodedImage, Intent, PhotoStatus, Snapshot,
+};
 use eframe::egui::{self, RichText, TextureHandle, TextureOptions};
 use ground_core::camera::CameraSettings;
 use starfinder_proto::Mode;
@@ -111,6 +113,8 @@ fn photo_blocked(snapshot: &Snapshot) -> Option<&'static str> {
         Some("the telescope is updating")
     } else if snapshot.camera.photo == PhotoStatus::Taking {
         Some("taking a photo…")
+    } else if snapshot.autofocus_running() {
+        Some("autofocus is running")
     } else if snapshot.camera.dir.is_none() {
         Some("choose a folder to save in")
     } else {
@@ -153,6 +157,7 @@ fn page(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut CameraPage) -> Vec<I
         let counts = format!("shown {}  dropped {}", stats.shown, stats.dropped);
         ui.label(RichText::new(counts).monospace());
     });
+    autofocus(ui, snapshot, &mut intents);
     ui.add_space(8.0);
 
     let before = state.settings;
@@ -197,6 +202,45 @@ fn page(ui: &mut egui::Ui, snapshot: &Snapshot, state: &mut CameraPage) -> Vec<I
         picture(ui, &mut state.photo, photo, "last_photo", PHOTO_SIZE);
     }
     intents
+}
+
+/// The Autofocus button, or Cancel while it runs, and how the run is going or ended.
+fn autofocus(ui: &mut egui::Ui, snapshot: &Snapshot, intents: &mut Vec<Intent>) {
+    ui.horizontal(|ui| {
+        if let AutofocusView::Running(progress) = &snapshot.focus.autofocus {
+            if ui.button("Cancel autofocus").clicked() {
+                intents.push(Intent::AutofocusCancel);
+            }
+            let mut text = format!("focusing: {} angles measured", progress.measured);
+            if let Some(best) = progress.best_deg {
+                text += &format!(", sharpest at {best:.1}°");
+            }
+            ui.label(text);
+            return;
+        }
+        let refusal = snapshot.autofocus_refusal();
+        let button = ui
+            .add_enabled(refusal.is_none(), egui::Button::new("Autofocus"))
+            .on_hover_text("Follow the target first: it must stay in the picture for a minute.");
+        if button.clicked() {
+            intents.push(Intent::Autofocus);
+        }
+        if let Some(why) = refusal {
+            ui.weak(why);
+        }
+        match &snapshot.focus.autofocus {
+            AutofocusView::Idle | AutofocusView::Running(_) => {}
+            AutofocusView::Done { angle_deg } => {
+                ui.label(format!("in focus at {angle_deg:.1}°"));
+            }
+            AutofocusView::Stopped => {
+                ui.label("autofocus stopped");
+            }
+            AutofocusView::Failed(error) => {
+                ui.colored_label(ERROR, format!("autofocus: {error}"));
+            }
+        }
+    });
 }
 
 /// Auto, and the manual sliders: enabled in manual, once the sensor's range is known.

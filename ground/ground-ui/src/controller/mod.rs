@@ -2,6 +2,7 @@
 //! `Intent`s from the UI and publishes an `Arc<Snapshot>` after every change. The UI only
 //! renders snapshots and sends intents.
 
+mod autofocus;
 mod camera;
 mod config;
 mod connection;
@@ -17,6 +18,8 @@ mod series;
 mod tests;
 mod track;
 
+use self::autofocus::AutofocusState;
+pub use self::autofocus::AutofocusView;
 use self::camera::{CameraEvent, CameraState, next_frame};
 pub use self::camera::{CameraLimits, CameraView, DecodedImage, PhotoStatus};
 use self::config::{ConfigEvent, ConfigState};
@@ -200,6 +203,10 @@ pub enum Intent {
     CameraDir(std::path::PathBuf),
     /// Take a photo and save it.
     CameraTakePhoto,
+    /// Find the sharpest focus from the live view, which is turned on for it.
+    Autofocus,
+    /// End the autofocus run and stop focus.
+    AutofocusCancel,
     /// For tests: take this orientation, limits and sync as if Orient had run.
     #[cfg(test)]
     TestPointing {
@@ -427,6 +434,7 @@ struct Controller {
 
     /// The session's focuser, the step choice and the focus request in flight.
     focus: FocusState,
+    autofocus: AutofocusState,
     focus_events: mpsc::UnboundedSender<(u64, FocusEvent)>,
     focus_events_rx: mpsc::UnboundedReceiver<(u64, FocusEvent)>,
 
@@ -478,6 +486,7 @@ impl Controller {
             config_events,
             config_events_rx,
             focus: FocusState::default(),
+            autofocus: AutofocusState::default(),
             focus_events,
             focus_events_rx,
             firmware: FirmwareState::default(),
@@ -611,6 +620,8 @@ impl Controller {
             Intent::CameraSettings(settings) => self.camera_settings(settings),
             Intent::CameraDir(dir) => self.camera_dir(dir),
             Intent::CameraTakePhoto => self.camera_take_photo(),
+            Intent::Autofocus => self.autofocus_start(),
+            Intent::AutofocusCancel => self.autofocus_cancel(),
             #[cfg(test)]
             Intent::TestPointing {
                 oriented,

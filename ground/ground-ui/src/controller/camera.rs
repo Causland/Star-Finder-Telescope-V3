@@ -254,7 +254,19 @@ impl Controller {
         }
     }
 
+    pub(super) fn camera_live_view_on(&self) -> bool {
+        self.camera.live_view_on
+    }
+
+    pub(super) fn camera_photo(&self) -> &PhotoStatus {
+        &self.camera.photo
+    }
+
     pub(super) fn camera_live_view(&mut self, on: bool) {
+        if !on {
+            // It cannot see.
+            self.autofocus_cancel();
+        }
         self.camera.live_view_on = on;
         self.camera.live_view_dirty = true;
         if !on {
@@ -464,6 +476,9 @@ impl Controller {
         }
         if self.camera.dir.is_none() {
             return self.camera_photo_failed("no folder to save in");
+        }
+        if self.autofocus_running() {
+            return self.camera_photo_failed("autofocus is running");
         }
         self.log(LogKind::Command, "photo");
         self.camera.photo = PhotoStatus::Taking;
