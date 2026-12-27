@@ -30,6 +30,7 @@
 #include "sim/scenario.hpp"
 #include "sim/scenario_runner.hpp"
 #include "sim/sim_camera.hpp"
+#include "sim/sky.hpp"
 #include "sim/truth_publisher.hpp"
 
 #include <unistd.h>
@@ -361,8 +362,35 @@ int main(int argc, char** argv)
   networkEvents.bootConfig(config.snapshot());
   SimHooks hooks{tickEvents};
   core::Telemetry telemetry{VERSION, config.current().network.telemetryRateHz};
+  sim::Sky sky;
+  const sim::ImuModel pose{scenario->imu};
+  const auto inFrontOfTheTube{
+      [&mount, &clock, &sky, &pose]() -> std::optional<std::vector<sim::InView_t>>
+      {
+        const std::optional<std::vector<sim::SkyTarget_t>> targets{sky.targets()};
+        if (!targets)
+        {
+          return std::nullopt;
+        }
+        const sim::MountTruth_t truth{mount.truth(clock.nowUs())};
+        std::vector<sim::InView_t> inView;
+        for (const sim::SkyTarget_t& target : *targets)
+        {
+          if (const std::optional<sim::TubeOffset_t> seen{
+                  pose.seenAlongTube(truth.axes.at(core::AZ).axisDeg,
+                                     truth.axes.at(core::EL).axisDeg, target.azDeg, target.elDeg)})
+          {
+            inView.push_back({.rightDeg = seen->rightDeg,
+                              .upDeg = seen->upDeg,
+                              .diameterDeg = target.diameterDeg,
+                              .level = target.level});
+          }
+        }
+        return inView;
+      }};
   sim::SimCamera camera{scenario->camera, [&mount, &clock]
-                        { return mount.truth(clock.nowUs()).axes.at(core::FOCUS).axisDeg; }};
+                        { return mount.truth(clock.nowUs()).axes.at(core::FOCUS).axisDeg; },
+                        inFrontOfTheTube};
   runtime::CameraRunner cameraRunner{camera};
   core::CommandDispatcher dispatcher{VERSION, telemetry, config, &cameraRunner};
   sim::Runtime runtime{clock,
@@ -408,8 +436,8 @@ int main(int argc, char** argv)
   // of a shell, reading the terminal would stop the simulator (SIGTTIN); ignored, the read
   // fails instead and the runner stops reading.
   (void)std::signal(SIGTTIN, SIG_IGN);
-  sim::ScenarioRunner scenarioRunner{clock,        mount,  gpsStream, scenario->events,
-                                     STDIN_FILENO, stdout, stderr,    &logRing};
+  sim::ScenarioRunner scenarioRunner{
+      clock, mount, gpsStream, scenario->events, STDIN_FILENO, stdout, stderr, &logRing, &sky};
   scenarioRunner.start();
 
   int signal{};

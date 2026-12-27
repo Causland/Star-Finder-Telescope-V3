@@ -3,9 +3,12 @@
 
 #include "sim/sim_command.hpp"
 
+#include "sim/key_value_file.hpp"
+
 #include <array>
 #include <cstddef>
 #include <format>
+#include <iterator>
 #include <type_traits>
 #include <vector>
 
@@ -135,6 +138,35 @@ std::expected<SimCommand, std::string> parseGpsFix(const std::vector<std::string
   return GpsFixCommand_t{.enabled = *enabled};
 }
 
+/// @param[in] words the command's words, `sky` first.
+/// @return the command, or why not.
+std::expected<SimCommand, std::string> parseSky(const std::vector<std::string_view>& words)
+{
+  constexpr std::size_t NUMBERS{4};
+  if (words.size() % NUMBERS != 1)
+  {
+    return std::unexpected{"usage: sky [<az> <el> <diameter> <level>]..."};
+  }
+  SkyCommand_t sky;
+  for (std::size_t first{1}; first < words.size(); first += NUMBERS)
+  {
+    std::array<double, NUMBERS> numbers{};
+    for (std::size_t i{}; i < NUMBERS; ++i)
+    {
+      const std::optional<double> number{parseDouble(words.at(first + i))};
+      // The diameter and the level are not below 0.
+      if (!number || (i >= 2 && *number < 0.0))
+      {
+        return std::unexpected{std::format("sky: not a usable number: {}", words.at(first + i))};
+      }
+      numbers.at(i) = *number;
+    }
+    sky.targets.push_back(
+        {.azDeg = numbers[0], .elDeg = numbers[1], .diameterDeg = numbers[2], .level = numbers[3]});
+  }
+  return sky;
+}
+
 } // namespace
 
 std::expected<SimCommand, std::string> parseSimCommand(std::string_view text)
@@ -155,6 +187,10 @@ std::expected<SimCommand, std::string> parseSimCommand(std::string_view text)
   if (parts.front() == "gps_fix")
   {
     return parseGpsFix(parts);
+  }
+  if (parts.front() == "sky")
+  {
+    return parseSky(parts);
   }
   return std::unexpected{std::format("unknown command: {}", parts.front())};
 }
@@ -180,15 +216,26 @@ std::string simCommandText(const SimCommand& command)
           return std::format("switch_stuck {} {} {}", AXIS_WORDS.at(core::index(value.axis)),
                              value.end == LimitEnd::LOW ? "low" : "high", state);
         }
-        else
+        else if constexpr (std::is_same_v<Command, GpsFixCommand_t>)
         {
           return std::format("gps_fix {}", value.enabled ? "on" : "off");
+        }
+        else
+        {
+          std::string text{"sky"};
+          for (const SkyTarget_t& target : value.targets)
+          {
+            std::format_to(std::back_inserter(text), " {} {} {} {}", target.azDeg, target.elDeg,
+                           target.diameterDeg, target.level);
+          }
+          return text;
         }
       },
       command);
 }
 
-void applySimCommand(const SimCommand& command, uint64_t nowUs, Mount& mount, SimGpsStream& gps)
+void applySimCommand(const SimCommand& command, uint64_t nowUs, Mount& mount, SimGpsStream& gps,
+                     Sky* sky)
 {
   std::visit(
       [&](const auto& value)
@@ -202,9 +249,13 @@ void applySimCommand(const SimCommand& command, uint64_t nowUs, Mount& mount, Si
         {
           mount.setSwitchStuck(value.axis, value.end, value.pressed);
         }
-        else
+        else if constexpr (std::is_same_v<Command, GpsFixCommand_t>)
         {
           gps.setFixEnabled(value.enabled);
+        }
+        else if (sky != nullptr)
+        {
+          sky->set(value.targets);
         }
       },
       command);

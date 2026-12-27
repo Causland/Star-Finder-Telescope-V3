@@ -309,4 +309,37 @@ TEST(SimImu, FollowsTheMount)
   EXPECT_NEAR(sample->accelG.x, sinDeg(elDeg), 1e-12);
 }
 
+TEST(ImuModel, SeesTheSkyAlongTheTube)
+{
+  const sim::ImuModel model{paramsWith(
+      [](sim::ImuParams_t& p)
+      {
+        p.baseHeadingDeg = 20.0;
+        p.basePitchDeg = 3.0;
+        p.baseRollDeg = -2.0;
+      })};
+  const double azDeg{model.tubeAzimuthDeg(50.0, 40.0)};
+  const double elDeg{model.tubeElevationDeg(50.0, 40.0)};
+
+  const auto middle{model.seenAlongTube(50.0, 40.0, azDeg, elDeg)};
+  if (!middle)
+  {
+    FAIL() << "not seen";
+  }
+  EXPECT_NEAR(middle->rightDeg, 0.0, 1e-9);
+  EXPECT_NEAR(middle->upDeg, 0.0, 1e-9);
+
+  // Turning the axes toward a point brings it to the middle: seen from here it is right and up.
+  const auto ahead{model.seenAlongTube(50.0, 40.0, model.tubeAzimuthDeg(51.0, 40.5),
+                                       model.tubeElevationDeg(51.0, 40.5))};
+  if (!ahead)
+  {
+    FAIL() << "not seen";
+  }
+  EXPECT_NEAR(ahead->rightDeg, std::cos(40.0 * std::numbers::pi / 180.0), 0.01);
+  EXPECT_NEAR(ahead->upDeg, 0.5, 0.01);
+
+  EXPECT_FALSE(model.seenAlongTube(50.0, 40.0, azDeg + 180.0, -elDeg).has_value());
+}
+
 } // namespace

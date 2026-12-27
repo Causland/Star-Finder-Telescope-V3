@@ -25,7 +25,8 @@ namespace sim
 /// each command line read from a file descriptor (standard input in `telescope-sim`) as it
 /// arrives. Both use `parseSimCommand`'s syntax and `applySimCommand`.
 ///
-/// Each applied command prints `event: <command>` on `out`; a line that is not a command
+/// Each applied command prints `event: <command>` on `out`, except `sky`, which comes every second;
+/// a line that is not a command
 /// prints `error: <why>` on `errors` and is ignored. End of input stops the reading, not the
 /// events.
 class ScenarioRunner
@@ -41,12 +42,13 @@ public:
   /// @param[in] out where applied commands are logged.
   /// @param[in] errors where bad lines are reported.
   /// @param[in] logs where applied commands and bad lines are also sent as log lines, or null.
+  /// @param[in,out] sky the sky `sky` commands apply to, or null.
   ///
   /// Everything referenced must outlive the runner.
   // NOLINTBEGIN(bugprone-easily-swappable-parameters): two streams, named.
   ScenarioRunner(const Clock& clock, Mount& mount, SimGpsStream& gps,
                  std::vector<ScenarioEvent_t> events, int inputFd, std::FILE* out,
-                 std::FILE* errors, LogRing* logs = nullptr);
+                 std::FILE* errors, LogRing* logs = nullptr, Sky* sky = nullptr);
   // NOLINTEND(bugprone-easily-swappable-parameters)
   ScenarioRunner(const ScenarioRunner&) = delete;
   ScenarioRunner& operator=(const ScenarioRunner&) = delete;
@@ -80,6 +82,12 @@ private:
   /// @param[in] line the line, without its line end.
   void handleLine(std::string_view line);
 
+  /// Apply a command and say so, on `out` and in the log.
+  ///
+  /// @param[in] command the command.
+  /// @param[in] nowUs the telescope time, in µs.
+  void apply(const SimCommand& command, uint64_t nowUs);
+
   const Clock& m_clock;                  ///< Telescope time.
   Mount& m_mount;                        ///< The mount.
   SimGpsStream& m_gps;                   ///< The GPS receiver.
@@ -90,6 +98,7 @@ private:
   std::FILE* m_out;                      ///< Log of applied commands.
   std::FILE* m_errors;                   ///< Report of bad lines.
   LogRing* m_logs;                       ///< Log lines for the ground station, or null.
+  Sky* m_sky;                            ///< The sky, or null.
   std::atomic<bool> m_stopping;          ///< Set by `stop`; the thread returns when it sees it.
   std::thread m_thread;                  ///< Runs `run`.
 };

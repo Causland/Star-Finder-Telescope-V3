@@ -52,6 +52,7 @@ struct Scenario_t
 /// The GPS: a generic mid-latitude site, first fix 5 s after startup. No events.
 ///
 /// The camera: sharpest at a focus of 40°, so a picture starts out blurred; no noise.
+/// Its picture is 2.4° wide, mirrored, with the tube's up side up.
 ///
 /// @return the default scenario.
 [[nodiscard]] Scenario_t defaultScenario();

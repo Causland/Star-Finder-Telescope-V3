@@ -76,6 +76,14 @@ struct TubeVectors_t
   core::Vec3_t magUT;  ///< The Earth's field, in µT.
 };
 
+/// Where a point of the sky is as seen along the tube, as tangents given in degrees: near the
+/// middle of the picture, plain degrees.
+struct TubeOffset_t
+{
+  double rightDeg{}; ///< Toward the tube's right.
+  double upDeg{};    ///< Toward the tube's up side.
+};
+
 /// The IMU's physics: the true pose to sensor readings, with bias and noise. Not thread-safe.
 class ImuModel
 {
@@ -98,6 +106,15 @@ public:
   /// @return the tube's true azimuth at that pose: the heading of its sky end, clockwise from
   ///         true north, in [0, 360) degrees. Undefined (any value) with the tube at the zenith.
   [[nodiscard]] double tubeAzimuthDeg(double azDeg, double elDeg) const;
+
+  /// @param[in] azDeg the true azimuth axis angle, in degrees.
+  /// @param[in] elDeg the true elevation axis angle, in degrees.
+  /// @param[in] skyAzDeg an azimuth, clockwise from true north, in degrees.
+  /// @param[in] skyElDeg an elevation above the horizon, in degrees.
+  /// @return where that point of the sky is as seen along the tube at that pose, or none if it is
+  ///         90° away or more.
+  [[nodiscard]] std::optional<TubeOffset_t> seenAlongTube(double azDeg, double elDeg,
+                                                          double skyAzDeg, double skyElDeg) const;
 
   /// Take one reading: the truth plus bias and the next noise draws.
   ///

@@ -198,14 +198,14 @@ backlash_deg = 0.3
 | `[az]`, `[el]`, `[focus]` | `start_deg` (true axis angle at startup), `start_shaft_deg`, `gear_ratio` (shaft turns per axis turn), `reversed` (`true`/`false`), `low_stop_deg`, `low_switch_deg`, `high_stop_deg`, `high_switch_deg` (true axis angles; `none` removes the stop or switch), `servo_center_us`, `servo_deadband_us`, `servo_full_speed_offset_us`, `servo_max_speed_dps`, `servo_lag_us` (speed lag time constant), `servo_noise_dps`, `feedback_jitter_us`, `backlash_deg` (total free play of the gears, in axis degrees; the feedback does not show it), `gear_load` (`none`, `low` or `high`: the end a load, such as an unbalanced tube, pulls the axis toward, which keeps the gears on one side of their play), `sag_dps` (how fast that load turns the axis while nothing drives the servo, in axis °/s, until a hard stop; needs a `gear_load`), `center_holds` (`true`/`false`: whether a pulse in the servo's deadband holds the load) |
 | `[imu]` | `base_heading_deg` (heading of azimuth axis angle 0, clockwise from true north), `base_pitch_deg` (forward side up), `base_roll_deg` (left side up), `field_ut`, `inclination_deg`, `declination_deg` (the Earth's field), `accel_bias_g = x y z`, `accel_noise_g`, `mag_bias_ut = x y z`, `mag_noise_ut` (tube frame; noise is a standard deviation), `sample_period_us`, `seed` |
 | `[gps]` | `lat_deg`, `lon_deg`, `alt_m`, `time_to_fix_s` (first fix after startup), `never_fix` (`true`/`false`) |
-| `[camera]` | `best_focus_deg` (true focus angle of the sharpest picture), `blur_px_per_deg` (blur radius in live-view pixels for each degree away from it; 0 is always sharp), `noise_levels` (largest pixel error, of 255), `seed` |
+| `[camera]` | `best_focus_deg` (true focus angle of the sharpest picture), `blur_px_per_deg` (blur radius in live-view pixels for each degree away from it; 0 is always sharp), `noise_levels` (largest pixel error, of 255), `seed`, `picture_width_deg` (how much sky the picture's width covers), `picture_rotation_deg` (how far the camera is turned on the eyepiece), `mirrored` (left and right swapped, as by a star diagonal) |
 | `[events]` | `at = SECONDS COMMAND`, repeatable: apply a runtime command (below) once telescope time reaches SECONDS |
 
 The defaults are the mount in `hardware/cad/`: azimuth and elevation geared 6:1, focus 1:1;
 elevation starts at 45° with its low switch at −7° (hard stop −10°) and high switch at 82° (stop
 85°); focus starts at 0° with switches at ±190° (stops ±200°); azimuth has no ends (the
 firmware reads no azimuth switches); a level base heading 20°; first GPS fix at 5 s at 40° N,
-100° W; the camera is sharpest at a focus of 40°, blurring by 0.25 px a degree, without noise. The frames and signs are documented in `host/sim/include/sim/imu.hpp` and `mount.hpp`.
+100° W; the camera is sharpest at a focus of 40°, blurring by 0.25 px a degree, without noise, and its picture is 2.4° wide and mirrored. The frames and signs are documented in `host/sim/include/sim/imu.hpp` and `mount.hpp`.
 
 **Fault commands.** The simulator reads runtime commands, one per line, on its standard input
 (end of input stops the reading, not the simulator); the scenario's events use the same syntax:
@@ -215,6 +215,7 @@ firmware reads no azimuth switches); a level base heading 20°; first GPS fix at
 | `feedback_lost <az\|el\|focus> <on\|off>` | Stop or restore the axis's Feedback 360 signal |
 | `switch_stuck <el\|focus> <low\|high> <pressed\|released\|off>` | Hold a limit switch pressed or released, or let it follow the axis again |
 | `gps_fix <on\|off>` | Take the receiver's fix away (as `never_fix`) or let it fix again |
+| `sky [<az> <el> <diameter> <level>]...` | What is in the sky from now on, in degrees, with each level (0 to 255, or more for an overexposed planet) as in auto exposure. The camera then draws what is in front of the tube instead of its test disk. Not logged |
 
 Each applied command prints `event: COMMAND` on stdout; a bad line prints `error: WHY` on stderr
 and is ignored. For example, `feedback_lost el on` puts the telescope in Fault with the elevation

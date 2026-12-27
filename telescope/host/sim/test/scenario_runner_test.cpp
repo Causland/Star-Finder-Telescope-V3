@@ -9,6 +9,7 @@
 #include "sim/scenario.hpp"
 #include "sim/scenario_runner.hpp"
 #include "sim/sim_command.hpp"
+#include "sim/sky.hpp"
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -190,6 +191,26 @@ TEST_F(ScenarioRunnerTest, AppliesEventsAtTheirTimeAndAfterTheInputEnds)
   EXPECT_GE(m_clock.nowUs(), events.front().atUs);
   runner.stop();
   EXPECT_EQ(contents(m_out), "event: gps_fix off\nevent: feedback_lost el on\n");
+}
+
+TEST_F(ScenarioRunnerTest, TakesTheSkyWithoutLoggingIt)
+{
+  sim::Sky sky;
+  sim::ScenarioRunner runner{m_clock, m_mount, m_gps, {}, input(), m_out, m_errors, nullptr, &sky};
+  EXPECT_FALSE(sky.targets().has_value());
+  runner.start();
+
+  send("sky 10 20 0.5 200\n");
+
+  EXPECT_TRUE(eventually([&] { return sky.targets().has_value(); }));
+  runner.stop();
+  const auto targets{sky.targets()};
+  if (!targets || targets->size() != 1)
+  {
+    FAIL() << "not one target";
+  }
+  EXPECT_EQ(targets->front().elDeg, 20.0);
+  EXPECT_EQ(contents(m_out), "");
 }
 
 } // namespace

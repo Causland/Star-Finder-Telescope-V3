@@ -327,7 +327,7 @@ constexpr std::array<Field<GpsParams_t>, 5> GPS_FIELDS{{
 }};
 
 /// The keys of `[camera]`.
-constexpr std::array<Field<CameraParams_t>, 4> CAMERA_FIELDS{{
+constexpr std::array<Field<CameraParams_t>, 7> CAMERA_FIELDS{{
     {.key = "best_focus_deg",
      .set = [](CameraParams_t& c, std::string_view v) { return setDouble(c.bestFocusDeg, v); }},
     {.key = "blur_px_per_deg",
@@ -337,6 +337,14 @@ constexpr std::array<Field<CameraParams_t>, 4> CAMERA_FIELDS{{
      .set = [](CameraParams_t& c, std::string_view v) { return setNonNegative(c.noiseLevels, v); }},
     {.key = "seed",
      .set = [](CameraParams_t& c, std::string_view v) { return setUnsigned(c.seed, v); }},
+    {.key = "picture_width_deg",
+     .set = [](CameraParams_t& c, std::string_view v)
+     { return setPositive(c.pictureWidthDeg, v); }},
+    {.key = "picture_rotation_deg",
+     .set = [](CameraParams_t& c, std::string_view v)
+     { return setDouble(c.pictureRotationDeg, v); }},
+    {.key = "mirrored",
+     .set = [](CameraParams_t& c, std::string_view v) { return setBool(c.mirrored, v); }},
 }};
 
 /// Set one field of a section from a table.
@@ -488,7 +496,15 @@ Scenario_t defaultScenario()
                   .baud = 9600,
                   .rxBufferBytes = 1024};
 
-  scenario.camera = {.bestFocusDeg = 40.0, .blurPxPerDeg = 0.25, .noiseLevels = 0.0, .seed = 1};
+  // 18x: the F36050's 360 mm with a 20 mm eyepiece and a star diagonal, and a camera lens that
+  // sees 52° across the diagonal.
+  scenario.camera = {.bestFocusDeg = 40.0,
+                     .blurPxPerDeg = 0.25,
+                     .noiseLevels = 0.0,
+                     .seed = 1,
+                     .pictureWidthDeg = 2.4,
+                     .pictureRotationDeg = 0.0,
+                     .mirrored = true};
   return scenario;
 }
 

@@ -7,6 +7,7 @@
 #include "core/axis_id.hpp"
 #include "sim/gps_stream.hpp"
 #include "sim/mount.hpp"
+#include "sim/sky.hpp"
 
 #include <cstdint>
 #include <expected>
@@ -14,6 +15,7 @@
 #include <string>
 #include <string_view>
 #include <variant>
+#include <vector>
 
 namespace sim
 {
@@ -40,8 +42,16 @@ struct GpsFixCommand_t
   bool enabled{}; ///< False for no fix from now on, true to allow it again.
 };
 
+/// `sky [<az> <el> <diameter> <level>]...`: what is in the sky from now on, four numbers for each
+/// target as in `SkyTarget_t`. Nothing after `sky` is an empty sky.
+struct SkyCommand_t
+{
+  std::vector<SkyTarget_t> targets; ///< Everything in the sky.
+};
+
 /// One runtime command.
-using SimCommand = std::variant<FeedbackLostCommand_t, SwitchStuckCommand_t, GpsFixCommand_t>;
+using SimCommand =
+    std::variant<FeedbackLostCommand_t, SwitchStuckCommand_t, GpsFixCommand_t, SkyCommand_t>;
 
 /// Parse one command. Words are separated by spaces or tabs; leading and trailing blanks are
 /// ignored.
@@ -61,6 +71,8 @@ using SimCommand = std::variant<FeedbackLostCommand_t, SwitchStuckCommand_t, Gps
 /// @param[in] nowUs the telescope time, in µs.
 /// @param[in,out] mount the mount.
 /// @param[in,out] gps the GPS receiver.
-void applySimCommand(const SimCommand& command, uint64_t nowUs, Mount& mount, SimGpsStream& gps);
+/// @param[in,out] sky the sky, or null to ignore what is said of it.
+void applySimCommand(const SimCommand& command, uint64_t nowUs, Mount& mount, SimGpsStream& gps,
+                     Sky* sky = nullptr);
 
 } // namespace sim

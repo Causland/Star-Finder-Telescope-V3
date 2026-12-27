@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <numbers>
+#include <optional>
 
 namespace sim
 {
@@ -152,6 +153,25 @@ double ImuModel::tubeAzimuthDeg(double azDeg, double elDeg) const
   // World x is east and y north, so atan2(east, north) is the heading clockwise from north.
   const double headingDeg{std::atan2(sky.x, sky.y) * 180.0 / std::numbers::pi};
   return headingDeg < 0.0 ? headingDeg + 360.0 : headingDeg;
+}
+
+// NOLINTBEGIN(bugprone-easily-swappable-parameters): axis angles, then sky angles; named.
+std::optional<TubeOffset_t> ImuModel::seenAlongTube(double azDeg, double elDeg, double skyAzDeg,
+                                                    double skyElDeg) const
+// NOLINTEND(bugprone-easily-swappable-parameters)
+{
+  const double az{toRad(skyAzDeg)};
+  const double el{toRad(skyElDeg)};
+  const core::Vec3_t world{
+      .x = std::cos(el) * std::sin(az), .y = std::cos(el) * std::cos(az), .z = std::sin(el)};
+  const core::Vec3_t seen{fromParent(tubeInWorld(m_params, azDeg, elDeg), world)};
+  if (seen.x <= 0.0)
+  {
+    return std::nullopt;
+  }
+  constexpr double DEG{180.0 / std::numbers::pi};
+  // The tube's y axis points left.
+  return TubeOffset_t{.rightDeg = -seen.y / seen.x * DEG, .upDeg = seen.z / seen.x * DEG};
 }
 
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters): a time, then two angles; named.

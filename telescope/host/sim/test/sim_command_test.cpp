@@ -148,4 +148,38 @@ TEST(SimCommand, AppliesToTheMountAndTheReceiver)
   EXPECT_TRUE(gps.hasFix());
 }
 
+TEST(SimCommand, ParsesTheSky)
+{
+  const std::expected<sim::SimCommand, std::string> two{
+      sim::parseSimCommand("sky 180.5 30 0.5 200 -10 5.25 0 90")};
+  const std::expected<sim::SimCommand, std::string> none{sim::parseSimCommand("sky")};
+  if (!two || !none)
+  {
+    FAIL() << "not parsed";
+  }
+  const auto* sky{std::get_if<sim::SkyCommand_t>(&*two)};
+  const auto* empty{std::get_if<sim::SkyCommand_t>(&*none)};
+  if (sky == nullptr || empty == nullptr)
+  {
+    FAIL() << "not sky";
+  }
+  ASSERT_EQ(sky->targets.size(), 2U);
+  EXPECT_EQ(sky->targets[0].azDeg, 180.5);
+  EXPECT_EQ(sky->targets[0].elDeg, 30.0);
+  EXPECT_EQ(sky->targets[0].diameterDeg, 0.5);
+  EXPECT_EQ(sky->targets[0].level, 200.0);
+  EXPECT_EQ(sky->targets[1].azDeg, -10.0);
+  EXPECT_TRUE(empty->targets.empty());
+  EXPECT_EQ(sim::simCommandText(*two), "sky 180.5 30 0.5 200 -10 5.25 0 90");
+}
+
+TEST(SimCommand, RefusesABadSky)
+{
+  for (const std::string_view line :
+       {"sky 1", "sky 1 2 3", "sky 1 2 3 4 5", "sky 1 2 x 4", "sky 1 2 -3 4", "sky 1 2 3 -4"})
+  {
+    EXPECT_FALSE(sim::parseSimCommand(line).has_value()) << line;
+  }
+}
+
 } // namespace

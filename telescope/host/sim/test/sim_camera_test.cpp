@@ -10,6 +10,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <numbers>
 #include <numeric>
 #include <optional>
 #include <vector>
@@ -230,6 +231,83 @@ TEST(SimCamera, NoiseSpreadsThePixels)
   ASSERT_TRUE(cam.startCapture(core::Resolution::VGA_640x480));
   const auto changed = std::ranges::mismatch(first, cam.pixels()).in1;
   EXPECT_NE(changed, first.end());
+}
+
+/// The middle of the light in the live view, and how much light there is.
+struct Light_t
+{
+  double x;     ///< Pixels right of the picture's middle.
+  double y;     ///< Pixels below the picture's middle.
+  double total; ///< Sum of all levels.
+};
+
+/// Photograph a sky.
+///
+/// @param[in] params the camera.
+/// @param[in] inView what is in front of the tube.
+Light_t photograph(const sim::CameraParams_t& params, const std::vector<sim::InView_t>& inView)
+{
+  sim::SimCamera cam{params, [] { return 0.0; }, [inView] { return inView; }};
+  EXPECT_TRUE(cam.startCapture(core::Resolution::VGA_640x480));
+  Light_t light{};
+  // Without the frame counter's rows.
+  for (std::size_t i = std::size_t{640} * 8; i < cam.pixels().size(); ++i)
+  {
+    const double level = cam.pixels()[i];
+    const std::size_t row = i / 640;
+    light.x += level * (static_cast<double>(i % 640) - 320.0);
+    light.y += level * (static_cast<double>(row) - 240.0);
+    light.total += level;
+  }
+  light.x /= std::max(light.total, 1.0);
+  light.y /= std::max(light.total, 1.0);
+  return light;
+}
+
+TEST(SimCamera, DrawsTheSkyWhereItIs)
+{
+  const std::vector<sim::InView_t> moon{
+      {.rightDeg = 0.5, .upDeg = 0.25, .diameterDeg = 0.5, .level = 200.0}};
+  // 640 px over 2 degrees: 320 px a degree.
+  const Light_t plain{photograph({.pictureWidthDeg = 2.0}, moon)};
+  EXPECT_NEAR(plain.x, 160.0, 0.5);
+  EXPECT_NEAR(plain.y, -80.0, 0.5);
+  EXPECT_NEAR(plain.total, 200.0 * std::numbers::pi * 80.0 * 80.0, 60'000.0);
+
+  const Light_t mirrored{photograph({.pictureWidthDeg = 2.0, .mirrored = true}, moon)};
+  EXPECT_NEAR(mirrored.x, -160.0, 0.5);
+  EXPECT_NEAR(mirrored.y, -80.0, 0.5);
+
+  // Turned by 90 degrees, up is on the right and right is down.
+  const Light_t turned{photograph({.pictureWidthDeg = 2.0, .pictureRotationDeg = 90.0}, moon)};
+  EXPECT_NEAR(turned.x, 80.0, 0.5);
+  EXPECT_NEAR(turned.y, 160.0, 0.5);
+}
+
+TEST(SimCamera, AnEmptyPartOfTheSkyIsBlack)
+{
+  EXPECT_EQ(photograph({}, {}).total, 0.0);
+  EXPECT_EQ(photograph({}, {{.rightDeg = 5.0, .diameterDeg = 0.5, .level = 200.0}}).total, 0.0);
+}
+
+TEST(SimCamera, AStarShowsWithoutADiameterAndFadesWithTheExposure)
+{
+  const std::vector<sim::InView_t> star{{.level = 100.0}};
+  EXPECT_GT(photograph({}, star).total, 300.0);
+
+  sim::SimCamera cam{{}, [] { return 0.0; }, [&star] { return std::optional{star}; }};
+  ASSERT_TRUE(cam.configure({.autoExposure = false, .exposureUs = 100, .gain = 1.0F}));
+  ASSERT_TRUE(cam.startCapture(core::Resolution::VGA_640x480));
+  EXPECT_LE(cam.pixels()[(std::size_t{640} * 240) + 320], 2);
+}
+
+TEST(SimCamera, WithoutASkyTheDiskStays)
+{
+  sim::SimCamera cam{{},
+                     [] { return 0.0; },
+                     []() -> std::optional<std::vector<sim::InView_t>> { return std::nullopt; }};
+  ASSERT_TRUE(cam.startCapture(core::Resolution::VGA_640x480));
+  EXPECT_EQ(cam.pixels()[(std::size_t{640} * 240) + 320], sim::SimCamera::AUTO_LEVEL);
 }
 
 } // namespace

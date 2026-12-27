@@ -33,10 +33,10 @@ constexpr uint64_t US_PER_MS{1000};
 // NOLINTBEGIN(bugprone-easily-swappable-parameters): two streams, named.
 ScenarioRunner::ScenarioRunner(const Clock& clock, Mount& mount, SimGpsStream& gps,
                                std::vector<ScenarioEvent_t> events, int inputFd, std::FILE* out,
-                               std::FILE* errors, LogRing* logs)
+                               std::FILE* errors, LogRing* logs, Sky* sky)
     // NOLINTEND(bugprone-easily-swappable-parameters)
     : m_clock{clock}, m_mount{mount}, m_gps{gps}, m_events{std::move(events)}, m_inputFd{inputFd},
-      m_out{out}, m_errors{errors}, m_logs{logs}
+      m_out{out}, m_errors{errors}, m_logs{logs}, m_sky{sky}
 {
 }
 
@@ -78,11 +78,7 @@ void ScenarioRunner::run()
     const uint64_t nowUs{m_clock.nowUs()};
     for (; m_nextEvent < m_events.size() && m_events.at(m_nextEvent).atUs <= nowUs; ++m_nextEvent)
     {
-      const SimCommand& command{m_events.at(m_nextEvent).command};
-      applySimCommand(command, nowUs, m_mount, m_gps);
-      (void)std::fprintf(m_out, "event: %s\n", simCommandText(command).c_str());
-      (void)std::fflush(m_out);
-      logToGround(core::LogLevel::INFO, "event " + simCommandText(command));
+      apply(m_events.at(m_nextEvent).command, nowUs);
     }
 
     int waitMs{POLL_INTERVAL_MS};
@@ -151,10 +147,20 @@ void ScenarioRunner::handleLine(std::string_view line)
     logToGround(core::LogLevel::WARN, "bad command line: " + command.error());
     return;
   }
-  applySimCommand(*command, m_clock.nowUs(), m_mount, m_gps);
-  (void)std::fprintf(m_out, "event: %s\n", simCommandText(*command).c_str());
+  apply(*command, m_clock.nowUs());
+}
+
+void ScenarioRunner::apply(const SimCommand& command, uint64_t nowUs)
+{
+  applySimCommand(command, nowUs, m_mount, m_gps, m_sky);
+  if (std::holds_alternative<SkyCommand_t>(command))
+  {
+    return;
+  }
+  const std::string text{simCommandText(command)};
+  (void)std::fprintf(m_out, "event: %s\n", text.c_str());
   (void)std::fflush(m_out);
-  logToGround(core::LogLevel::INFO, "event " + simCommandText(*command));
+  logToGround(core::LogLevel::INFO, "event " + text);
 }
 
 } // namespace sim

@@ -34,7 +34,9 @@ constexpr int COUNTER_BITS = 16;
 constexpr int COUNTER_CELL = 8; ///< Counter block size, in pixels.
 constexpr uint8_t COUNTER_LEVEL = 200;
 constexpr double LIVE_VIEW_HEIGHT = 480.0; ///< The height the blur is given for, in pixels.
+constexpr double LIVE_VIEW_WIDTH = 640.0;  ///< Its width.
 constexpr double MIN_BLUR_PX = 0.5;        ///< A smaller blur stays within a pixel.
+constexpr double STAR_RADIUS_PX = 1.5;     ///< Radius of a star in focus, in live-view pixels.
 
 /// @return the frame's width and height.
 struct Dims_t
@@ -98,39 +100,58 @@ double coverage(double distance, double disk, double blur)
 
 } // namespace
 
-SimCamera::SimCamera(const CameraParams_t& params, std::function<double()> focusDeg)
-    : m_params{params}, m_focusDeg{std::move(focusDeg)}, m_noise{params.seed}
+SimCamera::SimCamera(const CameraParams_t& params, std::function<double()> focusDeg, SkyView sky)
+    : m_params{params}, m_focusDeg{std::move(focusDeg)}, m_sky{std::move(sky)}, m_noise{params.seed}
 {
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): private; width before height.
-void SimCamera::drawDisk(int width, int height)
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): private; a radius, then a size.
+void SimCamera::drawSpot(const Spot_t& spot, double blur, int width)
 {
-  const int cx = width / 2;
-  const int cy = height / 2;
-  const int radius = height / 8;
-  double blur{};
-  if (m_focusDeg)
-  {
-    blur = std::abs(m_focusDeg() - m_params.bestFocusDeg) * m_params.blurPxPerDeg * height /
-           LIVE_VIEW_HEIGHT;
-  }
+  const auto height = static_cast<int>(m_pixels.size() / static_cast<std::size_t>(width));
   const bool sharp{blur < MIN_BLUR_PX};
-  const int reach{sharp ? radius : radius + static_cast<int>(std::min(std::ceil(blur), 1e4))};
-  for (int y = std::max(0, cy - reach); y <= std::min(height - 1, cy + reach); ++y)
+  const double reach{sharp ? spot.radius : spot.radius + blur};
+  const auto within = [](double pixel, int size)
   {
-    for (int x = std::max(0, cx - reach); x <= std::min(width - 1, cx + reach); ++x)
+    return static_cast<int>(std::clamp(pixel, 0.0, static_cast<double>(size)));
+  };
+  for (int y = within(std::ceil(spot.y - reach), height);
+       y < within(std::floor(spot.y + reach) + 1.0, height); ++y)
+  {
+    for (int x = within(std::ceil(spot.x - reach), width);
+         x < within(std::floor(spot.x + reach) + 1.0, width); ++x)
     {
-      const int distance2{((x - cx) * (x - cx)) + ((y - cy) * (y - cy))};
-      double part{distance2 <= radius * radius ? 1.0 : 0.0};
+      const double distance{std::hypot(x - spot.x, y - spot.y)};
+      double part{distance <= spot.radius ? 1.0 : 0.0};
       if (!sharp)
       {
-        part = coverage(std::sqrt(distance2), radius, blur);
+        part = coverage(distance, spot.radius, blur);
       }
-      m_pixels[(static_cast<std::size_t>(y) * static_cast<std::size_t>(width)) +
-               static_cast<std::size_t>(x)] =
-          static_cast<uint8_t>(std::lround(part * m_centreLevel));
+      uint8_t& pixel{m_pixels[(static_cast<std::size_t>(y) * static_cast<std::size_t>(width)) +
+                              static_cast<std::size_t>(x)]};
+      pixel = static_cast<uint8_t>(std::lround(std::min(pixel + (part * spot.level), 255.0)));
     }
+  }
+}
+
+/// @details A star is drawn with the radius `STAR_RADIUS_PX`: no optics make a point of it.
+void SimCamera::drawSky(const std::vector<InView_t>& inView, double blur, int width)
+{
+  const double pxPerDeg{width / m_params.pictureWidthDeg};
+  const double zoom{width / LIVE_VIEW_WIDTH};
+  const double turn{m_params.pictureRotationDeg * std::numbers::pi / 180.0};
+  const std::size_t rows{m_pixels.size() / static_cast<std::size_t>(width)};
+  const auto height = static_cast<double>(rows);
+  for (const InView_t& target : inView)
+  {
+    const double right{m_params.mirrored ? -target.rightDeg : target.rightDeg};
+    const double across{(right * std::cos(turn)) + (target.upDeg * std::sin(turn))};
+    const double up{(target.upDeg * std::cos(turn)) - (right * std::sin(turn))};
+    drawSpot({.x = (width / 2.0) + (across * pxPerDeg),
+              .y = (height / 2.0) - (up * pxPerDeg),
+              .radius = std::max(target.diameterDeg / 2.0 * pxPerDeg, STAR_RADIUS_PX * zoom),
+              .level = target.level * m_centreLevel / AUTO_LEVEL},
+             std::max(blur, MIN_BLUR_PX), width);
   }
 }
 
@@ -175,7 +196,25 @@ bool SimCamera::startCapture(core::Resolution resolution)
   }
 
   m_pixels.assign(static_cast<std::size_t>(width) * static_cast<std::size_t>(height), 0);
-  drawDisk(width, height);
+  double blur{};
+  if (m_focusDeg)
+  {
+    blur = std::abs(m_focusDeg() - m_params.bestFocusDeg) * m_params.blurPxPerDeg * height /
+           LIVE_VIEW_HEIGHT;
+  }
+  const auto inView = m_sky ? m_sky() : std::nullopt;
+  if (inView)
+  {
+    drawSky(*inView, blur, width);
+  }
+  else
+  {
+    drawSpot({.x = width / 2.0,
+              .y = height / 2.0,
+              .radius = height / 8.0,
+              .level = static_cast<double>(m_centreLevel)},
+             blur, width);
+  }
   addNoise();
 
   // Frame counter: one cell per bit, most significant first, in the top-left corner.
