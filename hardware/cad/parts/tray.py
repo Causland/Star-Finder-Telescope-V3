@@ -6,6 +6,7 @@ Simple on purpose: any board and battery of about this size go in, and one strap
 from build123d import Location, Pos, Rot, Shape
 
 import fasteners
+import finish
 from params import PLATE_TOP, Params
 from parts.turntable import TRAY_SCREWS
 from registry import PrintedPart, register
@@ -49,9 +50,10 @@ def tray(p: Params) -> Shape:
     left, floor = _left(p), PLATE_TOP + FLOOR_T
     front = _board_x(p)[1] + WALL
     body = span((X0, front), (-left - WALL, left), (PLATE_TOP, floor + WALL_H))
+    body = finish.soften(body + span((FLANGE_X0, X0 + 1), (-FLANGE_Y, FLANGE_Y), (PLATE_TOP, floor)),
+                         (0, 0, 0))
     for x in (_battery_x(p), _board_x(p)):
         body -= span(x, (-left, left + 1), (floor, floor + WALL_H + 1))
-    body += span((FLANGE_X0, X0 + 1), (-FLANGE_Y, FLANGE_Y), (PLATE_TOP, floor))
     body -= span((X0 - 1, front + 1), (STRAP_Y - STRAP[1] / 2, STRAP_Y + STRAP[1] / 2),
                  (floor - STRAP[0], floor))
     for x, y in TRAY_SCREWS:

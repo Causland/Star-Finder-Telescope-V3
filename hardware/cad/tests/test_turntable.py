@@ -6,7 +6,7 @@ from build123d import Axis, GeomType
 
 import fasteners as f
 import gears
-from assembly import box_gap, build, clearances, overlaps
+from assembly import box, box_gap, build, clearances, overlaps
 from params import PLATE_R, PLATE_Z0, load
 from parts import PARTS, fork, turntable
 
@@ -81,7 +81,7 @@ def test_the_center_nut_is_held_all_around(p):
 def test_cuts_in_the_turntable_keep_apart(p):
     """Screws of the arms, rollers, servo, bearings and tray must not run into each other."""
     cuts = turntable.cuts(p)
-    boxes = {name: cut.bounding_box() for name, cut in cuts.items()}
+    boxes = {name: box(cut) for name, cut in cuts.items()}
     close = [(a, b) for a, b in combinations(cuts, 2)
              if box_gap(boxes[a], boxes[b]) < 1.2 and cuts[a].distance_to(cuts[b]) < 1.2]
     assert close == []

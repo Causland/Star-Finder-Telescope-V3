@@ -1,7 +1,7 @@
 import pytest
 from build123d import Box, Pos, Vector
 
-from assembly import Placed, box_gap, build, clearances, overlaps
+from assembly import Placed, box, box_gap, build, clearances, overlaps
 from params import SLIDE_MAX, SLIDE_MIN, STOP_HIGH, STOP_LOW
 
 ELEVATIONS = [STOP_LOW, -7.5, -5, *range(0, 80, 5), 80, 82.5, STOP_HIGH]
@@ -30,9 +30,9 @@ def test_tube_clears_the_turntable_edge(p, el):
     for slide in (SLIDE_MIN, 0, SLIDE_MAX):
         placed = build(p, el=el, slide=slide)
         plate = placed["turntable"].shape
-        edge = plate.bounding_box()
+        edge = box(plate)
         for name, part in placed.items():
-            if part.group == "tube" and box_gap(part.shape.bounding_box(), edge) < 5:
+            if part.group == "tube" and box_gap(box(part.shape), edge) < 5:
                 assert part.shape.distance_to(plate) >= 5, name
 
 

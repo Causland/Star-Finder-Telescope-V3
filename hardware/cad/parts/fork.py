@@ -7,11 +7,12 @@ turntable 150 mm below. The sector is drawn in the tube frame, which has the sam
 from functools import cache
 from math import cos, degrees, radians, sin
 
-from build123d import (CenterArc, Circle, Cylinder, Location, Plane, Polyline, Pos,
+from build123d import (CenterArc, Circle, Cylinder, Edge, Location, Plane, Polyline, Pos,
                        RectangleRounded, Rot, Shape, Sketch, SlotCenterToCenter, SlotCurve,
                        extrude, make_face)
 
 import fasteners
+import finish
 import gears
 from params import (ARM_Y0, AXLE_ABOVE_PLATE, EL_CONTACT, FOOT_X, SETBACK, STOP_HIGH,
                     STOP_LOW, SWITCH_HIGH, SWITCH_LOW, Params)
@@ -40,6 +41,9 @@ TAB_R0, TAB_R1, TAB_T = 17.0, 41.0, 1.5  # raised ends of the sector that work t
 BRACE_X = (76.0, 86.0)  # leaves the azimuth servo's screws and the center screw reachable
 BRACE_Z = (-117.0, -91.0)
 BRACE_SCREWS_Z = (-111.0, -97.0)
+
+LEFT_PRINT, RIGHT_PRINT, BRACE_PRINT = (-90, 0, 0), (90, 0, 0), (0, 90, 0)
+MARK_AT, MARK_H, MARK_DEPTH = (60.0, -97.0), 15.0, 0.8  # x, z on the left arm's outside face
 
 
 def polar(radius: float, angle: float) -> tuple[float, float]:
@@ -85,18 +89,35 @@ def _brace_cuts(p: Params, side: int) -> Shape:
 
 
 def _foot() -> Sketch:
-    return make_face(Polyline((FOOT_X0, FOOT), (FOOT_X1, FOOT), (FOOT_X1, FOOT + 14),
-                              (FOOT_X0, FOOT + 14), (FOOT_X0, FOOT)))
+    return finish.round_corners(make_face(Polyline(
+        (FOOT_X0, FOOT), (FOOT_X1, FOOT), (FOOT_X1, FOOT + 14), (FOOT_X0, FOOT + 14),
+        (FOOT_X0, FOOT))))
+
+
+def _faces_of(y0: float, y1: float):
+    """Picks the edges around an arm's two big faces."""
+    def on_face(edge: Edge) -> bool:
+        return any(all(abs(v.Y - y) < 1e-6 for v in edge.vertices()) for y in (y0, y1))
+    return on_face
+
+
+def mark(p: Params) -> Shape:
+    """SFT on the left arm's outside face, reading upward along it, seen from outside."""
+    outside = gears.arm_outside(p)
+    place = Location(Plane(origin=(MARK_AT[0], outside, MARK_AT[1]), x_dir=(0, 0, 1),
+                           z_dir=(0, 1, 0)))
+    return finish.engraving("SFT", place, MARK_H, MARK_DEPTH)
 
 
 def arm_left(p: Params) -> Shape:
     """Its rear edge stays forward, clear of the focus servo when the telescope points up."""
-    outline = make_face(Polyline((-10, 6), (0, 14), (18, 14), (80, -62), (FOOT_X1, FOOT + 14),
-                                 (FOOT_X1, FOOT), (FOOT_X0, FOOT), (41, -62), (-4, -12),
-                                 (-10, 6)))
+    outline = finish.round_corners(make_face(Polyline(
+        (-10, 6), (0, 14), (18, 14), (80, -62), (FOOT_X1, FOOT + 14), (FOOT_X1, FOOT),
+        (FOOT_X0, FOOT), (41, -62), (-4, -12), (-10, 6))))
     outline += Circle(12)
     arm = _upright(outline, ARM_Y0, gears.arm_outside(p))
-    arm -= _axle_cuts(p, 1) + _foot_cuts(p, 1) + _brace_cuts(p, 1)
+    arm = finish.soften(arm, LEFT_PRINT, _faces_of(ARM_Y0, gears.arm_outside(p)))
+    arm -= _axle_cuts(p, 1) + _foot_cuts(p, 1) + _brace_cuts(p, 1) + mark(p)
     cables = Pos(25, -32) * SlotCenterToCenter(6, 8, rotation=-60)
     return arm - _upright(cables, 0, 100)
 
@@ -158,6 +179,7 @@ def arm_right(p: Params) -> Shape:
         top.append(Pos(place.X, place.Z) * Circle(14))
     outline = hull(*top) + hull(Circle(32), frame) + hull(frame, _foot())
     arm = _upright(outline, -ARM_Y0, outer)
+    arm = finish.soften(arm, RIGHT_PRINT, _faces_of(-ARM_Y0, outer))
     arm -= _axle_cuts(p, -1) + _foot_cuts(p, -1) + _brace_cuts(p, -1)
 
     depth = gears.arm_outside(p) - ARM_Y0
@@ -187,7 +209,7 @@ def _switch_cut(p: Params, low: bool) -> Shape:
 
 def brace(p: Params) -> Shape:
     """Ties the arms together. Nuts slide in from behind."""
-    body = span(BRACE_X, (-ARM_Y0, ARM_Y0), BRACE_Z)
+    body = finish.soften(span(BRACE_X, (-ARM_Y0, ARM_Y0), BRACE_Z), BRACE_PRINT)
     x = sum(BRACE_X) / 2
     for side in (-1, 1):
         for z in BRACE_SCREWS_Z:
@@ -237,11 +259,11 @@ _SERVO = ("servo_len", "servo_width", "servo_flange_len", "servo_flange_to_horn"
 _ARM = {"685": 1, "M6x20": 2, "M6 nut": 2, "M4x25": 2}
 
 register(PrintedPart("arm_left", arm_left, ("servo_flange_to_horn", "b685_od", "b685_w"), _ARM,
-                     (-90, 0, 0)))
+                     LEFT_PRINT))
 register(PrintedPart("arm_right", arm_right, _SERVO + (
     "insert_m3_od", "insert_m3_len", "switch_len", "switch_width", "switch_hole_pitch",
     "switch_hole_from_top", "switch_trip", "b685_od", "b685_w"),
-    _ARM | {"M3x10 socket": 4, "M3 insert": 4, "M3 washer": 4, "M2x12": 4}, (90, 0, 0)))
-register(PrintedPart("brace", brace, (), {"M4 nut": 4}, (0, 90, 0)))
+    _ARM | {"M3x10 socket": 4, "M3 insert": 4, "M3 washer": 4, "M2x12": 4}, RIGHT_PRINT))
+register(PrintedPart("brace", brace, (), {"M4 nut": 4}, BRACE_PRINT))
 register(PrintedPart("sector", sector, (), {"M3x10": 4}, (-90, 0, 0)))
 register(PrintedPart("bearing_spacer", bearing_spacer, (), quantity=3))

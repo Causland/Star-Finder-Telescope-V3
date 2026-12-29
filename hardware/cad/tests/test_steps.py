@@ -5,7 +5,7 @@ from build123d import Cylinder, Pos, Vector
 
 import fasteners
 import steps
-from assembly import box_gap
+from assembly import box, box_gap
 from details import details
 from shapes import UP
 from steps import STEPS
@@ -37,7 +37,7 @@ def way_in(detail, room=None):
 
 
 def shared(a, b):
-    if all(box_gap(x.bounding_box(), y.bounding_box()) >= 0
+    if all(box_gap(box(x), box(y)) >= 0
            for x in a.solids() for y in b.solids()):
         return 0
     common = a & b

@@ -9,7 +9,7 @@ from build123d import Cylinder
 import details as d
 import export
 import fasteners
-from assembly import SLIDING, TELESCOPE, box_gap, build
+from assembly import SLIDING, TELESCOPE, box, box_gap, build
 from params import SLIDE_MAX, SLIDE_MIN, STOP_HIGH, STOP_LOW
 from parts import PARTS
 
@@ -40,7 +40,7 @@ def everything(p, **pose):
 
 
 def boxes(shape):
-    return [solid.bounding_box() for solid in shape.solids()]
+    return [box(solid) for solid in shape.solids()]
 
 
 def near(a, b, limit):

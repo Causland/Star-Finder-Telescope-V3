@@ -4,6 +4,7 @@ from build123d import (Circle, Cone, Cylinder, Plane, Polyline, Pos, Rectangle, 
                        SlotCenterToCenter, extrude, make_face)
 
 import fasteners
+import finish
 from params import (ARM_Y0, CHEEK_Y0, CHEEK_Y1, CRADLE_X0, CRADLE_X1, FIT_SLIDE, IMU_TOP, IMU_X,
                     RAIL_W, RAIL_Z0, RAIL_Z1, RING_W, TAPE_T, Params, tube_ends)
 from registry import PrintedPart, register
@@ -29,7 +30,7 @@ def ring_profile(p: Params) -> Sketch:
     foot_h = -RAIL_Z1 - inside / 2
     foot = Pos(0, RAIL_Z1 + foot_h / 2) * Rectangle(FOOT_W, foot_h)
     split = Rectangle(200, EAR_GAP)
-    return outer + ears + foot - Circle(inside) - split
+    return finish.round_corners(outer + ears + foot, 3) - Circle(inside) - split
 
 
 FOOT_SCREW_Y = 7.0
@@ -59,10 +60,23 @@ def ring_front_x(p: Params) -> float:
     return tube_ends(p)[1] - p.tube_band_len - 0.2 - RING_W / 2
 
 
-def _ring_half(p: Params, x: float, upper: bool) -> Shape:
+DOWN_FRONT, DOWN_BACK = (0, 90, 0), (0, -90, 0)  # print rotations: front or back face on the bed
+
+
+def _ring_half(p: Params, x: float, upper: bool, printed: tuple[float, float, float],
+               joined: Shape | None = None) -> Shape:
+    """`joined` is what gets added to the half: edges near it stay sharp, or softening them
+    would leave a notch under it."""
     side = Pos(0, 100 if upper else -100) * Rectangle(200, 200)
     seen_from_front = Plane(origin=(x - RING_W / 2, 0, 0), x_dir=(0, 1, 0), z_dir=(1, 0, 0))
     half = extrude(seen_from_front * (ring_profile(p) & side), RING_W)
+    bore = ring_radius(p) + 0.5
+
+    def outside(edge) -> bool:  # on the front or back face, not round the tube
+        on_face = all(abs(v.X - x) > RING_W / 2 - 1e-6 for v in edge.vertices())
+        free = joined is None or joined.distance_to(edge) > 2 * finish.SOFT
+        return on_face and free and edge.center().Y ** 2 + edge.center().Z ** 2 > bore ** 2
+    half = finish.soften(half, printed, outside)
     for y in (-EAR_Y, EAR_Y):
         half -= at(x, y, 20, "+z") * fasteners.clearance_hole("M4", 40)
         if not upper:
@@ -76,7 +90,7 @@ def _ring_half(p: Params, x: float, upper: bool) -> Shape:
 
 
 def ring_front(p: Params) -> Shape:
-    return _ring_half(p, ring_front_x(p), upper=False)
+    return _ring_half(p, ring_front_x(p), upper=False, printed=DOWN_FRONT)
 
 
 def cap(p: Params) -> Shape:
@@ -93,14 +107,14 @@ def cap(p: Params) -> Shape:
     bottom, top = slot_z - 6.5, slot_z + 9
     side, front = p.switch_width / 2, ring_x + RING_W / 2
     body = span((x0, front), (side, side + SWITCH_WALL), (bottom, top))
-    body += span((x0, front), (side, side + 16), (top - 4, top))
+    body = finish.soften(body + span((x0, front), (side, side + 16), (top - 4, top)), DOWN_FRONT)
     # Clear of the focuser's rim, then 45 degrees down to the rail's lower edge.
     room, rim = p.focus_rim_od / 2 + 1, rear - 3
     body -= Pos((rim + front + 1) / 2, 0, 0) * Rot(0, 90, 0) * Cylinder(room, front + 1 - rim)
     body -= Pos(rim - room / 2, 0, 0) * Rot(0, 90, 0) * Cone(0, room, room)
     slot = SlotCenterToCenter(hi - lo, p.switch_hole_dia + 0.3)
     body -= at((lo + hi) / 2, side, slot_z, "-y") * extrude(slot, -SWITCH_WALL)
-    return _ring_half(p, ring_x, upper=True) + body
+    return _ring_half(p, ring_x, upper=True, printed=DOWN_FRONT) + body
 
 
 def cap_imu(p: Params) -> Shape:
@@ -108,9 +122,10 @@ def cap_imu(p: Params) -> Shape:
     magnetometer (right) ahead of it, away from the elevation servo."""
     x = ring_front_x(p)
     ring_top = ring_radius(p) + WALL
-    half = _ring_half(p, x, upper=True)
+    half = _ring_half(p, x, upper=True, printed=DOWN_BACK)
     neck = span((x - RING_W / 2, x + RING_W / 2), (-12, 12), (ring_top - 4, IMU_TOP))
-    platform = span((x - RING_W / 2, IMU_X + 14), (-26, 26), (IMU_TOP - PLATFORM_T, IMU_TOP))
+    platform = finish.soften(
+        span((x - RING_W / 2, IMU_X + 14), (-26, 26), (IMU_TOP - PLATFORM_T, IMU_TOP)), DOWN_BACK)
     half += neck + platform
     for y, pitch in ((13, p.imu_accel_hole_pitch), (-13, p.imu_mag_hole_pitch)):
         for side in (-1, 1):
@@ -151,7 +166,7 @@ def ring_rear(p: Params) -> Shape:
     nut_top = -EAR_GAP / 2 - EAR_T + CAP_NUT_DEPTH
     slot = at(ring_x, EAR_Y, nut_top, "+z") * Rot(0, 0, -90) * fasteners.nut_slot("M4", RING_W)
     slot += at(ring_x, EAR_Y, 20, "+z") * fasteners.clearance_hole("M4", 40)
-    return _ring_half(p, ring_x, upper=False) + arm - slot
+    return _ring_half(p, ring_x, upper=False, printed=DOWN_FRONT, joined=arm) + arm - slot
 
 
 def switch_hole_z(p: Params) -> float:
@@ -180,7 +195,8 @@ def focus_switch_spots(p: Params) -> dict[str, tuple[float, float]]:
 
 def rail(p: Params) -> Shape:
     rear_x, front_x = ring_rear_x(p), ring_front_x(p)
-    bar = span((rear_x - 8, front_x + 8), (-RAIL_W / 2, RAIL_W / 2), (RAIL_Z0, RAIL_Z1))
+    bar = finish.soften(span((rear_x - 8, front_x + 8), (-RAIL_W / 2, RAIL_W / 2),
+                             (RAIL_Z0, RAIL_Z1)), (0, 0, 0))
     long = extrude(SlotCenterToCenter(10, fasteners.CLEARANCE["M4"]), -(RAIL_Z1 - RAIL_Z0))
     for y in (-FOOT_SCREW_Y, FOOT_SCREW_Y):
         bar -= at(rear_x, y, RAIL_Z1, "+z") * fasteners.clearance_hole("M4", RAIL_Z1 - RAIL_Z0)
@@ -191,7 +207,8 @@ def rail(p: Params) -> Shape:
 def cradle(p: Params) -> Shape:
     """U around the tube: the rail slides through its bottom, the axle screws' nuts sit in its sides."""
     play = FIT_SLIDE / 2
-    body = span((CRADLE_X0, CRADLE_X1), (-CHEEK_Y1, CHEEK_Y1), (CRADLE_Z0, CRADLE_Z1))
+    body = finish.soften(span((CRADLE_X0, CRADLE_X1), (-CHEEK_Y1, CHEEK_Y1),
+                              (CRADLE_Z0, CRADLE_Z1)), DOWN_FRONT)
     outline = Polyline((CRADLE_X0, CRADLE_Z1 - 1), (CRADLE_X1, CRADLE_Z1 - 1), (CRADLE_X1, -20),
                        (AXLE_BOSS_R, 0), (-AXLE_BOSS_R, 0), (CRADLE_X0, -20),
                        (CRADLE_X0, CRADLE_Z1 - 1))
@@ -225,19 +242,19 @@ _FOCUS = ("tube_od", "tube_straight_len", "knob_behind_tube", "knob_below_axis",
 _CLAMP = {"M4x20": 2, "M4x25": 2, "M4 nut": 4}
 
 register(PrintedPart("ring_front", ring_front, ("tube_od", "tube_straight_len", "tube_band_len"),
-                     _CLAMP, (0, 90, 0)))
+                     _CLAMP, DOWN_FRONT))
 register(PrintedPart("cap_imu", cap_imu, (
     "tube_od", "tube_straight_len", "tube_band_len", "imu_accel_hole_pitch",
     "imu_mag_hole_pitch", "insert_m3_od", "insert_m3_len"),
-    {"M3 insert": 4, "M3x8 brass": 4}, (0, -90, 0)))
+    {"M3 insert": 4, "M3x8 brass": 4}, DOWN_BACK))
 register(PrintedPart("ring_rear", ring_rear, _FOCUS + ("insert_m3_od", "insert_m3_len"),
                      _CLAMP | {"M3x10 socket": 4, "M3 washer": 4, "M3 insert": 4},
-                     (0, 90, 0)))
+                     DOWN_FRONT))
 register(PrintedPart("cap", cap, (
     "tube_od", "tube_straight_len", "focus_rim_od", "focus_barrel_len", "focus_travel",
     "drawtube_ridge_od", "drawtube_ridge_len", "switch_width", "switch_hole_dia", "switch_hole_pitch", "switch_trip",
-    "switch_roller_back"), {"M2x12": 4, "M2 nut": 4}, (0, 90, 0)))
+    "switch_roller_back"), {"M2x12": 4, "M2 nut": 4}, DOWN_FRONT))
 register(PrintedPart("rail", rail, ("tube_straight_len", "tube_band_len")))
 register(PrintedPart("cradle", cradle, ("tube_od", "insert_m3_od", "insert_m3_len"),
                      {"M5x30": 2, "M5 nut": 2, "M4x10": 2, "M4 nut": 2, "M3 insert": 4},
-                     (0, 90, 0)))
+                     DOWN_FRONT))

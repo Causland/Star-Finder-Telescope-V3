@@ -157,7 +157,7 @@ def clearances(placed: dict[str, Placed], limit: float, moving: Group
     Moving "tube" checks the elevation axis; moving against "fixed" checks the azimuth axis.
     """
     # One box per solid: the rollers form a ring with a lot of empty space inside.
-    boxes = {name: [solid.bounding_box() for solid in part.shape.solids()]
+    boxes = {name: [box(solid) for solid in part.shape.solids()]
              for name, part in placed.items()}
     close = []
     for (a, part_a), (b, part_b) in combinations(placed.items(), 2):
@@ -174,7 +174,7 @@ def clearances(placed: dict[str, Placed], limit: float, moving: Group
 def overlaps(placed: dict[str, Placed], group: Group) -> list[tuple[str, str, float]]:
     """Pairs of parts in one group that occupy the same space, with the shared volume in mm^3."""
     parts = {name: part.shape for name, part in placed.items() if part.group == group}
-    boxes = {name: shape.bounding_box() for name, shape in parts.items()}
+    boxes = {name: box(shape) for name, shape in parts.items()}
     shared = []
     for a, b in combinations(parts, 2):
         if (frozenset((a, b)) in ALLOWED or {a, b} <= TELESCOPE
@@ -185,6 +185,11 @@ def overlaps(placed: dict[str, Placed], group: Group) -> list[tuple[str, str, fl
         if volume > 1:
             shared.append((a, b, round(volume, 1)))
     return shared
+
+
+def box(shape: Shape) -> BoundBox:
+    """A quick box, a little loose around rounded edges: the exact one is slow to find there."""
+    return shape.bounding_box(optimal=False)
 
 
 def box_gap(a: BoundBox, b: BoundBox) -> float:

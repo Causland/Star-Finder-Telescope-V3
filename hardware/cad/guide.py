@@ -24,7 +24,7 @@ from build123d import Cylinder, Pos, Rot, Shape
 from PIL import Image, ImageDraw, ImageFont, PdfParser
 
 import guide_text as words
-from assembly import balancing_slide, box_gap, build
+from assembly import balancing_slide, box, box_gap, build
 from details import insert_shape, nut_shape, screw_shape
 from export import hardware_totals
 from fasteners import CLEARANCE, KIT, TO_BUY, WASHER
@@ -322,7 +322,7 @@ def _parts_box(image: Image.Image, pen: ImageDraw.ImageDraw, things: list[Thing]
 # --- Pictures of the steps -----------------------------------------------------------------------
 
 def _boxes(shape: Shape) -> list:
-    return [solid.bounding_box() for solid in shape.solids()]
+    return [box(solid) for solid in shape.solids()]
 
 
 def _apart(shape: Shape, others: list[tuple[Shape, list]], gap: float) -> bool:

@@ -4,11 +4,14 @@ import pytest
 from build123d import Cylinder, GeomType, Pos, Rot
 
 import fasteners
+import gears as gearsmod
 from assembly import build, overlaps
 from params import (ARM_Y0, CHEEK_Y0, STOP_HIGH, STOP_LOW, SWITCH_HIGH,
                     SWITCH_LOW, load)
 from parts import PARTS, fork, tube_group
 
+ARM_LEFT_POINTS = ((-10, 6), (0, 14), (18, 14), (80, -62), (112, -136), (112, -150),
+                   (43.5, -150), (41, -62), (-4, -12), (-10, 6))
 NAMES = ("arm_left", "arm_right", "brace", "sector", "bearing_spacer")
 BUILD = {part.name: part.build for part in PARTS}
 
@@ -123,3 +126,20 @@ def test_fork_parts_do_not_overlap(p):
 def test_servo_ears_leave_room_to_set_the_gears(p):
     """The screws sit still in their inserts; the servo moves as far as its ear holes allow."""
     assert (p.servo_hole_dia - 3) / 2 >= fasteners.SERVO_SLIDE
+
+
+def test_left_arm_carries_the_mark(p):
+    """Recessed into the outside face, clear of the edges and of every hole and slot."""
+    letters = fork.mark(p)
+    assert len(letters.solids()) >= 3
+    box = letters.bounding_box()
+    assert box.max.Y == pytest.approx(gearsmod.arm_outside(p))
+    assert box.size.Y == pytest.approx(fork.MARK_DEPTH)
+    plain = fork._upright(fork.make_face(fork.Polyline(*ARM_LEFT_POINTS)), ARM_Y0,
+                          gearsmod.arm_outside(p))
+    sides = [face for face in plain.faces() if abs(face.normal_at().Y) < 0.5]
+    assert min(letters.distance_to(face) for face in sides) >= 2
+    cuts = (fork._axle_cuts(p, 1) + fork._foot_cuts(p, 1) + fork._brace_cuts(p, 1)
+            + fork._upright(Pos(25, -32) * fork.SlotCenterToCenter(6, 8, rotation=-60), 0, 100))
+    assert letters.distance_to(cuts) >= 2
+    assert fork.arm_left(p).volume < plain.volume

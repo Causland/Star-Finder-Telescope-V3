@@ -6,6 +6,7 @@ from build123d import (Circle, Cylinder, Pos, Rectangle, Rot, Shape, Sketch, Slo
                        extrude)
 
 import fasteners
+import finish
 import gears
 from params import (ARM_Y0, FIT_SLIDE, FOOT_X, PLATE_R, PLATE_T, PLATE_TOP, PLATE_Z0,
                     ROLLER_ANGLES, ROLLER_R, Params)
@@ -49,7 +50,7 @@ def collar_profile(p: Params) -> Sketch:
     ears = Pos(outer + COLLAR_EAR_LEN / 2 - 3) * Rectangle(  # overlaps the ring by 6
         COLLAR_EAR_LEN + 6, 2 * COLLAR_EAR_T + COLLAR_GAP)
     gap = Pos(50) * Rectangle(100, COLLAR_GAP)
-    return Circle(outer) + ears - Circle(inside) - gap
+    return finish.round_corners(Circle(outer) + ears, 3) - Circle(inside) - gap
 
 
 def floor_top(p: Params) -> float:
@@ -131,13 +132,16 @@ def cuts(p: Params) -> dict[str, Shape]:
 
 @cache
 def turntable(p: Params) -> Shape:
-    return Pos(0, 0, PLATE_Z0) * Cylinder(PLATE_R, PLATE_T, align=UP) - [*cuts(p).values()]
+    plate = finish.soften(Pos(0, 0, PLATE_Z0) * Cylinder(PLATE_R, PLATE_T, align=UP), (0, 0, 0))
+    return plate - [*cuts(p).values()]
 
 
 def azimuth_ring(p: Params, detail: bool = True) -> Shape:
     """The fixed gear and the track above it. The teeth start on the base, to print flat."""
     bottom = floor_top(p)
-    body = _tube(PLATE_R, TRACK_R0, bottom, 0)
+    # Only the bottom's outer edge: the rollers run on the top.
+    body = finish.soften(_tube(PLATE_R, TRACK_R0, bottom, 0), (0, 0, 0),
+                         lambda edge: abs(edge.center().Z - bottom) < 1e-6 and edge.radius > TRACK_R0)
     body += Pos(0, 0, bottom) * gears.ring_teeth(p, detail, gears.WIDTH + FLOOR_GAP)
     for angle in RING_SCREW_ANGLES:
         body -= (Rot(0, 0, angle) * at(RING_SCREWS_R, 0, bottom, "-z")
@@ -149,7 +153,8 @@ def base(p: Params) -> Shape:
     """Floor under the gear, and the clamp around the stand pipe. Prints upside down."""
     bottom = pipe_stop(p)
     body = Pos(0, 0, bottom) * Cylinder(PLATE_R, FLOOR_T, align=UP)
-    body += Pos(0, 0, bottom) * extrude(collar_profile(p), -COLLAR_LEN)
+    body = finish.soften(body + Pos(0, 0, bottom) * extrude(collar_profile(p), -COLLAR_LEN),
+                         BASE_PRINT)
     under = at(0, 0, bottom, "-z")
     body -= under * fasteners.clearance_hole("M5", FLOOR_T)
     body -= under * fasteners.nut_pocket("M5", center_nut_z(p) - bottom)
@@ -175,6 +180,7 @@ def center_post(p: Params) -> Shape:
     return body + _tube(BOSS_R, fasteners.CLEARANCE["M5"] / 2, seat, top)
 
 
+BASE_PRINT = (180, 0, 0)  # upside down
 _LEVELS = ("servo_flange_to_horn",)
 _SERVO = ("servo_len", "servo_width", "servo_axis_offset", "servo_hole_pitch_len",
           "servo_hole_pitch_width", "servo_horn_od")
@@ -186,6 +192,5 @@ register(PrintedPart("turntable", turntable, _LEVELS + _SERVO + (
 register(PrintedPart("azimuth_ring", azimuth_ring, _LEVELS + ("insert_m3_od", "insert_m3_len"),
                      {"M3 insert": 4}))
 register(PrintedPart("base", base, _LEVELS + ("pipe_od",),
-                     {"M5x40": 1, "M3x10": 4, "M5x30": 2, "M5 nut": 3},
-                     (180, 0, 0)))
+                     {"M5x40": 1, "M3x10": 4, "M5x30": 2, "M5 nut": 3}, BASE_PRINT))
 register(PrintedPart("center_post", center_post, _LEVELS + ("b685_w",)))
