@@ -7,7 +7,8 @@ from measure import CHECKLIST, checklist
 
 def test_checklist_asks_for_everything_not_measured(p):
     text = checklist(p)
-    assert "`tube_od`" in text
+    assert "`mass_tube`" in text
+    assert "`tube_od`" not in text      # read from a CAD model drawn from measurements
     assert "`b685_od`" not in text      # fixed by a standard
 
 

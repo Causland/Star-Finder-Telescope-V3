@@ -28,4 +28,4 @@ def test_unknown_source_is_rejected(tmp_path):
 
 
 def test_unmeasured_lists_only_names_not_yet_confirmed(p):
-    assert p.unmeasured(("tube_od", "b685_od")) == ["tube_od"]
+    assert p.unmeasured(("mass_tube", "b685_od", "tube_od")) == ["mass_tube"]

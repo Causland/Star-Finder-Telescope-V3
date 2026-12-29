@@ -1,8 +1,8 @@
 # Real-world sizes the mount depends on, in mm and grams.
 #
 # source:  "v2"        read from the V2 SolidWorks models, not checked on the real part
-#          "cad"       read from a CAD model of the real part (SolidWorks STEP exports), not checked
-#                      on the part itself
+#          "cad"       read from a CAD model of the real part (SolidWorks STEP exports); the models
+#                      were drawn from measurements of the parts, so these count as measured
 #          "guess"     typical size, not checked
 #          "standard"  fixed by a standard (bearing sizes)
 #          "measured"  measured on the real part
@@ -62,13 +62,13 @@ b685_od = { value = 11.0, source = "standard", how = "" }
 b685_w = { value = 5.0, source = "standard", how = "" }
 
 # --- Brass threaded inserts ------------------------------------------------------------------
-insert_m3_od = { value = 4.6, source = "guess", how = "M3 insert, outside diameter over the knurls" }
-insert_m3_len = { value = 5.7, source = "guess", how = "M3 insert, length" }
+insert_m3_od = { value = 4.2, source = "measured", how = "M3 insert, outside diameter over the knurls (D); the hole is made 0.4 smaller, its lead-in diameter d1 = 3.8" }
+insert_m3_len = { value = 5.0, source = "measured", how = "M3 insert, length; the 5 mm ones, not the 3 mm ones" }
 
 # --- Electronics -----------------------------------------------------------------------------
-esp32_len = { value = 51.5, source = "guess", how = "ESP32 board, long side" }
-esp32_width = { value = 28.2, source = "guess", how = "ESP32 board, short side" }
-esp32_height = { value = 13.2, source = "guess", how = "ESP32 board, bottom of the pins to the top of the module" }
+esp32_len = { value = 51.5, source = "measured", how = "ESP32 board, long side" }
+esp32_width = { value = 28.2, source = "measured", how = "ESP32 board, short side" }
+esp32_height = { value = 13.2, source = "measured", how = "ESP32 board, bottom of the pins to the top of the module" }
 battery_len = { value = 102.0, source = "cad", how = "Battery, long side" }
 battery_width = { value = 44.0, source = "cad", how = "Battery, middle side" }
 battery_height = { value = 16.12, source = "cad", how = "Battery, thickness" }

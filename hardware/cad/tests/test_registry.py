@@ -12,10 +12,10 @@ def cube(needs):
 
 
 def test_unmeasured_part_is_marked(tmp_path, capsys, p):
-    files = export_part(cube(("tube_od",)), p, tmp_path)
+    files = export_part(cube(("mass_tube",)), p, tmp_path)
     assert {f.name for f in files} == {"cube-UNMEASURED.stl", "cube-UNMEASURED.step"}
     assert all(f.stat().st_size > 0 for f in files)
-    assert "tube_od" in capsys.readouterr().err
+    assert "mass_tube" in capsys.readouterr().err
 
 
 def test_measured_part_has_a_plain_name(tmp_path, capsys, p):

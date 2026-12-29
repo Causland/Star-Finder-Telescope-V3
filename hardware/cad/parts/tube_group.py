@@ -129,11 +129,12 @@ def cap_imu(p: Params) -> Shape:
     half += neck + platform
     for side in (-1, 1):
         hole = at(IMU_X + 4, ACCEL_Y + side * p.imu_accel_hole_pitch / 2, IMU_TOP, "+z")
-        half -= hole * fasteners.insert_hole(p, "M3")
+        half -= hole * fasteners.insert_hole(p, "M3", depth=ACCEL_HOLE_DEPTH)
     return half - mag_pocket(p)
 
 
 ACCEL_Y, MAG_Y = 13.0, -13.0  # middle of each board
+ACCEL_HOLE_DEPTH = 7.0  # an M3x8 through the 1.6 mm board reaches 6.4 deep
 MAG_POCKET_DEPTH = 1.2  # its roof prints over air
 MAG_ROOM = 0.3
 

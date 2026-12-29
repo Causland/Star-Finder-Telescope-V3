@@ -45,8 +45,8 @@ FIT_SLIDE = 0.3  # added to a hole something slides into
 TAPE_T = 1.0  # felt or rubber tape between the rings and the tube
 
 DEFAULT = Path(__file__).with_name("measurements.toml")
-CONFIRMED = {"measured", "standard"}
-SOURCES = CONFIRMED | {"cad", "v2", "guess"}
+CONFIRMED = {"measured", "standard", "cad"}
+SOURCES = CONFIRMED | {"v2", "guess"}
 
 
 class Params:
