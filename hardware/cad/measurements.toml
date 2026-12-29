@@ -72,8 +72,9 @@ esp32_height = { value = 13.2, source = "guess", how = "ESP32 board, bottom of t
 battery_len = { value = 102.0, source = "cad", how = "Battery, long side" }
 battery_width = { value = 44.0, source = "cad", how = "Battery, middle side" }
 battery_height = { value = 16.12, source = "cad", how = "Battery, thickness" }
-imu_accel_hole_pitch = { value = 15.0, source = "guess", how = "GY-521 mounting holes, center to center" }
-imu_mag_hole_pitch = { value = 13.0, source = "guess", how = "GY-271 mounting holes, center to center" }
+imu_accel_hole_pitch = { value = 15.0, source = "measured", how = "GY-521 (MPU-6050) mounting holes, center to center; the holes are 3.2 mm, for M3, and the header row runs perpendicular to the line between them" }
+imu_mag_side = { value = 13.5, source = "measured", how = "GY-271 board, each side of the square; it has no holes, and its header pins stick out sideways from one edge" }
+imu_mag_t = { value = 4.2, source = "measured", how = "GY-271 board with its parts, thickness" }
 
 # --- KW12-3 limit switch -----------------------------------------------------------------------
 switch_len = { value = 20.0, source = "cad", how = "Limit switch body, long side" }
@@ -82,7 +83,7 @@ switch_height = { value = 10.2, source = "cad", how = "Limit switch body, height
 switch_hole_pitch = { value = 9.5, source = "cad", how = "Limit switch mounting holes, center to center" }
 switch_hole_dia = { value = 2.5, source = "cad", how = "Limit switch mounting hole diameter" }
 switch_hole_from_top = { value = 7.91, source = "cad", how = "Limit switch mounting holes to the face the lever is on" }
-switch_trip = { value = 14.5, source = "guess", how = "Limit switch mounting holes to the outer end of the lever or roller at the moment it clicks" }
+switch_trip = { value = 15.19, source = "measured", how = "Limit switch mounting holes to the outer end of the lever or roller at the moment it clicks" }
 switch_roller_back = { value = 9.91, source = "cad", how = "Limit switch, along its long side: from the middle between the mounting holes to the middle of the roller" }
 
 # --- Weights -----------------------------------------------------------------------------------

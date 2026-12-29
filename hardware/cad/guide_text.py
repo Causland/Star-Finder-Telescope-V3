@@ -89,8 +89,9 @@ PANELS: dict[str, tuple[Panel, ...]] = {
         Panel(1, "One in front, two behind.", "driver"),
     ),
     "imu": (
-        Panel(3, "Melt in the 4 inserts.", "iron"),
-        Panel(3, "BRASS or NYLON screws only. No steel, no magnets.", "driver stop"),
+        Panel(2, "Melt in the 2 inserts.", "iron"),
+        Panel(2, "Tape the compass into its pocket, pins outward. Screw the level sensor down with "
+              "BRASS or NYLON screws only. No steel, no magnets.", "driver stop"),
     ),
     "focus switches": (
         Panel(3, "Solder wires to the switches first."),

@@ -58,15 +58,12 @@ You need calipers (mm) and a kitchen scale (grams).
 | Battery, long side | `battery_len` | 102 | cad |
 | Battery, middle side | `battery_width` | 44 | cad |
 | Battery, thickness | `battery_height` | 16.12 | cad |
-| GY-521 mounting holes, center to center | `imu_accel_hole_pitch` | 15 | guess |
-| GY-271 mounting holes, center to center | `imu_mag_hole_pitch` | 13 | guess |
 | Limit switch body, long side | `switch_len` | 20 | cad |
 | Limit switch body, thickness | `switch_width` | 6.34 | cad |
 | Limit switch body, height without lever and pins | `switch_height` | 10.2 | cad |
 | Limit switch mounting holes, center to center | `switch_hole_pitch` | 9.5 | cad |
 | Limit switch mounting hole diameter | `switch_hole_dia` | 2.5 | cad |
 | Limit switch mounting holes to the face the lever is on | `switch_hole_from_top` | 7.91 | cad |
-| Limit switch mounting holes to the outer end of the lever or roller at the moment it clicks | `switch_trip` | 14.5 | guess |
 | Limit switch, along its long side: from the middle between the mounting holes to the middle of the roller | `switch_roller_back` | 9.91 | cad |
 | Telescope with eyepiece, without camera, on a kitchen scale | `mass_tube` | 700 | guess |
 | Camera with its printed mount | `mass_camera` | 40 | guess |

@@ -1,5 +1,5 @@
 import pytest
-from build123d import Axis, GeomType, Pos
+from build123d import Align, Axis, Box, GeomType, Pos
 
 import fasteners
 from params import (CHEEK_Y0, CHEEK_Y1, FIT_SLIDE, IMU_TOP, IMU_X, RAIL_Z1, SLIDE_MAX, SLIDE_MIN,
@@ -53,7 +53,7 @@ def test_imu_platform_is_square_to_the_tube(p):
 def test_imu_boards_fit_on_the_platform(p):
     box = tg.cap_imu(p).bounding_box()
     assert box.max.X >= IMU_X + 8  # half of the GY-521's 16 mm
-    assert len(cylinders(tg.cap_imu(p), p.insert_m3_od - 0.4 + fasteners.FIT_INSERT)) == 4
+    assert len(cylinders(tg.cap_imu(p), p.insert_m3_od - 0.4 + fasteners.FIT_INSERT)) == 2
 
 
 def test_rail_slides_through_the_cradle(p):
@@ -129,3 +129,22 @@ def test_focus_switches_click_just_inside_the_travel(p):
     assert roller["rear"] < ridge_out
     for _, z in spots.values():
         assert z - p.switch_trip < p.drawtube_ridge_od / 2
+
+
+def test_magnetometer_sits_in_its_pocket(p):
+    """Taped onto the pocket's floor, with room round it, the pins' side open to the platform's
+    edge, and clear of the accelerometer's inserts."""
+    from params import IMU_TOP, IMU_X
+    platform = tg.cap_imu(p)
+    side = p.imu_mag_side
+    board = Pos(IMU_X + 4, tg.MAG_Y, IMU_TOP - tg.MAG_POCKET_DEPTH) * Box(
+        side, side, p.imu_mag_t, align=(Align.CENTER, Align.CENTER, Align.MIN))
+    assert board.distance_to(platform) == pytest.approx(0, abs=1e-6)  # resting on the floor
+    assert (board & platform).volume < 1e-6
+    for dx, dy in ((0.25, 0), (-0.25, 0), (0, 0.25)):  # room to fit it
+        assert (Pos(dx, dy, 0.01) * board & platform).volume < 1e-6
+    pins = Pos(IMU_X + 4, -26, IMU_TOP - 0.5) * Box(10, 2, 0.6)
+    assert (pins & platform).volume < 1e-6
+    holes = [Pos(IMU_X + 4, tg.ACCEL_Y + s * p.imu_accel_hole_pitch / 2, IMU_TOP)
+             for s in (-1, 1)]
+    assert all(board.distance_to(h.position) > p.insert_m3_od / 2 + 2 for h in holes)

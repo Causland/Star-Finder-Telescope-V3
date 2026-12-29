@@ -156,13 +156,11 @@ def _focus(p: Params) -> Named:
 
 
 def _imu(p: Params) -> Named:
-    for board, y, pitch in (("accelerometer", 13, p.imu_accel_hole_pitch),
-                            ("magnetometer", -13, p.imu_mag_hole_pitch)):
-        for name, side in SIDES:
-            spot = (IMU_X + 4, y + side * pitch / 2)
-            yield (f"{board} screw {name}",
-                   _screw("M3x8 brass", "rail", at(*spot, IMU_TOP + 1.6, "+z")))
-            yield f"{board} insert {name}", _insert(p, "rail", at(*spot, IMU_TOP, "+z"))
+    for name, side in SIDES:  # the magnetometer is taped down
+        spot = (IMU_X + 4, tube_group.ACCEL_Y + side * p.imu_accel_hole_pitch / 2)
+        yield (f"accelerometer screw {name}",
+               _screw("M3x8 brass", "rail", at(*spot, IMU_TOP + 1.6, "+z")))
+        yield f"accelerometer insert {name}", _insert(p, "rail", at(*spot, IMU_TOP, "+z"))
 
 
 def _cradle(p: Params) -> Named:

@@ -127,11 +127,34 @@ def cap_imu(p: Params) -> Shape:
     platform = finish.soften(
         span((x - RING_W / 2, IMU_X + 14), (-26, 26), (IMU_TOP - PLATFORM_T, IMU_TOP)), DOWN_BACK)
     half += neck + platform
-    for y, pitch in ((13, p.imu_accel_hole_pitch), (-13, p.imu_mag_hole_pitch)):
-        for side in (-1, 1):
-            hole = at(IMU_X + 4, y + side * pitch / 2, IMU_TOP, "+z")
-            half -= hole * fasteners.insert_hole(p, "M3")
-    return half
+    for side in (-1, 1):
+        hole = at(IMU_X + 4, ACCEL_Y + side * p.imu_accel_hole_pitch / 2, IMU_TOP, "+z")
+        half -= hole * fasteners.insert_hole(p, "M3")
+    return half - mag_pocket(p)
+
+
+ACCEL_Y, MAG_Y = 13.0, -13.0  # middle of each board
+MAG_POCKET_DEPTH = 1.2  # its roof prints over air
+MAG_ROOM = 0.3
+
+
+def mag_pocket(p: Params) -> Shape:
+    """The magnetometer has no holes: it is taped into this pocket, which is open toward the right
+    edge of the platform for its pins."""
+    half = p.imu_mag_side / 2 + MAG_ROOM
+    return span((IMU_X + 4 - half, IMU_X + 4 + half), (-27, MAG_Y + half),
+                (IMU_TOP - MAG_POCKET_DEPTH, IMU_TOP + 1))
+
+
+def imu_boards(p: Params) -> Shape:
+    """Stand-ins for the accelerometer, on top of the platform, and the magnetometer in its
+    pocket."""
+    accel = span((IMU_X - 12, IMU_X + 12), (ACCEL_Y - 11, ACCEL_Y + 11), (IMU_TOP, IMU_TOP + 6))
+    side = p.imu_mag_side / 2
+    floor = IMU_TOP - MAG_POCKET_DEPTH
+    mag = span((IMU_X + 4 - side, IMU_X + 4 + side), (MAG_Y - side, MAG_Y + side),
+               (floor, floor + p.imu_mag_t))
+    return accel + mag
 
 
 def ring_rear(p: Params) -> Shape:
@@ -245,8 +268,8 @@ register(PrintedPart("ring_front", ring_front, ("tube_od", "tube_straight_len", 
                      _CLAMP, DOWN_FRONT))
 register(PrintedPart("cap_imu", cap_imu, (
     "tube_od", "tube_straight_len", "tube_band_len", "imu_accel_hole_pitch",
-    "imu_mag_hole_pitch", "insert_m3_od", "insert_m3_len"),
-    {"M3 insert": 4, "M3x8 brass": 4}, DOWN_BACK))
+    "imu_mag_side", "insert_m3_od", "insert_m3_len"),
+    {"M3 insert": 2, "M3x8 brass": 2}, DOWN_BACK))
 register(PrintedPart("ring_rear", ring_rear, _FOCUS + ("insert_m3_od", "insert_m3_len"),
                      _CLAMP | {"M3x10 socket": 4, "M3 washer": 4, "M3 insert": 4},
                      DOWN_FRONT))

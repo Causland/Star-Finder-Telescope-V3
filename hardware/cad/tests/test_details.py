@@ -18,8 +18,7 @@ THREADED = [  # these cut their own thread in the plastic
                               for name in ("low", "high") for end in "ab")]
 # Boxes standing in for boards that the screws go through.
 ALLOWED = {frozenset(pair) for pair in THREADED} | {
-    frozenset((f"{board} screw {side}", "imu"))
-    for board in ("accelerometer", "magnetometer") for side in ("left", "right")}
+    frozenset((f"accelerometer screw {side}", "imu")) for side in ("left", "right")}
 
 
 def frame_of(name, group):

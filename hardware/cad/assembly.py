@@ -121,8 +121,7 @@ def build(p: Params, az: float = 0, el: float = 0, slide: float = 0, focus: floa
     coupler = Cylinder(p.focus_coupler_od / 2, p.focus_coupler_len, align=UP)
     add("focus servo", "tube",
         along_rail * knob * Rot(90, 0, 0) * Rot(0, 0, 180) * (_servo(p) + coupler), p.mass_servo)
-    imu = span((IMU_X - 12, IMU_X + 12), (-22, 22), (IMU_TOP, IMU_TOP + 6))
-    add("imu", "tube", along_rail * imu, 10)
+    add("imu", "tube", along_rail * tube_group.imu_boards(p), 10)
 
     sector = fork.sector(p, detail)
     add("sector", "tube", tilt * sector, sector.volume * PETG)

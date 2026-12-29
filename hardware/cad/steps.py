@@ -72,8 +72,7 @@ STEPS = (
     Step("tray", "Electronics tray", _adds(("tray", FRONT), "tray screw *"),
          onto="on the base", el=80),
     Step("imu", "Compass and level sensor", _adds(
-        "cap_imu", "accelerometer insert *", "magnetometer insert *", ("imu", TOP),
-        "accelerometer screw *", "magnetometer screw *")),
+        "cap_imu", "accelerometer insert *", ("imu", TOP), "accelerometer screw *")),
     Step("focus switches", "Focus switches", _adds(
         "cap", ("focus switch rear", RIGHT), ("focus switch front", RIGHT),
         "focus switch * screw *", "focus switch * nut *")),

@@ -17,8 +17,7 @@ SOLDERING_IRON = 4.0, 40.0
 
 # Gears drawn without teeth, and boards drawn without holes.
 ALLOWED = [{"azimuth_ring", "azimuth pinion"}, {"sector", "elevation pinion"},
-           *({f"{board} screw {side}", "imu"} for board in ("accelerometer", "magnetometer")
-             for side in ("left", "right"))]
+           *({f"accelerometer screw {side}", "imu"} for side in ("left", "right"))]
 
 MOVES = (2, 6, 12, 25, 45, 70)  # how far a part is from its place while it is checked
 
