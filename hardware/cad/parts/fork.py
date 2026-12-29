@@ -234,7 +234,7 @@ def bearing_spacer(p: Params) -> Shape:
 _SERVO = ("servo_len", "servo_width", "servo_flange_len", "servo_flange_to_horn",
           "servo_axis_offset", "servo_hole_pitch_len", "servo_hole_pitch_width",
           "servo_horn_od")
-_ARM = {"685": 1, "M6x20": 2, "M6 nut": 2, "M4x30": 2}
+_ARM = {"685": 1, "M6x20": 2, "M6 nut": 2, "M4x25": 2}
 
 register(PrintedPart("arm_left", arm_left, ("servo_flange_to_horn", "b685_od", "b685_w"), _ARM,
                      (-90, 0, 0)))

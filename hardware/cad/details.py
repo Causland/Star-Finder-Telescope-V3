@@ -119,8 +119,12 @@ def _rings(p: Params) -> Named:
             ear, foot = side * tube_group.EAR_Y, side * tube_group.FOOT_SCREW_Y
             yield (f"{ring} cap screw {name}",
                    _screw("M4x20", "rail", at(x, ear, top, "+z")))
-            yield (f"{ring} cap nut {name}",
-                   _nut("M4", "rail", at(x, ear, 3.7 - top, "-z")))
+            nut = at(x, ear, tube_group.CAP_NUT_DEPTH - top, "-z")
+            if ring == "rear" and side > 0:  # slides in from the ring's front face
+                yield f"{ring} cap nut {name}", _nut("M4", "rail", nut * Rot(0, 0, 90),
+                                                     way=Vector(0, -1, 0))
+            else:
+                yield f"{ring} cap nut {name}", _nut("M4", "rail", nut)
             yield (f"{ring} ring screw {name}",
                    _screw("M4x25", "rail", at(x, foot, RAIL_Z0, "-z")))
             yield (f"{ring} ring nut {name}",
@@ -140,7 +144,7 @@ def _focus(p: Params) -> Named:
     half = p.switch_width / 2
     for name, spot in tube_group.focus_switch_spots(p).items():
         x, z = spot
-        body = Pos(x, 0, z + p.switch_hole_from_top) * vendor.switch(p)
+        body = Pos(x, 0, z - p.switch_hole_from_top) * Rot(0, 180, 0) * vendor.switch(p)  # lever down
         yield f"focus switch {name}", Detail("limit switch", "rail", Pos(0, 0, 0), body,
                                              way=Vector(0, -1, 0))
         for end, a in (("a", -1), ("b", 1)):
@@ -194,7 +198,7 @@ def _arms(p: Params) -> Named:
                                        _outward(-side))))
         for spot, z in zip(("low", "high"), fork.BRACE_SCREWS_Z):
             yield (f"brace screw {name} {spot}",
-                   _screw("M4x30", "turntable", axle * at(x, side * (outside - 4), z, out)))
+                   _screw("M4x25", "turntable", axle * at(x, side * (outside - 4), z, out)))
             slot = axle * at(x, side * ARM_Y0, z, out) * Rot(0, 0, 90)
             yield (f"brace nut {name} {spot}",
                    _nut("M4", "turntable", slot * Pos(0, 0, -9 - fasteners.NUT_HEIGHT["M4"]),

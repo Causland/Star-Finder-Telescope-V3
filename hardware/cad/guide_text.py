@@ -106,7 +106,8 @@ PANELS: dict[str, tuple[Panel, ...]] = {
         Panel(0, "Now tighten the 2 front screws under the rail.", "driver", "front ring screw *"),
     ),
     "focus": (
-        Panel(2, "First put V2's coupling on the focus knob's shaft.", "hex"),
+        Panel(2, "Screw V2's coupler onto the horn first. Push the servo in until the coupler "
+              "meets the pinion, then turn the focus knob: it pulls the servo in.", "hex"),
         Panel(0, "Turn the knob to each end. Set each switch to click just before it.",
               "small driver", "focus switch *"),
     ),

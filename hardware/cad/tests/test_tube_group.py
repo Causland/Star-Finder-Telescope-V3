@@ -114,3 +114,18 @@ def test_rear_cap_clears_the_focuser(p):
     for name, thing in telescope(p).items():
         beside_the_ring = name in ("tube", "focuser")  # these do not move in it
         assert tg.cap(p).distance_to(thing) >= (0.4 if beside_the_ring else 1), name
+
+
+def test_focus_switches_click_just_inside_the_travel(p):
+    """Each roller is on the ridge only in the last part of the travel toward its end; on the
+    ridge, it is pushed past its click."""
+    ridge_in = tube_ends(p)[0] - p.focus_barrel_len
+    ridge_out = ridge_in - p.focus_travel
+    end_out, end_in = ridge_out - p.drawtube_ridge_len, ridge_in - p.drawtube_ridge_len
+    spots = tg.focus_switch_spots(p)
+    roller = {name: x - p.switch_roller_back for name, (x, _) in spots.items()}
+    assert ridge_out < roller["front"] < ridge_in  # in front of the ridge until near the inner end
+    assert end_out < roller["rear"] < end_in  # behind the draw tube until near the outer end
+    assert roller["rear"] < ridge_out
+    for _, z in spots.values():
+        assert z - p.switch_trip < p.drawtube_ridge_od / 2

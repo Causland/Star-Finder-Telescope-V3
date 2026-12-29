@@ -12,6 +12,7 @@ from shapes import DOWN, UP, at, hull, span
 WALL = 6.0
 EAR_T = 8.5  # each of the two ears a clamping screw pulls together
 EAR_GAP = 1.0
+CAP_NUT_DEPTH = 3.7  # nut pocket in the lower ear, from its bottom face
 EAR_Y = 37.5  # clamping screw, left and right of the tube; the right one passes the sector
 FOOT_W = 36.0
 
@@ -36,6 +37,9 @@ FOOT_FLOOR = 3.0  # plastic under the nuts in the rings' feet; the screws end in
 PLATFORM_T = 8.0
 SERVO_PLATE_T = 7.0
 SWITCH_WALL = 4.0
+SWITCH_EARLY = 2.8  # a focus switch clicks this far from the end of the travel, as on V2
+SWITCH_ADJUST = 5.0  # each focus switch can be set this far either way along its slot
+RIDGE_CLICK = 0.5  # the roller clicks this far below the top of the draw tube's ridge
 CRADLE_Z0, CRADLE_Z1 = -59.6, -28.0
 CRADLE_CORNER = 5.0  # cut off the lower front edge, which passes close to the pinion
 AXLE_BOSS_R = 12.0
@@ -62,7 +66,8 @@ def _ring_half(p: Params, x: float, upper: bool) -> Shape:
     for y in (-EAR_Y, EAR_Y):
         half -= at(x, y, 20, "+z") * fasteners.clearance_hole("M4", 40)
         if not upper:
-            half -= at(x, y, -EAR_GAP / 2 - EAR_T, "-z") * fasteners.nut_pocket("M4", 3.7)
+            pocket = fasteners.nut_pocket("M4", CAP_NUT_DEPTH)
+            half -= at(x, y, -EAR_GAP / 2 - EAR_T, "-z") * pocket
     if not upper:
         for y in (-FOOT_SCREW_Y, FOOT_SCREW_Y):
             half -= at(x, y, 0, "+z") * fasteners.clearance_hole("M4", 40)
@@ -80,10 +85,12 @@ def cap(p: Params) -> Shape:
     The rail is an L that stands on the bed with the ring, so nothing in it hangs over air.
     """
     ring_x, rear = ring_rear_x(p), tube_ends(p)[0]
-    knob_x = rear - p.knob_behind_tube
-    x0, x1 = knob_x - 72, knob_x - 6  # around the switches' slot
-    bottom = p.focus_block_top + 1.5
-    slot_z, top = bottom + 6.5, bottom + 15.5
+    spots = focus_switch_spots(p)
+    # The slot's two ends, as far as each switch can be set past its spot.
+    lo = spots["rear"][0] - p.switch_hole_pitch / 2 - SWITCH_ADJUST
+    hi = spots["front"][0] + p.switch_hole_pitch / 2 + SWITCH_ADJUST
+    x0, slot_z = lo - 7, switch_hole_z(p)
+    bottom, top = slot_z - 6.5, slot_z + 9
     side, front = p.switch_width / 2, ring_x + RING_W / 2
     body = span((x0, front), (side, side + SWITCH_WALL), (bottom, top))
     body += span((x0, front), (side, side + 16), (top - 4, top))
@@ -91,8 +98,8 @@ def cap(p: Params) -> Shape:
     room, rim = p.focus_rim_od / 2 + 1, rear - 3
     body -= Pos((rim + front + 1) / 2, 0, 0) * Rot(0, 90, 0) * Cylinder(room, front + 1 - rim)
     body -= Pos(rim - room / 2, 0, 0) * Rot(0, 90, 0) * Cone(0, room, room)
-    slot = SlotCenterToCenter(x1 - x0 - 14, p.switch_hole_dia + 0.3)
-    body -= at((x0 + x1) / 2, side, slot_z, "-y") * extrude(slot, -SWITCH_WALL)
+    slot = SlotCenterToCenter(hi - lo, p.switch_hole_dia + 0.3)
+    body -= at((lo + hi) / 2, side, slot_z, "-y") * extrude(slot, -SWITCH_WALL)
     return _ring_half(p, ring_x, upper=True) + body
 
 
@@ -120,13 +127,15 @@ def ring_rear(p: Params) -> Shape:
     ears = p.focus_horn_side + p.servo_flange_to_horn
     half_len = p.servo_hole_pitch_len / 2 + 6.5
     middle = knob_x - p.servo_axis_offset
-    beam_z0 = knob_z + p.servo_width / 2 + 0.8
+    # The servo goes in with the coupler on its horn: the widest passes the plate and the beam.
+    room = max(p.servo_width, p.servo_horn_od, p.focus_coupler_od) / 2 + 0.8
+    beam_z0 = knob_z + room
 
     back = ring_x - RING_W / 2
     beam = span((middle - half_len, back), (30, ears), (beam_z0, -EAR_GAP / 2))
     side = ears - 1  # the left arm passes close by
     beam += span((back - 1, ring_x + RING_W / 2), (EAR_Y + 4.5, side), (beam_z0, -EAR_GAP / 2))
-    front, low = middle + half_len, knob_z - 11.2
+    front, low = middle + half_len, knob_z - room - 1.5
     plate = span((middle - half_len, front), (ears - SERVO_PLATE_T, ears), (low, beam_z0))
     # It prints standing on the ring's front, so everything that sticks out grows at 45 degrees.
     web = Polyline((front - 1, low), (front, low), (front + beam_z0 - low, beam_z0),
@@ -135,15 +144,38 @@ def ring_rear(p: Params) -> Shape:
     arm = beam + plate
     # Open end outward, the servo's case toward the rear.
     cut = at(knob_x, ears, knob_z, "+y") * Rot(0, 0, 180)
-    arm -= cut * fasteners.servo_cutout(p, SERVO_PLATE_T)
-    return _ring_half(p, ring_x, upper=False) + arm
+    passes = span((-room, room), (-room, room), (-SERVO_PLATE_T, 0))  # horn and coupler
+    arm -= cut * (fasteners.servo_cutout(p, SERVO_PLATE_T) + passes)
+    # The plate's web lies under the left ear, so that nut slides in from the ring's front face,
+    # and the screw's end passes through the web.
+    nut_top = -EAR_GAP / 2 - EAR_T + CAP_NUT_DEPTH
+    slot = at(ring_x, EAR_Y, nut_top, "+z") * Rot(0, 0, -90) * fasteners.nut_slot("M4", RING_W)
+    slot += at(ring_x, EAR_Y, 20, "+z") * fasteners.clearance_hole("M4", 40)
+    return _ring_half(p, ring_x, upper=False) + arm - slot
+
+
+def switch_hole_z(p: Params) -> float:
+    """Height of the focus switches' holes over the tube's axis, levers down.
+
+    A roller rests on the draw tube and clicks a little before it is on top of the ridge.
+    """
+    return p.drawtube_ridge_od / 2 - RIDGE_CLICK + p.switch_trip
 
 
 def focus_switch_spots(p: Params) -> dict[str, tuple[float, float]]:
-    """Middle of the two switches' holes, x and z, roughly; the focuser's real travel decides."""
-    knob_x = tube_ends(p)[0] - p.knob_behind_tube
-    z = p.focus_block_top + 8
-    return {"rear": (knob_x - 57, z), "front": (knob_x - 21, z)}
+    """Middle of the two switches' holes, x and z, when set as the guide says.
+
+    The ridge at the draw tube's rear end pushes the rollers; elsewhere they rest on the thinner
+    draw tube in front of it or the thinner eyepiece behind it. Drawn all the way in, the ridge's
+    front edge stops at the focuser's rear end: it reaches the front roller just before. Drawn all
+    the way out, the draw tube's rear end reaches the rear roller just before. So each switch is
+    pressed only near its end. The rollers are behind the holes.
+    """
+    ridge_in = tube_ends(p)[0] - p.focus_barrel_len
+    end_out = ridge_in - p.focus_travel - p.drawtube_ridge_len
+    z = switch_hole_z(p)
+    return {"rear": (end_out + SWITCH_EARLY + p.switch_roller_back, z),
+            "front": (ridge_in - SWITCH_EARLY + p.switch_roller_back, z)}
 
 
 def rail(p: Params) -> Shape:
@@ -188,8 +220,8 @@ def cradle(p: Params) -> Shape:
 
 
 _FOCUS = ("tube_od", "tube_straight_len", "knob_behind_tube", "knob_below_axis", "focus_horn_side",
-          "servo_width", "servo_len", "servo_flange_to_horn", "servo_axis_offset",
-          "servo_hole_pitch_len", "servo_hole_pitch_width")
+          "focus_coupler_od", "servo_horn_od", "servo_width", "servo_len", "servo_flange_to_horn",
+          "servo_axis_offset", "servo_hole_pitch_len", "servo_hole_pitch_width")
 _CLAMP = {"M4x20": 2, "M4x25": 2, "M4 nut": 4}
 
 register(PrintedPart("ring_front", ring_front, ("tube_od", "tube_straight_len", "tube_band_len"),
@@ -202,8 +234,9 @@ register(PrintedPart("ring_rear", ring_rear, _FOCUS + ("insert_m3_od", "insert_m
                      _CLAMP | {"M3x10 socket": 4, "M3 washer": 4, "M3 insert": 4},
                      (0, 90, 0)))
 register(PrintedPart("cap", cap, (
-    "tube_od", "tube_straight_len", "knob_behind_tube", "focus_rim_od", "focus_block_top",
-    "switch_width", "switch_hole_dia"), {"M2x12": 4, "M2 nut": 4}, (0, 90, 0)))
+    "tube_od", "tube_straight_len", "focus_rim_od", "focus_barrel_len", "focus_travel",
+    "drawtube_ridge_od", "drawtube_ridge_len", "switch_width", "switch_hole_dia", "switch_hole_pitch", "switch_trip",
+    "switch_roller_back"), {"M2x12": 4, "M2 nut": 4}, (0, 90, 0)))
 register(PrintedPart("rail", rail, ("tube_straight_len", "tube_band_len")))
 register(PrintedPart("cradle", cradle, ("tube_od", "insert_m3_od", "insert_m3_len"),
                      {"M5x30": 2, "M5 nut": 2, "M4x10": 2, "M4 nut": 2, "M3 insert": 4},

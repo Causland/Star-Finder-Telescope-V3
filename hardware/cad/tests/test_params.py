@@ -1,11 +1,14 @@
+import tomllib
+
 import pytest
 
-from params import load
+from params import DEFAULT, load
 
 
 def test_values_come_from_the_measurements_file(p):
-    assert p.tube_od == 53.8
-    assert p.source("tube_od") == "v2"
+    entries = tomllib.loads(DEFAULT.read_text())
+    assert p.tube_od == entries["tube_od"]["value"]
+    assert p.source("tube_od") == entries["tube_od"]["source"]
 
 
 def test_override_replaces_value():

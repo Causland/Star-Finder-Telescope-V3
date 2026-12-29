@@ -5,7 +5,7 @@ from functools import cache
 from itertools import combinations, product
 from typing import Literal
 
-from build123d import BoundBox, Box, Location, Pos, Rot, Shape, Vector
+from build123d import BoundBox, Box, Cylinder, Location, Pos, Rot, Shape, Vector
 
 import gears
 import vendor
@@ -13,7 +13,7 @@ from details import frames
 from params import (AXLE_Z, EL_CONTACT, IMU_TOP, IMU_X, PLATE_TOP, SETBACK, Params,
                     tube_ends)
 from parts import fork, tray, tube_group, turntable
-from shapes import span
+from shapes import UP, span
 
 Group = Literal["tube", "turntable", "fixed"]
 
@@ -116,9 +116,11 @@ def build(p: Params, az: float = 0, el: float = 0, slide: float = 0, focus: floa
     add("camera", "tube", camera, p.mass_camera)
 
     knob = Pos(rear - p.knob_behind_tube, p.focus_horn_side, -p.knob_below_axis)
-    # Horn toward the tube, case toward the rear.
-    add("focus servo", "tube", along_rail * knob * Rot(90, 0, 0) * Rot(0, 0, 180) * _servo(p),
-        p.mass_servo)
+    # Horn toward the tube, case toward the rear. V2's coupler is screwed to the horn before the
+    # servo goes in, and is screwed onto the pinion's threaded end.
+    coupler = Cylinder(p.focus_coupler_od / 2, p.focus_coupler_len, align=UP)
+    add("focus servo", "tube",
+        along_rail * knob * Rot(90, 0, 0) * Rot(0, 0, 180) * (_servo(p) + coupler), p.mass_servo)
     imu = span((IMU_X - 12, IMU_X + 12), (-22, 22), (IMU_TOP, IMU_TOP + 6))
     add("imu", "tube", along_rail * imu, 10)
 

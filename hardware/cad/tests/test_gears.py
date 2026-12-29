@@ -40,10 +40,11 @@ def test_ratio_is_six_to_one():
 def test_horn_screws_stay_inside_the_pinion(p):
     pinion = gears.pinion(p)
     assert len(pinion.solids()) == 1
-    # Outer edge of the screw head recess, against the bottom of the teeth and the collar.
-    edge = p.servo_horn_screw_circle / 2 + 1.9
-    assert edge < 1.5 * 15 / 2 - 1.2 * 1.5
-    assert edge < gears.COLLAR_R
+    # The screw head recesses stay in the toothed part, inside the bottom of the teeth; only the
+    # screws' holes pass through the collar.
+    head, hole = p.servo_horn_screw_circle / 2 + 1.9, p.servo_horn_screw_circle / 2 + 1.2
+    assert head < 1.5 * 15 / 2 - 1.2 * 1.5
+    assert hole < gears.COLLAR_R
 
 
 def test_simple_gears_enclose_the_real_ones(p):

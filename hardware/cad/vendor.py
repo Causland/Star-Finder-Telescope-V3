@@ -6,6 +6,9 @@ from params import Params, tube_ends
 from shapes import DOWN, UP
 
 
+EYEPIECE_LEN = 195.2  # from the draw tube's rear end to the camera end, in V2's model
+
+
 def _along_x(x0: float, x1: float, diameter: float) -> Shape:
     return Pos((x0 + x1) / 2, 0, 0) * Rot(0, 90, 0) * Cylinder(diameter / 2, x1 - x0)
 
@@ -15,12 +18,11 @@ def telescope(p: Params, focus: float = 0.5, camera_roll: float = 0) -> dict[str
     rear, front = tube_ends(p)
     barrel_end = rear - p.focus_barrel_len
     shift = (0.5 - focus) * p.focus_travel
-    draw_end = rear - 131 + shift
     end = rear - p.rear_len + shift
+    draw_end = end + EYEPIECE_LEN
 
     barrel = (_along_x(rear - 2, rear, p.focus_rim_od)
-              + _along_x(barrel_end, rear - 2, p.focus_barrel_od)
-              + Pos(barrel_end + 21, 0, p.focus_block_top / 2) * Box(42, 16, p.focus_block_top))
+              + _along_x(barrel_end, rear - 2, p.focus_barrel_od))
     knob = (Pos(rear - p.knob_behind_tube, -p.knob_side - p.knob_len / 2, -p.knob_below_axis)
             * Rot(90, 0, 0) * Cylinder(p.knob_od / 2, p.knob_len))
     prism = Pos(end + 23, 0, 0) * Box(46, 46, 46)

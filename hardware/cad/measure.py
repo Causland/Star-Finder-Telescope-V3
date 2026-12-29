@@ -11,8 +11,8 @@ INTRO = """\
 
 Made by `hardware/cad/measure.py` from `hardware/cad/measurements.toml`. Do not edit it by hand.
 
-The mount is designed from the sizes below, which come from the V2 models or are guesses. For
-each one, measure the real part, change the value in `measurements.toml` and set its source to
+The mount is designed from the sizes below, which come from CAD models of the parts, the V2
+models, or are guesses. For each one, measure the real part, change the value in `measurements.toml` and set its source to
 `"measured"`. Then run `.venv/bin/python measure.py`, `./check.sh` and `.venv/bin/python export.py`
 in `hardware/cad/`. Parts that still depend on a size in this list are exported with
 `UNMEASURED` in their names.
