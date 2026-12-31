@@ -4,6 +4,7 @@ import pytest
 from build123d import GeomType
 
 import fasteners
+from params import FIT_SLIDE
 from parts import coupons, tube_group, turntable
 
 
@@ -35,8 +36,8 @@ def test_hole_sample_tries_only_what_the_mount_uses(p):
     assert len(big) == 3 * 3 + 3 and clear <= big.keys()
 
 
-def test_ring_leaves_room_for_the_tape(p):
-    assert hole_diameters(coupons.ring(p))[round(p.tube_od + 2, 2)] >= 1
+def test_ring_slides_onto_the_bare_tube(p):
+    assert hole_diameters(coupons.ring(p))[round(p.tube_od + FIT_SLIDE, 2)] >= 1
     assert coupons.ring(p).bounding_box().size.Z == pytest.approx(10)
 
 

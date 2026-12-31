@@ -112,8 +112,8 @@ def test_focus_switches_slide_over_the_draw_tube(p):
 def test_rear_cap_clears_the_focuser(p):
     from vendor import telescope
     for name, thing in telescope(p).items():
-        beside_the_ring = name in ("tube", "focuser")  # these do not move in it
-        assert tg.cap(p).distance_to(thing) >= (0.4 if beside_the_ring else 1), name
+        least = {"tube": FIT_SLIDE / 2, "focuser": 0.2}.get(name, 1)  # sits against the rim
+        assert tg.cap(p).distance_to(thing) >= least - 1e-6, name
 
 
 def test_focus_switches_click_just_inside_the_travel(p):

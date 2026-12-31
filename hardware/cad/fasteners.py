@@ -21,7 +21,7 @@ WASHER = {"M3": (7.0, 0.5), "M4": (9.0, 0.8), "M5": (10.0, 1.0),
 LAYER = 0.2  # height of a printed layer
 NUT_PLAY = 0.3
 HEAD_PLAY = 0.6
-FIT_INSERT = 0.0  # added to the insert hole, set from the test print
+FIT_INSERT = -0.2  # added to the insert hole: the coupon's one-dot holes fit best
 SERVO_SLIDE = 0.6  # each way, to set the gear spacing; the play in the holes of its ears allows it
 SERVO_INSERT_DEPTH = 8.0  # room for the end of an M3x10 through the servo's ears
 

@@ -99,8 +99,6 @@ PANELS: dict[str, tuple[Panel, ...]] = {
         Panel(1, "Leave them loose enough to slide.", "small driver"),
     ),
     "telescope": (
-        Panel(0, "Stick 1 mm felt tape inside all 4 ring halves: these 2 and the 2 upper ones.", "",
-              "ring_*"),
         Panel(1, "Eyepiece up. Front ring against the black band.", "people"),
         Panel(2, "The sensors go to the front, the switches to the rear."),
         Panel(1, "HOLD the telescope until all 4 screws are in.", "driver people stop"),
@@ -167,8 +165,7 @@ TIPS = (
     "Bearings: press on the outer ring only. Too tight? File the hole, do not hammer.",
     "A screw or nut does not go in? Clean its hole with a drill or file: holes print a little small.",
     "Never put a magnet on the mount.",
-    "Also needed: 1 mm felt or rubber tape with a sticky back, and a hook-and-loop strap, "
-    "14 mm wide or less.",
+    "Also needed: a hook-and-loop strap, 14 mm wide or less.",
 )
 
 # Names in the assembly, then what the booklet calls them and what they do.

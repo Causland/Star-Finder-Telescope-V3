@@ -9,7 +9,7 @@
 # After measuring, change the value and set source = "measured".
 
 # --- Telescope -----------------------------------------------------------------------------
-tube_od = { value = 53.85, source = "cad", how = "Calipers across the blue tube, at both ends" }
+tube_od = { value = 52.9, source = "measured", how = "Calipers across the blue tube, at both ends" }
 tube_straight_len = { value = 181.23, source = "cad", how = "Length from the focuser's black rim to the wide black part at the lens, including the black band" }
 tube_band_len = { value = 21.08, source = "cad", how = "Black band over the front end of the blue tube, next to the lens: its length along the tube" }
 tube_band_od = { value = 58.29, source = "cad", how = "Diameter of that black band" }

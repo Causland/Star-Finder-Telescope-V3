@@ -76,7 +76,7 @@ def nut_shape(size: str) -> Shape:
 def insert_shape(p: Params, size: str) -> Shape:
     """As wide as its hole: the knurls sink into the plastic around it."""
     od, length = (getattr(p, f"insert_{size.lower()}_{name}") for name in ("od", "len"))
-    return (Cylinder((od - 0.4) / 2, length, align=DOWN)
+    return (Cylinder((od - 0.4 + fasteners.FIT_INSERT) / 2, length, align=DOWN)
             - Cylinder(int(size[1:]) / 2, length, align=DOWN))
 
 

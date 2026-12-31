@@ -6,7 +6,7 @@ from build123d import (Circle, Cone, Cylinder, Plane, Polyline, Pos, Rectangle, 
 import fasteners
 import finish
 from params import (ARM_Y0, CHEEK_Y0, CHEEK_Y1, CRADLE_X0, CRADLE_X1, FIT_SLIDE, IMU_TOP, IMU_X,
-                    RAIL_W, RAIL_Z0, RAIL_Z1, RING_W, TAPE_T, Params, tube_ends)
+                    RAIL_W, RAIL_Z0, RAIL_Z1, RING_W, Params, tube_ends)
 from registry import PrintedPart, register
 from shapes import DOWN, UP, at, hull, span
 
@@ -19,7 +19,8 @@ FOOT_W = 36.0
 
 
 def ring_radius(p: Params) -> float:
-    return p.tube_od / 2 + TAPE_T
+    """On the bare tube, which slides through until the screws clamp it."""
+    return (p.tube_od + FIT_SLIDE) / 2
 
 
 def ring_profile(p: Params) -> Sketch:

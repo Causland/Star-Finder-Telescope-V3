@@ -40,9 +40,8 @@ ROLLER_R = 74.0
 ROLLER_ANGLES = (45.0, 157.5, 202.5, 315.0)  # the rear pair carries most of the weight
 
 # --- Fits, set from the test prints ---
-FIT_BEARING = 0.1  # added to a bearing pocket's diameter
+FIT_BEARING = 0.2  # added to a bearing pocket's diameter; the coupon's three-dot holes fit best
 FIT_SLIDE = 0.3  # added to a hole something slides into
-TAPE_T = 1.0  # felt or rubber tape between the rings and the tube
 
 DEFAULT = Path(__file__).with_name("measurements.toml")
 CONFIRMED = {"measured", "standard", "cad"}
